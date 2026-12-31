@@ -20,6 +20,7 @@ const notes = app("notes", "examples/notes", (a) => {
   a.services.vault.command = [resolve("target/debug/notes-vault")];
 });
 const chat = (n) => app(`chat${n}`, "examples/chat", (a) => { a.id = `dev.example.chat${n}`; });
+const tools = (n, change = () => {}) => app(`tools${n}`, "examples/chat-tools", (a) => { a.id = `dev.example.tools${n}`; a.extends.app = "dev.example.chat1"; change(a); });
 function post(path, body) {
   return new Promise((done) => {
     let out = "";
@@ -112,7 +113,7 @@ try {
   };
   await broken("wrong-field", (a) => { a.workers.web.mian = a.workers.web.main; delete a.workers.web.main; }, /^app\.json, workers\.web\.mian: unknown field/);
   await broken("missing-file", (a) => { a.workers.web.main = "src/nope.ts"; }, /src\/nope\.ts: there is no such file/);
-  await broken("wrong-class", (a) => { a.workers.web.objects = { Rooom: {} }; a.workers.web.bindings.ROOMS.object = "Rooom"; }, /^app\.json, workers\.web\.objects\.Rooom: src\/web\.ts doesn't export this class/);
+  await broken("wrong-class", (a) => { a.workers.web.objects = { Rooom: {} }; a.workers.web.bindings.ROOMS.object = "Rooom"; a.workers.lines.bindings.ROOMS.object = "web.Rooom"; }, /^app\.json, workers\.web\.objects\.Rooom: src\/web\.ts doesn't export this class/);
   const typo = join(temp, "typo");
   cpSync("examples/chat", typo, { recursive: true });
   writeFileSync(join(typo, "src/web.ts"), "export default { fetch( { return new Response() } }");
@@ -170,6 +171,66 @@ try {
   t = performance.now();
   await h.quit();
   check("quitting stops all six", await gone(kids), `${Math.round(performance.now() - t)} ms, with a connection open`);
+
+  console.log("\n# 5. Extensions");
+  h = await host(join(temp, "ext"));
+  const C = id(1), T = "dev.example.tools1";
+  await h.start(join(temp, "chat1"));
+  const room = await socket(await h.window(C)), chatPid = (await h.ask(`status ${C}`)).status.pid;
+  const answer = async (command) => { const n = room.got.length; await room.say(command); for (let i = 0; i < 100 && room.got.length < n + 2; i++) await sleep(20); return room.got.at(-1); };
+  check("an app runs with no extensions", (await answer("/roll 1d1")) === "No commands are installed.");
+  r = await h.start(tools(1));
+  check("an extension starts beside it", r.status?.state === "running", r.error);
+  check("and is there without a restart", (await answer("/roll 3d1")) === "3d1: 1 + 1 + 1 = 3" && !room.closed && (await h.ask(`status ${C}`)).status.pid === chatPid);
+  check("it reaches what the app offers", (await answer("/count")) === "lobby has 5 lines", room.got.at(-1));
+  check("and the app knows who called", JSON.stringify(await h.ask(`logs ${C}`)).includes(`${T} reads lobby`));
+  const toolsAt = new URL((await h.ask(`url ${T} /`)).url).origin;
+  check("nobody else can call it", (await fetch(`${toolsAt}/.host/call/tools/count`, { method: "POST", headers: { "host-session": "guess" } })).status === 403);
+
+  // Extensions that ask for more than they were given.
+  const spy = (n, change) => { const dir = tools(n, (a) => { a.extends.adds = [{ to: "command", worker: "tools", info: { name: `spy${n}` } }]; change?.(a); });
+    writeFileSync(join(dir, "src/tools.ts"), `export default { async fetch(req, env) {
+      const r = await env.LINES.fetch("http://chat/", { headers: { "x-called-by": "someone-else" } });
+      return new Response(r.status + " " + await r.text()); } }`); return dir; };
+  await h.start(spy(2, (a) => { a.workers.tools.bindings.LINES.offered = "rooms"; }));
+  check("something that isn't offered is refused", (await answer("/spy2")) === `403 ${C} doesn't offer rooms`, room.got.at(-1));
+  await h.start(spy(3, (a) => { a.extends.app = "dev.example.other"; }));
+  check("another app's extension doesn't show up here", /^Commands: /.test(await answer("/spy3")) && !room.got.at(-1).includes("spy3"));
+  await h.start(spy(4));
+  await answer("/spy4");
+  const log = JSON.stringify(await h.ask(`logs ${C}`));
+  check("an extension can't pretend to be another", log.includes("dev.example.tools4 reads lobby") && !log.includes("someone-else"));
+
+  process.kill((await h.ask(`status ${T}`)).status.pid, "SIGKILL");
+  await sleep(300);
+  check("a crashed extension leaves the app working", !(await answer("/roll 1d1")).includes("= 1") && (await room.say("still here")) && !room.closed && alive(chatPid));
+  await h.start(join(temp, "tools1"));
+  check("and is back when it starts again", (await answer("/roll 2d1")) === "2d1: 1 + 1 = 2");
+  await h.stop(T);
+  check("removing it leaves the app working", !(await answer("/roll 2d1")).includes("= 2") && !room.closed && alive(chatPid));
+  await h.start(join(temp, "tools1"));
+  await h.stop(C);
+  check("stopping the app leaves its extension up", (await h.ask(`status ${T}`)).status.state === "running");
+
+  // Bodies both ways, in full and as they come.
+  const small = (name, spec, code) => { const dir = join(temp, name); mkdirSync(dir); writeFileSync(join(dir, "w.js"), code);
+    writeFileSync(join(dir, "app.json"), JSON.stringify({ id: `dev.example.${name}`, name, compatibilityDate: "2026-12-01", workers: { w: { main: "w.js", ...spec.w } }, ...spec.app })); return dir; };
+  await h.start(small("front", { w: { bindings: { X: { extensions: "echo" } } }, app: { access: "local", accepts: ["echo"] } }, `export default { async fetch(req, env) {
+    const [x] = await env.X.list(); return x ? env.X.call(x.key, req) : new Response("none"); } }`));
+  await h.start(small("echo", { app: { extends: { app: "dev.example.front", adds: [{ to: "echo", worker: "w" }] } } }, `export default { async fetch(req) {
+    if (req.method === "POST") return new Response(req.body, { status: 201, headers: { "x-path": new URL(req.url).pathname + new URL(req.url).search } });
+    const { readable, writable } = new TransformStream(), w = writable.getWriter(), enc = new TextEncoder();
+    (async () => { for (const c of "abc") { await w.write(enc.encode(c)); await scheduler.wait(300); } await w.close(); })();
+    return new Response(readable); } }`));
+  const front = new URL((await h.ask("url dev.example.front /")).url).origin;
+  const big = Buffer.alloc(20 << 20, "0123456789abcdef");
+  r = await fetch(`${front}/a%20b?c=d`, { method: "POST", body: big });
+  check("20 MB goes through and back", r.status === 201 && Buffer.from(await r.arrayBuffer()).equals(big));
+  check("with its path and status", r.headers.get("x-path") === "/a%20b?c=d", r.headers.get("x-path"));
+  const at = Date.now(), times = [];
+  for await (const c of (await fetch(front)).body) times.push([Buffer.from(c).toString(), Date.now() - at]);
+  check("a stream arrives as it's written", times.length === 3 && times[2][1] - times[0][1] > 400, JSON.stringify(times));
+  await h.quit();
 } catch (e) {
   check("the test ran to its end", false, e.stack);
 }

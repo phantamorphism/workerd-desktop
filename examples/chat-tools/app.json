@@ -1,0 +1,30 @@
+{
+  "$schema": "../../app.schema.json",
+  "id": "dev.example.chat-tools",
+  "name": "Chat tools",
+  "compatibilityDate": "2026-12-01",
+  "extends": {
+    "app": "dev.example.chat",
+    "adds": [
+      {
+        "to": "command",
+        "worker": "tools",
+        "info": { "name": "roll", "help": "/roll 2d6 throws dice" }
+      },
+      {
+        "to": "command",
+        "worker": "tools",
+        "info": { "name": "count", "help": "/count says how many lines a room has" }
+      }
+    ]
+  },
+  "workers": {
+    "tools": {
+      "main": "src/tools.ts",
+      "bindings": {
+        "LINES": { "offered": "lines" }
+      },
+      "network": "none"
+    }
+  }
+}

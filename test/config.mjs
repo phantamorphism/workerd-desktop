@@ -37,6 +37,15 @@ const app = () => ({
   assert.deepEqual(a.workers.web.bindings.S, { service: "vault" });
   assert.deepEqual(cfg.secrets(a), [{ name: "K", by: ["web", "api"] }]);
 }
+{
+  const a = { ...app(), accepts: ["command", "page"], offers: { all: "web", own: "api" }, extends: { app: "x", adds: [{ to: "p", worker: "web" }, { to: "p", worker: "api" }] } };
+  a.workers.api.bindings.X = { extensions: "command" };
+  assert.ok(cfg.renameWorker(a, "web", "site"));
+  assert.deepEqual([a.offers, a.extends.adds.map((x) => x.worker)], [{ all: "site", own: "api" }, ["site", "api"]]);
+  assert.ok(cfg.renamePoint(a, "command", "verb") && !cfg.renamePoint(a, "verb", "page"));
+  assert.deepEqual([a.accepts, a.workers.api.bindings.X], [["verb", "page"], { extensions: "verb" }]);
+  assert.ok(!("accepts" in cfg.tidy({ accepts: [], offers: {} })));
+}
 for (const v of ["plain", "", "8080", "true", "{x", '"quoted"', "-", 8080, true, null, { a: [1, "b"] }, ["x"]]) {
   assert.deepEqual(cfg.readValue(cfg.showValue(v)), v, `the value ${JSON.stringify(v)} should survive the form`);
 }

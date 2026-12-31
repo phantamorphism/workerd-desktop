@@ -46,7 +46,7 @@ or `examples/chat`, or make one with **New app**.
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
   `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports.
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `secret`,
-  `windows` and `value`. A worker can reach nothing it isn't bound to, apart from the public internet, which
+  `windows`, `extensions`, `offered` and `value`. A worker can reach nothing it isn't bound to, apart from the public internet, which
   `"network": "none"` turns off.
 - **Secrets:** app.json holds their names. The values are in the system's keychain.
 - **`services`:** native programs that start with the app, such as a vault in Rust. Each answers HTTP
@@ -74,6 +74,36 @@ await env.WINDOWS.list();                                             // [{ name
 `open`, `close`, `focus` and `setTitle` answer `true`, or `false` when there was nothing to do. On
 Cloudflare the same calls answer `false`, so an app with a fallback runs in both places. `examples/chat`
 opens each room in its own window this way, and goes to the room in the same page when it can't.
+
+## Extensions
+
+An extension is another app that adds something to this one. It's installed while the app runs, has
+its own workerd process and storage, and can call nothing of the app but what the app offers.
+
+The app names the points where things can be added, and the workers that extensions may call:
+
+```json
+"accepts": ["command"],
+"offers": { "lines": "lines" },
+"workers": { "web": { "bindings": { "COMMANDS": { "extensions": "command" } } } }
+```
+
+```ts
+for (const command of await env.COMMANDS.list()) {      // the ones that run now
+  await env.COMMANDS.call(command.key, "http://command/roll"); // command.info is what it says about itself
+}
+```
+
+The extension says what it adds and binds to what it needs:
+
+```json
+"extends": { "app": "dev.example.chat", "adds": [{ "to": "command", "worker": "tools", "info": { "name": "roll" } }] },
+"workers": { "tools": { "main": "src/tools.ts", "bindings": { "LINES": { "offered": "lines" } } } }
+```
+
+`env.LINES.fetch()` reaches the app's `lines` worker, which finds the caller's id in `x-called-by`.
+The host sets that header, so nobody can claim another's. To see it, run `examples/chat` in the manager, open its
+**Extensions** tab, install `examples/chat-tools` and type `/roll 2d6` in the chat.
 
 ## How it works
 
@@ -112,8 +142,8 @@ host.stop(&id);
 | `crates/desktop` | App windows, on Tauri |
 | `crates/shell` | Runs one app as a program of its own |
 | `crates/manager` | The manager and its UI |
-| `packages/sdk` | What workers import: the types of the windows binding |
-| `examples` | Notes, with a native vault in Rust, and Chat, over WebSockets |
+| `packages/sdk` | What workers import: the types of the windows and extensions bindings |
+| `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, and an extension of Chat |
 
 ```sh
 npm test            # the library, against real workerd processes
@@ -124,6 +154,9 @@ npm run test:ui     # the manager and the shell in real windows. Linux only, see
 
 - workerd isn't a hardened sandbox, and neither is this. Run only apps you trust.
 - workerd marks its on-disk storage as experimental, so its version is pinned in `package.json`.
+- An extension and its app call each other with `fetch`. WebSockets and RPC don't cross between them.
+- Anything that an extension's workers can reach themselves, such as the internet, is up to its own
+  `app.json`. The manager shows it before installing.
 - Changing a worker's code needs a restart of that app.
 - Before macOS 14, the apps in one manager share their web storage.
 - Windows, the operating system, isn't supported yet.

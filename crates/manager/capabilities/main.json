@@ -6,7 +6,8 @@
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "allow-apps", "allow-add", "allow-create", "allow-forget", "allow-read", "allow-check", "allow-write",
+    "allow-apps",
+    "allow-look", "allow-add", "allow-create", "allow-forget", "allow-read", "allow-check", "allow-write",
     "allow-start", "allow-stop", "allow-open-window", "allow-logs", "allow-memory", "allow-secrets",
     "allow-set-secret", "allow-delete-secret", "allow-storage", "allow-generated", "allow-pick-folder"
   ]

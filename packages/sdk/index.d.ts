@@ -29,3 +29,25 @@ export interface Windows {
   setTitle(name: string, title: string): Promise<boolean>;
   list(): Promise<OpenWindow[]>;
 }
+
+/** Something an extension adds to this app. */
+export interface Extension {
+  /** Names it in `call`. */
+  key: string;
+  /** The extension's id and name, from its app.json. */
+  id: string;
+  name: string;
+  /** Whatever the extension says about it in app.json. Its shape is up to this app. */
+  info: unknown;
+}
+
+/**
+ * What extensions add at one point of this app, from a binding of the kind `{ "extensions": "<point>" }`.
+ * Extensions come and go while the app runs, so ask again rather than keep the list. On Cloudflare it is empty.
+ */
+export interface Extensions {
+  /** The ones that are running. */
+  list(): Promise<Extension[]>;
+  /** Sends a request to one. Answers 503 if it isn't running any more. */
+  call(key: string, input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}

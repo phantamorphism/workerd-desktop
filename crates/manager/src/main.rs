@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
-use workerd_host::config::FILE;
+use workerd_host::config::{Extends, FILE, Network};
 use workerd_host::{App, Event, Host, LogLine, Status, Tools, secrets};
 
 type Answer<T> = Result<T, String>;
@@ -78,23 +78,78 @@ fn replace(file: &Path, bytes: &[u8]) -> Answer<()> {
     })
 }
 
+/// What an app is to other apps, from its app.json.
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Links {
+    accepts: Vec<String>,
+    extends: Option<Extends>,
+    /// What it calls of the app it extends.
+    uses: Vec<String>,
+}
+
+impl Links {
+    fn of(app: App) -> Self {
+        let uses = app.uses().into_iter().map(str::to_owned).collect();
+        Self { uses, accepts: app.accepts, extends: app.extends }
+    }
+}
+
 #[derive(Serialize)]
 struct Listed {
     #[serde(flatten)]
     entry: Entry,
+    #[serde(flatten)]
+    links: Links,
     status: Status,
 }
 
 #[tauri::command(async)]
 fn apps(registry: State<Registry>, host: State<Arc<Host>>) -> Vec<Listed> {
-    registry.all().into_iter().map(|entry| Listed { status: host.status(&entry.id), entry }).collect()
+    let list = |entry: Entry| Listed {
+        status: host.status(&entry.id),
+        links: App::load(&entry.dir).map(Links::of).unwrap_or_default(),
+        entry,
+    };
+    registry.all().into_iter().map(list).collect()
+}
+
+/// Someone may give the file rather than its folder.
+fn folder(dir: &Path) -> Answer<PathBuf> {
+    let dir = if dir.file_name().is_some_and(|f| f == FILE) { dir.parent().unwrap_or(dir) } else { dir };
+    dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// What a folder holds, to show before it's added.
+#[derive(Serialize)]
+struct Found {
+    id: String,
+    name: String,
+    #[serde(flatten)]
+    links: Links,
+    /// The widest network access that any of its workers has.
+    network: Network,
+    services: Vec<String>,
+    secrets: Vec<String>,
+}
+
+#[tauri::command(async)]
+fn look(dir: PathBuf) -> Answer<Found> {
+    let app = App::load(&folder(&dir)?)?;
+    let has = |n| app.workers.values().any(|w| w.network == n);
+    Ok(Found {
+        id: app.id.clone(),
+        name: app.name.clone(),
+        network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
+        services: app.services.values().map(|s| s.command.join(" ")).collect(),
+        secrets: app.secrets(),
+        links: Links::of(app),
+    })
 }
 
 #[tauri::command(async)]
 fn add(dir: PathBuf, registry: State<Registry>) -> Answer<String> {
-    // Someone may give the file rather than its folder.
-    let dir = if dir.file_name().is_some_and(|f| f == FILE) { dir.parent().unwrap_or(&dir).to_owned() } else { dir };
-    let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    let dir = folder(&dir)?;
     let app = App::load(&dir)?;
     registry.change(|all| {
         if let Some(same) = all.iter().find(|e| e.id == app.id) {
@@ -307,7 +362,7 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            apps, add, create, forget, read, check, write, start, stop, open_window, logs, memory, secrets, set_secret,
+            apps, look, add, create, forget, read, check, write, start, stop, open_window, logs, memory, secrets, set_secret,
             delete_secret, storage, generated, pick_folder
         ])
         .setup(|app| {

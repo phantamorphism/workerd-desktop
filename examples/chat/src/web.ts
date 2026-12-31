@@ -1,10 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
-import type { Windows } from "workerd-desktop";
+import type { Extensions, Windows } from "workerd-desktop";
 import page from "./page.html";
 
 interface Env {
   ROOMS: DurableObjectNamespace<Room>;
   WINDOWS: Windows;
+  COMMANDS: Extensions;
 }
 
 export class Room extends DurableObject<Env> {
@@ -15,12 +16,31 @@ export class Room extends DurableObject<Env> {
   async fetch() {
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
-    for (const { text } of this.ctx.storage.sql.exec("SELECT text FROM lines ORDER BY id")) server.send(String(text));
+    for (const text of this.lines()) server.send(text);
     return new Response(null, { status: 101, webSocket: client });
   }
-  webSocketMessage(_: WebSocket, text: string) {
+  lines() {
+    return this.ctx.storage.sql.exec<{ text: string }>("SELECT text FROM lines ORDER BY id").toArray().map((l) => l.text);
+  }
+  #say(text: string) {
     this.ctx.storage.sql.exec("INSERT INTO lines (text) VALUES (?)", text);
     for (const socket of this.ctx.getWebSockets()) socket.send(text);
+  }
+  async webSocketMessage(_: WebSocket, text: string) {
+    this.#say(text);
+    const command = /^\/(\w+)\s*(.*)$/.exec(text);
+    if (command) this.#say(await this.#run(command[1], command[2]));
+  }
+  // Commands come from extensions, which can be installed and removed while the room is open.
+  async #run(name: string, args: string) {
+    const all = await this.env.COMMANDS.list();
+    const info = (c: (typeof all)[number]) => c.info as { name?: string; help?: string } | null;
+    const command = all.find((c) => info(c)?.name === name);
+    if (!command) return all.length ? `Commands: ${all.map((c) => info(c)?.help).join(", ")}` : "No commands are installed.";
+    const res = await this.env.COMMANDS.call(command.key, `http://command/${name}`, {
+      method: "POST", body: JSON.stringify({ args, room: this.ctx.id.name }),
+    });
+    return res.ok ? await res.text() : `${command.name} didn't answer: ${await res.text()}`;
   }
 }
 

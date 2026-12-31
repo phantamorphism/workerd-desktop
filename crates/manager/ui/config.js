@@ -43,6 +43,8 @@ export function renameWorker(app, from, to) {
     if (b.worker === from) b.worker = to;
     if (b.object?.startsWith(`${from}.`)) b.object = to + b.object.slice(from.length);
   }
+  for (const [name, worker] of Object.entries(app.offers ?? {})) if (worker === from) app.offers[name] = to;
+  for (const a of app.extends?.adds ?? []) if (a.worker === from) a.worker = to;
   return true;
 }
 
@@ -58,6 +60,14 @@ export function renameObject(app, worker, from, to) {
 export function renameService(app, from, to) {
   if (!renameKey(app.services, from, to)) return false;
   for (const { b } of bindings(app)) if (b.service === from) b.service = to;
+  return true;
+}
+
+/** Renames a point where extensions add things. */
+export function renamePoint(app, from, to) {
+  if (!to || from === to || app.accepts.includes(to)) return false;
+  app.accepts = app.accepts.map((p) => (p === from ? to : p));
+  for (const { b } of bindings(app)) if (b.extensions === from) b.extensions = to;
   return true;
 }
 
@@ -96,7 +106,9 @@ export function tidy(app) {
     drop(w, "path", (v) => v === "/");
     drop(w, "open", (v) => v === true);
   }
-  for (const k of ["services", "windows", "port"]) drop(app, k, empty);
+  if (app.extends) drop(app.extends, "adds", empty);
+  for (const a of app.extends?.adds ?? []) drop(a, "info", (v) => v == null || v === "");
+  for (const k of ["services", "windows", "port", "accepts", "offers"]) drop(app, k, empty);
   drop(app, "access", (v) => v === "windows");
   return app;
 }

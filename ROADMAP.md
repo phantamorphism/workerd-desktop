@@ -9,7 +9,7 @@ workflows with one app format:
 - **Single app:** publish one app as its own desktop app.
 - **General purpose:** a running app that you deploy things into and install extensions in.
 
-**Where it stands:** 1, 2 and 3 are done, on Linux. 4 is done apart from the run under `wrangler dev`,
+**Where it stands:** 1, 2, 3 and 5 are done, on Linux. 4 is done apart from the run under `wrangler dev`,
 which comes with 6.
 
 Each milestone is done when its "works when" line is true and a test in this repo shows it.

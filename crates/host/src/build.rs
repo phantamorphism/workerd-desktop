@@ -78,6 +78,8 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path) -> Result<PathBu
     }
     fs::write(out.join(".gate.js"), include_str!("gate.js")).map_err(io)?;
     fs::write(out.join(".windows.js"), include_str!("../../../packages/sdk/windows.desktop.js")).map_err(io)?;
+    fs::write(out.join(".extensions.js"), include_str!("../../../packages/sdk/extensions.desktop.js")).map_err(io)?;
+    fs::write(out.join(".offered.js"), include_str!("../../../packages/sdk/offered.js")).map_err(io)?;
     let file = out.join("workerd.capnp");
     fs::write(&file, config(app)).map_err(io)?;
     Ok(file)
@@ -91,6 +93,10 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
         }
         Binding::Worker(target) => format!("service = {}", quote(&format!("worker/{target}"))),
         Binding::Service(target) => format!("service = {}", quote(&format!("service/{target}"))),
+        Binding::Extensions(point) => {
+            format!("service = (name = {}, entrypoint = \"Extensions\")", quote(&format!("host/extensions/{point}")))
+        }
+        Binding::Offered(what) => format!("service = {}", quote(&format!("host/offered/{what}"))),
         Binding::Windows(_) => "service = (name = \"host/windows\", entrypoint = \"Windows\")".into(),
         Binding::Secret(target) => format!("fromEnvironment = {}", quote(&secret_variable(target))),
         Binding::Value(Value::String(s)) => format!("text = {}", quote(s)),
@@ -129,20 +135,37 @@ fn config(app: &App) -> String {
         writeln!(s, "      globalOutbound = \"{network}\",").unwrap();
         s += "    )),\n";
     }
-    let entry = quote(&format!("worker/{}", app.entry()));
-    if app.access == Access::Windows {
+    // The host's own workers. App workers can't reach them except through the bindings above.
+    let mut host = |name: &str, script: &str, bindings: Vec<String>| {
         writeln!(
             s,
-            "    (name = \"gate\", worker = (\n      modules = [(name = \"gate.js\", esModule = embed \".gate.js\")],\n      \
-             compatibilityDate = \"2026-12-01\",\n      bindings = [(name = \"TOKEN\", fromEnvironment = \"HOST_TOKEN\"), \
-             (name = \"APP\", service = {entry})],\n    )),"
+            "    (name = {}, worker = (\n      modules = [(name = {script}, esModule = embed {script})],\n      \
+             compatibilityDate = \"2026-12-01\",\n      bindings = {},\n    )),",
+            quote(name),
+            list(bindings),
+            script = quote(script),
         )
         .unwrap();
+    };
+    let service = |name: &str, to: &str| format!("(name = {}, service = {})", quote(name), quote(to));
+    let text = |name: &str, value: &str| format!("(name = {}, text = {})", quote(name), quote(value));
+    let mut gate = vec!["(name = \"TOKEN\", fromEnvironment = \"HOST_TOKEN\")".to_owned(), service("APP", &format!("worker/{}", app.entry()))];
+    if app.access == Access::Local {
+        gate.push(text("OPEN", "yes"));
     }
+    gate.extend(app.callable().iter().map(|w| service(&format!("call/{w}"), &format!("worker/{w}"))));
+    host("gate", ".gate.js", gate);
     if app.uses_windows() {
-        s += "    (name = \"host/windows\", worker = (\n      modules = [(name = \"windows.js\", esModule = embed \".windows.js\")],\n      \
-              compatibilityDate = \"2026-12-01\",\n      bindings = [(name = \"HOST\", service = \"host\")],\n    )),\n    \
-              (name = \"host\", external = (http = ())),\n";
+        host("host/windows", ".windows.js", vec![service("HOST", "host")]);
+    }
+    for point in app.points() {
+        host(&format!("host/extensions/{point}"), ".extensions.js", vec![service("HOST", "host"), text("POINT", point)]);
+    }
+    for what in app.uses() {
+        host(&format!("host/offered/{what}"), ".offered.js", vec![service("HOST", "host"), text("NAME", what)]);
+    }
+    if app.calls_host() {
+        s += "    (name = \"host\", external = (http = ())),\n";
     }
     for name in app.services.keys() {
         writeln!(s, "    (name = {}, external = (http = ())),", quote(&format!("service/{name}"))).unwrap();
@@ -152,7 +175,6 @@ fn config(app: &App) -> String {
     if app.workers.values().any(|w| !w.objects.is_empty()) {
         s += "    (name = \"objects\", disk = (writable = true)),\n";
     }
-    let front = if app.access == Access::Windows { "\"gate\"" } else { &entry };
-    write!(s, "  ],\n  sockets = [(name = \"main\", http = (), service = {front})],\n);\n").unwrap();
+    s += "  ],\n  sockets = [(name = \"main\", http = (), service = \"gate\")],\n);\n";
     s
 }

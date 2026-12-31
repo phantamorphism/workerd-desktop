@@ -32,8 +32,9 @@ use std::time::{Duration, Instant};
 use std::{env, thread};
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use calls::Route;
 pub use calls::WindowCall;
 pub use config::App;
 use supervisor::{Order, Report, Spec};
@@ -104,7 +105,7 @@ struct Running {
     app: Option<Arc<App>>,
     pid: u32,
     token: String,
-    /// What opens this launch's windows. None when the app answers any local process.
+    /// What gets the host and the app's windows past its gate, for this launch.
     session: Option<String>,
     logs: VecDeque<LogLine>,
     lines: u64,
@@ -203,13 +204,11 @@ impl Inner {
             let app = apps.entry(id.to_owned()).or_default();
             (app.pid, std::mem::take(&mut app.token))
         };
-        if !token.is_empty() {
-            match get(port, &format!("/.host/session?token={token}")) {
-                Ok((200, session)) => self.apps().get_mut(id).unwrap().session = Some(session),
-                other => {
-                    let _ = self.order(&Order::Stop { id: id.to_owned() });
-                    return self.log(id, "host", format!("the app's gate didn't answer: {other:?}"));
-                }
+        match get(port, &format!("/.host/session?token={token}")) {
+            Ok((200, session)) => self.apps().get_mut(id).unwrap().session = Some(session),
+            other => {
+                let _ = self.order(&Order::Stop { id: id.to_owned() });
+                return self.log(id, "host", format!("the app's gate didn't answer: {other:?}"));
             }
         }
         // It may have been told to stop meanwhile.
@@ -218,12 +217,34 @@ impl Inner {
         }
     }
 
-    fn window_call(&self, pid: u32, call: WindowCall) -> Result<Value, String> {
-        let app = self.apps().values().find(|a| pid != 0 && a.pid == pid).and_then(|a| a.app.clone());
-        let app = app.ok_or("this process isn't a running app")?;
-        match self.windows.get() {
-            Some(windows) => windows(&app, call),
-            None => Err("this host has no windows".into()),
+    /// The running app that a process is.
+    fn caller(&self, pid: u32) -> Option<Arc<App>> {
+        self.apps().values().find(|a| pid != 0 && a.pid == pid).and_then(|a| a.app.clone())
+    }
+
+    /// What running extensions add at a point of an app.
+    fn extensions(&self, app: &str, point: &str) -> Vec<Value> {
+        let mut all = Vec::new();
+        for ext in self.apps().values().filter(|a| matches!(a.status, Some(Status::Running { .. }))).filter_map(|a| a.app.as_ref()) {
+            let Some(extends) = ext.extends.as_ref().filter(|e| e.app == app) else { continue };
+            for (i, a) in extends.adds.iter().enumerate().filter(|(_, a)| a.to == point) {
+                all.push(json!({ "key": format!("{}/{i}", ext.id), "id": ext.id, "name": ext.name, "info": a.info }));
+            }
+        }
+        all.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
+        all
+    }
+
+    fn pass_on(&self, to: &str, worker: &str, path: &str, by: &str) -> Route {
+        match self.apps().get(to) {
+            Some(Running { status: Some(Status::Running { port, .. }), session: Some(session), .. }) => Route::Forward {
+                port: *port,
+                session: session.clone(),
+                worker: worker.to_owned(),
+                path: if path.starts_with('/') { path.to_owned() } else { format!("/{path}") },
+                by: by.to_owned(),
+            },
+            _ => Route::Refuse(503, format!("{to} isn't running")),
         }
     }
 
@@ -244,6 +265,56 @@ impl Inner {
                 }
                 self.set(&id, reason.map_or(Status::Stopped, |reason| Status::Failed { reason }));
             }
+        }
+    }
+}
+
+impl calls::Calls for Inner {
+    fn route(&self, pid: u32, head: &calls::Head) -> Route {
+        let Some(app) = self.caller(pid) else {
+            return Route::Refuse(403, "this process isn't a running app".into());
+        };
+        let mut parts = head.target.splitn(4, '/').skip(1);
+        let (kind, name, rest) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next());
+        match (kind, rest) {
+            ("windows", None) if head.method == "POST" => Route::Window,
+            // An app hears only about what extends it, at a point that it accepts.
+            ("extensions", None) if app.accepts.iter().any(|p| p == name) => Route::Json(self.extensions(&app.id, name).into()),
+            ("extensions", Some(rest)) if app.accepts.iter().any(|p| p == name) => {
+                let (key, path) = rest.split_once('/').unwrap_or((rest, ""));
+                let key = key.replace("%2F", "/");
+                let Some((id, i)) = key.split_once('/') else {
+                    return Route::Refuse(404, "there is no such extension".into());
+                };
+                let ext = self.apps().get(id).and_then(|a| a.app.clone());
+                let added = ext.as_ref().and_then(|e| e.extends.as_ref()).filter(|e| e.app == app.id);
+                match added.and_then(|e| e.adds.get(i.parse::<usize>().ok()?)).filter(|a| a.to == name) {
+                    Some(a) => self.pass_on(id, &a.worker, path, &app.id),
+                    None => Route::Refuse(503, "there is no such extension any more".into()),
+                }
+            }
+            // An extension reaches only what the app that it extends offers.
+            ("offered", Some(path)) => {
+                let Some(extends) = &app.extends else {
+                    return Route::Refuse(403, "this app extends nothing".into());
+                };
+                let Some(to) = self.apps().get(&extends.app).and_then(|a| a.app.clone()) else {
+                    return Route::Refuse(503, format!("{} isn't running", extends.app));
+                };
+                match to.offers.get(name) {
+                    Some(worker) => self.pass_on(&extends.app, worker, path, &app.id),
+                    None => Route::Refuse(403, format!("{} doesn't offer {name}", extends.app)),
+                }
+            }
+            _ => Route::Refuse(404, "no such call".into()),
+        }
+    }
+
+    fn window(&self, pid: u32, call: WindowCall) -> Result<Value, String> {
+        let app = self.caller(pid).ok_or("this process isn't a running app")?;
+        match self.windows.get() {
+            Some(windows) => windows(&app, call),
+            None => Err("this host has no windows".into()),
         }
     }
 }
@@ -280,8 +351,7 @@ impl Host {
             on_event: Box::new(on_event),
             windows: OnceLock::new(),
         });
-        let calls = inner.clone();
-        calls::serve(listener, move |pid, call| calls.window_call(pid, call));
+        calls::serve(listener, inner.clone());
         let (to, at) = (inner.clone(), state.clone());
         thread::spawn(move || {
             for line in reports.lines().map_while(Result::ok) {
@@ -346,10 +416,7 @@ impl Host {
                 None => self.inner.log(&app.id, "host", format!("the secret {name} isn't set, so workers get null for it")),
             }
         }
-        let token = if app.access == config::Access::Windows { token } else { String::new() };
-        if !token.is_empty() {
-            vars.insert("HOST_TOKEN".into(), token.clone());
-        }
+        vars.insert("HOST_TOKEN".into(), token.clone());
         self.inner.apps().get_mut(&app.id).unwrap().token = token;
         Ok(Spec {
             id: app.id.clone(),
@@ -358,7 +425,7 @@ impl Host {
             port: choose_port(&state, app.port)?,
             state,
             sockets: socket_dir()?,
-            host: app.uses_windows().then(|| self.socket.clone()),
+            host: app.calls_host().then(|| self.socket.clone()),
             cwd: dir.to_owned(),
             services: app.services.iter().map(|(name, s)| (name.clone(), s.command.clone())).collect(),
             has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
@@ -403,10 +470,9 @@ impl Host {
         let Status::Running { port, .. } = self.status(id) else {
             return Err(format!("{id} isn't running"));
         };
-        Ok(match &self.inner.apps()[id].session {
-            Some(session) => format!("http://127.0.0.1:{port}/.host/open?session={session}&to={}", encode(path)),
-            None => format!("http://127.0.0.1:{port}{path}"),
-        })
+        let apps = self.inner.apps();
+        let session = apps.get(id).and_then(|a| a.session.as_ref()).ok_or_else(|| format!("{id} isn't running"))?;
+        Ok(format!("http://127.0.0.1:{port}/.host/open?session={session}&to={}", encode(path)))
     }
 
     /// An app's own folder of data. Its Durable Objects are in `objects`.

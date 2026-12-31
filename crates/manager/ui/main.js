@@ -14,11 +14,11 @@ function h(tag, props = {}, ...children) {
     else if (k === "value") el.value = v;
     else el.setAttribute(k, v === true ? "" : v);
   }
-  el.append(...children.flat().filter((c) => c != null && c !== false));
+  el.append(...children.flat(Infinity).filter((c) => c != null && c !== false));
   return el;
 }
 
-const TABS = { workers: "Workers", windows: "Windows", services: "Services", secrets: "Secrets", storage: "Storage", logs: "Logs", file: "app.json" };
+const TABS = { workers: "Workers", windows: "Windows", services: "Services", extensions: "Extensions", secrets: "Secrets", storage: "Storage", logs: "Logs", file: "app.json" };
 let apps = [], memory = {}, current = null, tab = "workers";
 /** One open app: the file as read, the version being edited, and what's wrong with it. */
 const open = new Map();
@@ -117,7 +117,7 @@ const button = (label, onclick, props = {}) => h("button", { type: "button", onc
 const removeButton = (what, change) => button("Remove", () => edit(change), { class: "plain", "aria-label": `Remove ${what}` });
 const head = (cls, ...names) => h("div", { class: `row ${cls} head` }, names.map((n) => h("span", {}, n)));
 
-const KINDS = { object: "Durable Object", worker: "Worker", service: "Service", secret: "Secret", windows: "App windows", value: "Value" };
+const KINDS = { object: "Durable Object", worker: "Worker", service: "Service", secret: "Secret", windows: "App windows", extensions: "Extensions", offered: "From the app it extends", value: "Value" };
 
 function bindingRow(app, worker, name, b) {
   const kind = Object.keys(b)[0], at = `${worker}/b/${name}`;
@@ -129,10 +129,12 @@ function bindingRow(app, worker, name, b) {
     worker: () => pick(`${at}/to`, b.worker, Object.keys(app.workers), set, props),
     service: () => pick(`${at}/to`, b.service, Object.keys(app.services ?? {}), set, props),
     windows: () => h("span", { class: "dim" }, "This app's own windows"),
+    extensions: () => pick(`${at}/to`, b.extensions, app.accepts ?? [], set, props),
+    offered: () => input(`${at}/to`, b.offered, set, props),
     secret: () => input(`${at}/to`, b.secret, set, props),
     value: () => input(`${at}/to`, cfg.showValue(b.value), (a, v) => set(a, cfg.readValue(v)), props),
   }[kind];
-  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", secret: name, windows: true, value: "" };
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", secret: name, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (!cfg.renameKey(a.workers[worker].bindings, name, v)) el.value = name; }, { class: "mono", "aria-label": `Name of binding ${name}` }),
     pick(`${at}/kind`, kind, Object.entries(KINDS), (a, k) => { a.workers[worker].bindings[name] = { [k]: first[k] }; }, { "aria-label": `Kind of ${name}` }),
@@ -162,6 +164,21 @@ function workerSection(app, name, w) {
         h("span", { class: "mono dim" }, o.storageKey ?? `${name}.${c}`),
         removeButton(`class ${c}`, (a) => { delete at(a).objects[c]; })))),
     button("Add class", () => edit((a) => { const o = (at(a).objects ??= {}); o[cfg.free(o, "NewClass")] = {}; }), { class: "add", "aria-label": `Add class to ${name}` }));
+}
+
+const called = (a) => a.info?.name ?? a.info?.title ?? a.worker;
+/** The extensions of an app that are here, running or not. */
+function installed(app, id) {
+  const says = (x) => [x.extends.adds?.length && `Adds ${x.extends.adds.map(called).join(", ")}`, x.uses.length && `Calls ${x.uses.join(", ")}`].filter(Boolean).join(" · ");
+  const mine = apps.filter((a) => a.extends?.app === id);
+  return h("section", { id: "installed" }, h("h3", {}, "Installed"),
+    mine.length ? h("div", { class: "rows" }, mine.map((x) => h("div", { class: "row installed", "data-extension": x.id },
+      h("i", { class: `dot ${x.status.state}`, title: x.status.state }),
+      h("span", {}, x.name, h("br"), h("small", {}, says(x))),
+      button("Details", () => select(x.id), { class: "plain", "aria-label": `Details of ${x.name}` }),
+      running(x.id) ? button("Stop", () => stop(x.id), { "aria-label": `Stop ${x.name}` }) : button("Start", () => start(x.id), { disabled: busy(x.id), "aria-label": `Start ${x.name}` }))))
+      : h("p", { class: "dim" }, app.accepts?.length ? "None yet." : "This app doesn't accept extensions. Add a point below, and a binding of the kind Extensions to the worker that uses it."),
+    app.accepts?.length > 0 && button("Install extension", addDialog, { class: "add" }));
 }
 
 const views = {
@@ -206,6 +223,39 @@ const views = {
     button("Add service", () => edit((a) => { const s = (a.services ??= {}); s[cfg.free(s, "service")] = { command: ["./program"] }; })),
     h("p", { class: "hint" }, "A service is a native program that starts with the app and answers HTTP on a Unix socket. Only workers with a binding to it can call it."),
   ],
+
+  extensions: (app, id) => {
+    const workers = Object.keys(app.workers), e = app.extends;
+    const itself = h("section", {}, h("h3", {}, "This app as an extension"),
+        e ? [
+          h("div", { class: "grid" }, field("Extends", pick("x/app", e.app, apps.filter((a) => a.id !== id).map((a) => [a.id, a.name]), (a, v) => { a.extends.app = v; }))),
+          h("div", { class: "rows adds" }, e.adds?.length > 0 && head("adds", "Adds to", "Answered by", "What the app is told, as JSON", ""),
+            (e.adds ?? []).map((x, i) => h("div", { class: "row adds" },
+              input(`x/adds/${i}/to`, x.to, (a, v) => { a.extends.adds[i].to = v; }, { class: "mono", "aria-label": `Point ${i + 1}` }),
+              pick(`x/adds/${i}/worker`, x.worker, workers, (a, v) => { a.extends.adds[i].worker = v; }, { "aria-label": `Worker ${i + 1}` }),
+              input(`x/adds/${i}/info`, x.info === undefined ? "" : cfg.showValue(x.info), (a, v) => { a.extends.adds[i].info = cfg.readValue(v); }, { class: "mono", "aria-label": `Info ${i + 1}` }),
+              removeButton(`addition ${i + 1}`, (a) => { a.extends.adds.splice(i, 1); })))),
+          h("div", { class: "buttons" },
+            button("Add an addition", () => edit((a) => { (a.extends.adds ??= []).push({ to: apps.find((b) => b.id === e.app)?.accepts[0] ?? "point", worker: workers[0] }); }), { class: "add" }),
+            button("Make it an app of its own", () => edit((a) => { delete a.extends; }), { class: "add plain" })),
+        ] : button("Make it an extension", () => edit((a) => { a.extends = { app: apps.find((b) => b.id !== id)?.id ?? "", adds: [] }; }), { class: "add" }));
+    return [
+      e && itself,
+      installed(app, id),
+      h("section", {}, h("h3", {}, "Points where extensions can add something"),
+        h("div", { class: "rows" }, (app.accepts ?? []).map((p) => h("div", { class: "row point" },
+          input(`x/point/${p}`, p, (a, v, el) => { if (!cfg.renamePoint(a, p, v)) el.value = p; }, { class: "mono", "aria-label": `Point ${p}` }),
+          removeButton(`point ${p}`, (a) => { a.accepts = a.accepts.filter((q) => q !== p); })))),
+        button("Add point", () => edit((a) => { const l = (a.accepts ??= []); l.push(cfg.free(Object.fromEntries(l.map((p) => [p, 1])), "point")); }), { class: "add" })),
+      h("section", {}, h("h3", {}, "What extensions can call"),
+        h("div", { class: "rows" }, Object.entries(app.offers ?? {}).map(([n, w]) => h("div", { class: "row offer" },
+          input(`x/offer/${n}`, n, (a, v, el) => { if (!cfg.renameKey(a.offers, n, v)) el.value = n; }, { class: "mono", "aria-label": `Offer ${n}` }),
+          pick(`x/offer/${n}/to`, w, workers, (a, v) => { a.offers[n] = v; }, { "aria-label": `Worker for ${n}` }),
+          removeButton(`offer ${n}`, (a) => { delete a.offers[n]; })))),
+        button("Offer a worker", () => edit((a) => { const o = (a.offers ??= {}); o[cfg.free(o, "offer")] = workers[0]; }), { class: "add" })),
+      !e && itself,
+    ];
+  },
 
   secrets: (app, id) => {
     const list = cfg.secrets(app), doc = open.get(id);
@@ -285,12 +335,16 @@ addEventListener("pointerdown", () => { held ??= new Set(); clearTimeout(release
 for (const e of ["pointerup", "pointercancel", "change"]) addEventListener(e, letGo, true);
 const waits = (draw) => { held?.add(draw); return held !== null; };
 
+/** Each extension under the app it extends, where that one is here. */
+const hosted = (a) => a.extends && apps.some((b) => b.id === a.extends.app && !b.extends);
+const nested = () => apps.filter((a) => !hosted(a)).flatMap((a) => [a, ...apps.filter((b) => hosted(b) && b.extends.app === a.id)]);
+
 function renderSide() {
   if (waits(renderSide)) return;
   const total = Object.values(memory).reduce((a, b) => a + b, 0), up = apps.filter((a) => a.status.state === "running").length;
   $("side").replaceChildren(
     h("h1", {}, "Apps"),
-    h("nav", {}, apps.map((a) => h("button", { type: "button", "aria-current": a.id === current, "data-app": a.id, title: a.status.state, onclick: () => select(a.id) },
+    h("nav", {}, nested().map((a) => h("button", { type: "button", class: hosted(a) ? "extension" : null, "aria-current": a.id === current, "data-app": a.id, title: a.status.state, onclick: () => select(a.id) },
       h("i", { class: `dot ${a.status.state}` }), h("span", {}, a.name), h("small", {}, a.status.state === "running" && memory[a.id] ? bytes(memory[a.id]) : "")))),
     h("footer", {},
       up > 0 && h("small", {}, `${up} running, ${bytes(total)}`),
@@ -308,7 +362,7 @@ function renderMain() {
       h("div", {}, button("Add app", addDialog, { class: "main" }), button("New app", newDialog))));
   }
   const id = app.id;
-  const body = tab === "logs" ? logsView(id) : tab === "file" || doc.broken ? fileView(id) : h("div", { class: "body" }, views[tab](doc.app, id));
+  const body = tab === "logs" ? logsView(id) : tab === "file" || doc.broken ? fileView(id) : h("div", { class: "body" }, views[tab](doc.app, id).filter(Boolean));
   $("main").replaceChildren(h("header", { id: "head" }), h("div", { id: "problem" }), body, h("div", { id: "save" }));
   renderHead();
   renderSave();
@@ -348,6 +402,7 @@ function renderStatus() {
   renderSide();
   renderHead();
   renderSave();
+  $("installed")?.replaceWith(installed(open.get(current).app, current));
 }
 
 function renderSave() {
@@ -384,9 +439,9 @@ function show(content) {
 }
 const closeDialog = () => $("dialog").close();
 
-function ask({ title, say, code, yes, no = "Cancel", then }) {
+function ask({ title, say, more = [], code, yes, no = "Cancel", then }) {
   show(h("form", { onsubmit: async (e) => { e.preventDefault(); closeDialog(); await then?.(); } },
-    h("h2", {}, title), say && h("p", {}, say),
+    h("h2", {}, title), say && h("p", {}, say), more,
     code && h("pre", { class: "mono", style: "overflow:auto;max-height:55vh;margin:0" }, code),
     h("footer", {}, button(no, closeDialog), yes && h("button", { class: "main" }, yes))));
 }
@@ -400,6 +455,7 @@ function folderForm({ title, label, action, extra, run }) {
     try {
       const id = await run(dir.value.trim());
       closeDialog();
+      if (typeof id === "function") return id();
       apps = await invoke("apps");
       await select(id);
     } catch (e) { bad.textContent = String(e); }
@@ -407,7 +463,36 @@ function folderForm({ title, label, action, extra, run }) {
   h("footer", {}, button("Cancel", closeDialog), h("button", { class: "main" }, action))));
 }
 function addDialog() {
-  folderForm({ title: "Add an app", label: "Folder with an app.json", action: "Add", run: (dir) => invoke("add", { dir }) });
+  folderForm({ title: "Add an app or an extension", label: "Folder with an app.json", action: "Add", run: async (dir) => {
+    const found = await invoke("look", { dir });
+    return found.extends && !apps.some((a) => a.id === found.id) ? () => installDialog(dir, found) : invoke("add", { dir });
+  } });
+}
+
+/** An extension says what it adds and what it can reach before it's in. */
+function installDialog(dir, x) {
+  const app = apps.find((a) => a.id === x.extends.app), list = (l) => l.join(", ");
+  const adds = {};
+  for (const a of x.extends.adds ?? []) (adds[a.to] ??= []).push(called(a));
+  const bad = Object.keys(adds).filter((p) => app && !app.accepts.includes(p));
+  ask({
+    title: `Install ${x.name}${app ? ` in ${app.name}` : ""}?`,
+    say: app ? null : `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.`,
+    more: [h("dl", {},
+      Object.entries(adds).map(([p, l]) => [h("dt", {}, `Adds ${p}`), h("dd", {}, list(l) + (bad.includes(p) ? ` (${app.name} doesn't accept this)` : ""))]),
+      h("dt", {}, "Can call"), h("dd", {}, x.uses.length ? `${list(x.uses)} from ${app?.name ?? x.extends.app}` : "Nothing in the app"),
+      h("dt", {}, "Network"), h("dd", {}, { public: "The public internet", all: "The internet and your local network", none: "None" }[x.network]),
+      x.secrets.length > 0 && [h("dt", {}, "Asks for"), h("dd", {}, `Secrets: ${list(x.secrets)}`)],
+      x.services.length > 0 && [h("dt", {}, "Runs"), h("dd", { class: "bad" }, `${list(x.services)}. A native program can do anything that you can on this computer.`)])],
+    yes: "Install",
+    then: async () => {
+      const id = await invoke("add", { dir });
+      apps = await invoke("apps");
+      await load(id);
+      const up = await start(id);
+      await select(up && app && current === app.id ? app.id : id);
+    },
+  });
 }
 function newDialog() {
   const name = h("input", { required: true, "aria-label": "Name", autocomplete: "off" });

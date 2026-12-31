@@ -2,6 +2,7 @@
   "$schema": "../../app.schema.json",
   "id": "dev.example.chat",
   "name": "Chat",
+  "entry": "web",
   "compatibilityDate": "2026-12-01",
   "workers": {
     "web": {
@@ -9,12 +10,22 @@
       "objects": { "Room": {} },
       "bindings": {
         "ROOMS": { "object": "Room" },
-        "WINDOWS": { "windows": true }
+        "WINDOWS": { "windows": true },
+        "COMMANDS": { "extensions": "command" }
+      },
+      "network": "none"
+    },
+    "lines": {
+      "main": "src/lines.ts",
+      "bindings": {
+        "ROOMS": { "object": "web.Room" }
       },
       "network": "none"
     }
   },
   "windows": {
     "main": { "title": "Chat: lobby", "width": 460, "height": 560 }
-  }
+  },
+  "accepts": ["command"],
+  "offers": { "lines": "lines" }
 }

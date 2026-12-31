@@ -9,6 +9,13 @@
         "null"
       ]
     },
+    "accepts": {
+      "description": "The points where extensions can add something to this app.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "access": {
       "$ref": "#/$defs/Access",
       "default": "windows"
@@ -23,12 +30,30 @@
         "null"
       ]
     },
+    "extends": {
+      "description": "Makes this an extension of another app.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Extends"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "id": {
       "description": "Names the app's data and secrets, so it never changes once people use the app.",
       "type": "string"
     },
     "name": {
       "type": "string"
+    },
+    "offers": {
+      "description": "What extensions of this app can call: a name for each, and the worker that answers.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
     },
     "port": {
       "description": "A fixed port. Without one, the app gets a free port and keeps it between runs if it can.",
@@ -79,6 +104,28 @@
           "type": "string",
           "const": "local"
         }
+      ]
+    },
+    "Addition": {
+      "description": "One thing that an extension adds.",
+      "type": "object",
+      "properties": {
+        "info": {
+          "description": "What the other app wants to know about it, such as a title. That app says what goes here."
+        },
+        "to": {
+          "description": "The point it's added to, from the other app's `accepts`.",
+          "type": "string"
+        },
+        "worker": {
+          "description": "The worker of this extension that answers for it.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "to",
+        "worker"
       ]
     },
     "Binding": {
@@ -136,6 +183,32 @@
           ]
         },
         {
+          "description": "What extensions add at one of this app's points.",
+          "type": "object",
+          "properties": {
+            "extensions": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "extensions"
+          ]
+        },
+        {
+          "description": "Something that the app this one extends offers it.",
+          "type": "object",
+          "properties": {
+            "offered": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "offered"
+          ]
+        },
+        {
           "description": "This app's own windows, to open and control: always `true`.",
           "type": "object",
           "properties": {
@@ -159,6 +232,25 @@
             "value"
           ]
         }
+      ]
+    },
+    "Extends": {
+      "type": "object",
+      "properties": {
+        "adds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Addition"
+          }
+        },
+        "app": {
+          "description": "The id of the app that this extends.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "app"
       ]
     },
     "Network": {

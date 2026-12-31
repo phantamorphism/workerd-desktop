@@ -31,6 +31,37 @@ pub struct App {
     pub port: Option<u16>,
     #[serde(default)]
     pub access: Access,
+    /// The points where extensions can add something to this app.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepts: Vec<String>,
+    /// What extensions of this app can call: a name for each, and the worker that answers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub offers: BTreeMap<String, String>,
+    /// Makes this an extension of another app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extends: Option<Extends>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Extends {
+    /// The id of the app that this extends.
+    pub app: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adds: Vec<Addition>,
+}
+
+/// One thing that an extension adds.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Addition {
+    /// The point it's added to, from the other app's `accepts`.
+    pub to: String,
+    /// The worker of this extension that answers for it.
+    pub worker: String,
+    /// What the other app wants to know about it, such as a title. That app says what goes here.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub info: Value,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -89,6 +120,10 @@ pub enum Binding {
     Service(String),
     /// A secret, by the name it is stored under.
     Secret(String),
+    /// What extensions add at one of this app's points.
+    Extensions(String),
+    /// Something that the app this one extends offers it.
+    Offered(String),
     /// This app's own windows, to open and control: always `true`.
     Windows(bool),
     /// A plain value. Text arrives as a string, anything else as parsed JSON.
@@ -171,6 +206,40 @@ impl App {
         self.workers.values().any(|w| w.bindings.values().any(|b| matches!(b, Binding::Windows(_))))
     }
 
+    fn bound(&self) -> impl Iterator<Item = &Binding> {
+        self.workers.values().flat_map(|w| w.bindings.values())
+    }
+
+    /// The points whose extensions a worker asks for.
+    pub fn points(&self) -> Vec<&str> {
+        let mut all: Vec<_> = self.bound().filter_map(|b| if let Binding::Extensions(p) = b { Some(p.as_str()) } else { None }).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// What this extension calls of the app it extends.
+    pub fn uses(&self) -> Vec<&str> {
+        let mut all: Vec<_> = self.bound().filter_map(|b| if let Binding::Offered(n) = b { Some(n.as_str()) } else { None }).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// Whether any worker calls the host.
+    pub fn calls_host(&self) -> bool {
+        self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty()
+    }
+
+    /// The workers that other apps can reach, through the host.
+    pub fn callable(&self) -> Vec<&str> {
+        let added = self.extends.iter().flat_map(|e| e.adds.iter().map(|a| a.worker.as_str()));
+        let mut all: Vec<_> = self.offers.values().map(String::as_str).chain(added).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
     /// The names of every secret that a worker asks for.
     pub fn secrets(&self) -> Vec<String> {
         let mut names: Vec<_> = self
@@ -244,6 +313,13 @@ impl App {
                     Binding::Service(t) if !self.services.contains_key(t) => {
                         return err(at, format!("there is no service \"{t}\""));
                     }
+                    Binding::Extensions(t) if !self.accepts.contains(t) => {
+                        return err(at, format!("\"accepts\" doesn't list the point \"{t}\""));
+                    }
+                    Binding::Offered(_) if self.extends.is_none() => {
+                        return err(at, "only an extension is offered something. Add \"extends\" to say what this extends".into());
+                    }
+                    Binding::Offered(t) if !is_name(t) => return err(at, "name what the other app offers".into()),
                     Binding::Windows(false) => return err(at, "use true, or take the binding out".into()),
                     Binding::Secret(t) if !is_identifier(t) => {
                         return err(at, "use letters, digits and _ in a secret's name".into());
@@ -272,6 +348,31 @@ impl App {
             }
             if s.command.first().is_none_or(String::is_empty) {
                 return err(format!("{at}.command"), "name the program to start".into());
+            }
+        }
+        if let Some(point) = self.accepts.iter().find(|p| !is_name(p)) {
+            return err("accepts".into(), format!("use letters, digits, - and _ in a point's name, not \"{point}\""));
+        }
+        for (name, worker) in &self.offers {
+            let at = format!("offers.{name}");
+            if !is_name(name) {
+                return err(at, "use letters, digits, - and _ in the name".into());
+            }
+            if !self.workers.contains_key(worker) {
+                return err(at, format!("there is no worker \"{worker}\""));
+            }
+        }
+        if let Some(e) = &self.extends {
+            if !is_id(&e.app) || e.app == self.id {
+                return err("extends.app".into(), "give the id of the other app".into());
+            }
+            for (i, a) in e.adds.iter().enumerate() {
+                if !is_name(&a.to) {
+                    return err(format!("extends.adds[{i}].to"), "name a point that the other app accepts".into());
+                }
+                if !self.workers.contains_key(&a.worker) {
+                    return err(format!("extends.adds[{i}].worker"), format!("there is no worker \"{}\"", a.worker));
+                }
             }
         }
         for (name, w) in &self.windows {
@@ -332,6 +433,12 @@ mod tests {
             (r#"{"windows":{"main":{"path":"//evil.example"}}}"#, "app.json, windows.main.path:"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"web.Notes"}}}}}"#, "same storage as"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"../x"}}}}}"#, "in storageKey"),
+            (r#"{"accepts":["a b"]}"#, "app.json, accepts:"),
+            (r#"{"offers":{"all":"api"}}"#, "app.json, offers.all: there is no worker \"api\""),
+            (r#"{"workers":{"web":{"bindings":{"X":{"extensions":"page"}}}}}"#, "app.json, workers.web.bindings.X: \"accepts\" doesn't list"),
+            (r#"{"workers":{"web":{"bindings":{"X":{"offered":"all"}}}}}"#, "only an extension is offered something"),
+            (r#"{"extends":{"app":"dev.example.a"}}"#, "app.json, extends.app:"),
+            (r#"{"extends":{"app":"dev.example.b","adds":[{"to":"page","worker":"api"}]}}"#, "app.json, extends.adds[0].worker: there is no worker"),
         ] {
             let e = with(patch).unwrap_err();
             assert!(e.contains(expected), "{patch}\n  gave {e}\n  not  {expected}");

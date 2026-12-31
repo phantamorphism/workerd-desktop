@@ -1,6 +1,7 @@
-// The one worker on the app's port, unless app.json says "access": "local". Nothing gets past it
-// without this launch's session. The host trades TOKEN for the session once, straight after start,
-// so reading workerd's environment later gives nothing that works.
+// The one worker on the app's port. Nothing gets past it without this launch's session, unless
+// app.json says "access": "local", and then only the app's entry worker answers without one.
+// The host trades TOKEN for the session once, straight after start, so reading workerd's
+// environment later gives nothing that works.
 let session;
 
 const same = (a, b) => {
@@ -30,8 +31,17 @@ export default {
         },
       });
     }
+    // A call from another app, which the host has checked and passes on.
+    const call = /^\/\.host\/call\/([^/]+)(\/.*)$/.exec(url.pathname);
+    if (call) {
+      const to = same(req.headers.get("host-session"), session) ? env[`call/${call[1]}`] : null;
+      if (!to) return refuse();
+      const inner = new Request(`http://${call[1]}${call[2]}${url.search}`, req);
+      inner.headers.delete("host-session");
+      return to.fetch(inner);
+    }
     const cookies = req.headers.get("cookie") ?? "";
-    if (!same(/(?:^|;\s*)host-session=([^;]+)/.exec(cookies)?.[1], session)) return refuse();
+    if (!env.OPEN && !same(/(?:^|;\s*)host-session=([^;]+)/.exec(cookies)?.[1], session)) return refuse();
     // The app never sees the session.
     const inner = new Request(req);
     const rest = cookies.split(/;\s*/).filter((c) => !c.startsWith("host-session=")).join("; ");
