@@ -15,8 +15,7 @@
     "@tauri-apps/cli": "2.13.1",
     "esbuild": "0.28.2",
     "typescript": "7.1.2",
-    "workerd": "1.20261229.1",
-    "wrangler": "4.177.0"
+    "workerd": "1.20261229.1"
   },
   "workspaces": [
     "packages/*"
