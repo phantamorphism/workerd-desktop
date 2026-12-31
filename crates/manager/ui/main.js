@@ -1,0 +1,452 @@
+import * as cfg from "./config.js";
+
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const $ = (id) => document.getElementById(id);
+
+/** Makes an element. Text always goes in as text. */
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props ?? {})) {
+    if (k.startsWith("aria-")) { el.setAttribute(k, String(v)); continue; }
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "value") el.value = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  el.append(...children.flat().filter((c) => c != null && c !== false));
+  return el;
+}
+
+const TABS = { workers: "Workers", windows: "Windows", services: "Services", secrets: "Secrets", storage: "Storage", logs: "Logs", file: "app.json" };
+let apps = [], memory = {}, current = null, tab = "workers";
+/** One open app: the file as read, the version being edited, and what's wrong with it. */
+const open = new Map();
+
+const status = (id) => apps.find((a) => a.id === id)?.status ?? { state: "stopped" };
+const busy = (id) => ["starting", "stopping"].includes(status(id).state);
+const running = (id) => status(id).state === "running";
+const text = (doc) => (doc.raw !== null ? doc.raw : cfg.format(cfg.tidy(structuredClone(doc.app))));
+const dirty = (doc) => doc.raw !== null ? doc.raw !== doc.base : JSON.stringify(cfg.tidy(structuredClone(doc.app))) !== doc.clean;
+
+async function load(id) {
+  const old = open.get(id);
+  const doc = { base: "", app: null, raw: null, clean: "", problem: null, notice: old?.notice ?? null, logs: old?.logs ?? [], secrets: {}, typed: old?.typed ?? {}, storage: [] };
+  open.set(id, doc);
+  try {
+    doc.base = await invoke("read", { id });
+    try {
+      doc.app = JSON.parse(doc.base);
+      doc.clean = JSON.stringify(cfg.tidy(structuredClone(doc.app)));
+      doc.problem = await invoke("check", { id, text: doc.base });
+    } catch (e) { doc.problem = `app.json: ${e.message}`; }
+    if (doc.problem) { doc.raw = doc.base; doc.broken = true; }
+  } catch (e) { doc.notice = String(e); doc.raw = ""; doc.broken = true; }
+  doc.logs = await invoke("logs", { id });
+}
+
+async function select(id) {
+  current = id;
+  if (id && !open.has(id)) await load(id);
+  await refreshTab();
+  render();
+}
+
+async function refreshTab() {
+  const doc = open.get(current);
+  if (!doc?.app || doc.broken) return;
+  try {
+    if (tab === "secrets") doc.secrets = await invoke("secrets", { id: current, names: cfg.secrets(doc.app).map((s) => s.name) });
+    if (tab === "storage") doc.storage = await invoke("storage", { id: current });
+  } catch (e) { doc.notice = String(e); }
+}
+
+/** Every edit comes through here: change the draft, check it, draw it. */
+async function edit(change) {
+  const id = current, doc = open.get(id);
+  change(doc.app);
+  render();
+  const problem = await invoke("check", { id, text: text(doc) });
+  if (problem !== doc.problem) { doc.problem = problem; render(); }
+}
+
+async function act(id, what) {
+  const doc = open.get(id);
+  if (doc) doc.notice = null;
+  renderStatus();
+  try { await what(); return true; } catch (e) {
+    if (doc) doc.notice = String(e);
+    return false;
+  } finally { apps = await invoke("apps"); renderStatus(); }
+}
+const start = (id) => act(id, () => invoke("start", { id }));
+const stop = (id) => act(id, () => invoke("stop", { id }));
+const restart = async (id) => (await stop(id)) && start(id);
+
+async function save(id, again) {
+  const doc = open.get(id), next = text(doc);
+  try { await invoke("write", { id, base: doc.base, text: next }); } catch (e) {
+    if (e !== "changed-on-disk") { doc.problem = String(e); return render(); }
+    return ask({
+      title: "app.json changed on disk", say: "Something else saved this file after you opened it.",
+      yes: "Load the new file", no: "Keep editing",
+      then: async () => { await load(id); render(); },
+    });
+  }
+  await load(id);
+  apps = await invoke("apps");
+  if (again) await restart(id);
+  await refreshTab();
+  render();
+}
+
+// --- Pieces of the page ---
+
+function field(label, input) { return h("label", {}, h("span", {}, label), input); }
+function input(key, value, set, props = {}) {
+  return h("input", { "data-key": key, value: value ?? "", spellcheck: "false", autocomplete: "off", onchange: (e) => edit((a) => set(a, e.target.value.trim(), e.target)), ...props });
+}
+function pick(key, value, options, set, props = {}) {
+  const known = options.map((o) => (Array.isArray(o) ? o : [o, o]));
+  if (!known.some(([v]) => v === value)) known.unshift([value ?? "", value ? `${value} (missing)` : "Choose…"]);
+  const el = h("select", { "data-key": key, onchange: (e) => edit((a) => set(a, e.target.value)), ...props }, known.map(([v, t]) => h("option", { value: v }, t)));
+  el.value = value ?? "";
+  return el;
+}
+const button = (label, onclick, props = {}) => h("button", { type: "button", onclick, ...props }, label);
+const removeButton = (what, change) => button("Remove", () => edit(change), { class: "plain", "aria-label": `Remove ${what}` });
+const head = (cls, ...names) => h("div", { class: `row ${cls} head` }, names.map((n) => h("span", {}, n)));
+
+const KINDS = { object: "Durable Object", worker: "Worker", service: "Service", secret: "Secret", value: "Value" };
+
+function bindingRow(app, worker, name, b) {
+  const kind = Object.keys(b)[0], at = `${worker}/b/${name}`;
+  const objects = Object.entries(app.workers).flatMap(([w, x]) => Object.keys(x.objects ?? {}).map((c) => (w === worker ? c : `${w}.${c}`)));
+  const set = (a, v) => { a.workers[worker].bindings[name] = { [kind]: v }; };
+  const props = { "aria-label": `Target of ${name}` };
+  const to = {
+    object: () => pick(`${at}/to`, b.object, objects, set, props),
+    worker: () => pick(`${at}/to`, b.worker, Object.keys(app.workers), set, props),
+    service: () => pick(`${at}/to`, b.service, Object.keys(app.services ?? {}), set, props),
+    secret: () => input(`${at}/to`, b.secret, set, props),
+    value: () => input(`${at}/to`, cfg.showValue(b.value), (a, v) => set(a, cfg.readValue(v)), props),
+  }[kind];
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", secret: name, value: "" };
+  return h("div", { class: "row binding" },
+    input(`${at}/name`, name, (a, v, el) => { if (!cfg.renameKey(a.workers[worker].bindings, name, v)) el.value = name; }, { class: "mono", "aria-label": `Name of binding ${name}` }),
+    pick(`${at}/kind`, kind, Object.entries(KINDS), (a, k) => { a.workers[worker].bindings[name] = { [k]: first[k] }; }, { "aria-label": `Kind of ${name}` }),
+    to ? to() : h("span", { class: "mono" }, JSON.stringify(b[kind])),
+    removeButton(name, (a) => { delete a.workers[worker].bindings[name]; }));
+}
+
+function workerSection(app, name, w) {
+  const at = (a) => a.workers[name];
+  return h("section", { "data-worker": name },
+    h("header", {}, h("h3", {}, name), Object.keys(app.workers).length > 1 && removeButton(`worker ${name}`, (a) => { delete a.workers[name]; if (a.entry === name) delete a.entry; })),
+    h("div", { class: "grid" },
+      field("Name", input(`${name}/name`, name, (a, v, el) => { if (!cfg.renameWorker(a, name, v)) el.value = name; })),
+      field("Script", input(`${name}/main`, w.main, (a, v) => { at(a).main = v; }, { class: "mono" })),
+      field("Network", pick(`${name}/network`, w.network ?? "public", [["public", "Public internet"], ["all", "Internet and local network"], ["none", "None"]], (a, v) => { at(a).network = v; })),
+      field("Compatibility flags", input(`${name}/flags`, (w.compatibilityFlags ?? []).join(" "), (a, v) => { at(a).compatibilityFlags = v.split(/[\s,]+/).filter(Boolean); }, { class: "mono" }))),
+    h("h4", {}, "Bindings"),
+    Object.keys(w.bindings ?? {}).length > 0 && h("div", { class: "rows" },
+      head("binding", "Name in env", "Kind", "Points to", ""),
+      Object.entries(w.bindings).map(([k, b]) => bindingRow(app, name, k, b))),
+    button("Add binding", () => edit((a) => { const b = (at(a).bindings ??= {}); b[cfg.free(b, "NEW")] = { value: "" }; }), { class: "add", "aria-label": `Add binding to ${name}` }),
+    h("h4", {}, "Durable Object classes"),
+    Object.keys(w.objects ?? {}).length > 0 && h("div", { class: "rows" },
+      head("object", "Class it exports", "Stored under", ""),
+      Object.entries(w.objects).map(([c, o]) => h("div", { class: "row object" },
+        input(`${name}/o/${c}`, c, (a, v, el) => { if (!cfg.renameObject(a, name, c, v)) el.value = c; }, { class: "mono", "aria-label": `Class ${c}` }),
+        h("span", { class: "mono dim" }, o.storageKey ?? `${name}.${c}`),
+        removeButton(`class ${c}`, (a) => { delete at(a).objects[c]; })))),
+    button("Add class", () => edit((a) => { const o = (at(a).objects ??= {}); o[cfg.free(o, "NewClass")] = {}; }), { class: "add", "aria-label": `Add class to ${name}` }));
+}
+
+const views = {
+  workers: (app) => [
+    h("section", {}, h("div", { class: "grid" },
+      field("App name", input("app/name", app.name, (a, v) => { a.name = v; })),
+      field("Answers the windows", pick("app/entry", app.entry ?? (Object.keys(app.workers).length === 1 ? Object.keys(app.workers)[0] : ""), Object.keys(app.workers), (a, v) => { a.entry = v; })),
+      field("Compatibility date", input("app/date", app.compatibilityDate, (a, v) => { a.compatibilityDate = v; })),
+      field("Who can call it", pick("app/access", app.access ?? "windows", [["windows", "Only its own windows"], ["local", "Anything on this computer"]], (a, v) => { a.access = v; })),
+      field("Port", input("app/port", app.port, (a, v) => { a.port = /^\d+$/.test(v) ? +v : v || undefined; }, { placeholder: "Any free port" })))),
+    ...Object.entries(app.workers).map(([n, w]) => workerSection(app, n, w)),
+    button("Add worker", () => edit((a) => {
+      a.entry ??= Object.keys(a.workers)[0];
+      const n = cfg.free(a.workers, "worker");
+      a.workers[n] = { main: `src/${n}.js` };
+    })),
+  ],
+
+  windows: (app, id) => [
+    ...Object.entries(app.windows ?? {}).map(([n, w]) => {
+      const at = (a) => a.windows[n], size = (k) => (a, v) => { at(a)[k] = /^\d+$/.test(v) ? +v : v || undefined; };
+      return h("section", {},
+        h("header", {}, h("h3", {}, n), removeButton(`window ${n}`, (a) => { delete a.windows[n]; })),
+        h("div", { class: "grid" },
+          field("Name", input(`w/${n}/name`, n, (a, v, el) => { if (!cfg.renameKey(a.windows, n, v)) el.value = n; })),
+          field("Title", input(`w/${n}/title`, w.title, (a, v) => { at(a).title = v; }, { placeholder: app.name })),
+          field("Path", input(`w/${n}/path`, w.path ?? "/", (a, v) => { at(a).path = v || "/"; }, { class: "mono" })),
+          field("Width", input(`w/${n}/width`, w.width, size("width"), { placeholder: "900" })),
+          field("Height", input(`w/${n}/height`, w.height, size("height"), { placeholder: "700" })),
+          h("label", { class: "check" }, h("input", { type: "checkbox", "data-key": `w/${n}/open`, checked: w.open !== false, onchange: (e) => edit((a) => { at(a).open = e.target.checked; }) }), h("span", {}, "Opens with the app"))));
+    }),
+    button("Add window", () => edit((a) => { const w = (a.windows ??= {}); w[cfg.free(w, "window")] = { path: "/" }; })),
+  ],
+
+  services: (app) => [
+    ...Object.entries(app.services ?? {}).map(([n, s]) => h("section", {},
+      h("header", {}, h("h3", {}, n), removeButton(`service ${n}`, (a) => { delete a.services[n]; })),
+      h("div", { class: "grid" },
+        field("Name", input(`s/${n}/name`, n, (a, v, el) => { if (!cfg.renameService(a, n, v)) el.value = n; })),
+        field("Program", input(`s/${n}/program`, s.command[0], (a, v) => { a.services[n].command[0] = v; }, { class: "mono" })),
+        field("Arguments, separated by spaces", input(`s/${n}/args`, s.command.slice(1).join(" "), (a, v) => { a.services[n].command.splice(1, Infinity, ...v.split(/\s+/).filter(Boolean)); }, { class: "mono" }))))),
+    button("Add service", () => edit((a) => { const s = (a.services ??= {}); s[cfg.free(s, "service")] = { command: ["./program"] }; })),
+    h("p", { class: "hint" }, "A service is a native program that starts with the app and answers HTTP on a Unix socket. Only workers with a binding to it can call it."),
+  ],
+
+  secrets: (app, id) => {
+    const list = cfg.secrets(app), doc = open.get(id);
+    const put = async (name, el) => {
+      if (!el.value) return el.focus();
+      if (await act(id, () => invoke("set_secret", { id, name, value: el.value }))) delete doc.typed[name];
+      await refreshTab();
+      render();
+    };
+    return [
+      list.length ? h("div", { class: "rows" }, head("secret", "Name", "Value", "New value", "", ""), list.map(({ name, by }) => {
+        const el = h("input", { type: "password", "data-key": `secret/${name}`, autocomplete: "off", "aria-label": `New value for ${name}`, value: doc.typed[name] ?? "", oninput: () => { doc.typed[name] = el.value; }, onkeydown: (e) => e.key === "Enter" && put(name, el) });
+        return h("div", { class: "row secret" },
+          h("span", {}, h("code", {}, name), h("br"), h("small", {}, by.join(", "))),
+          h("span", { class: doc.secrets[name] ? "" : "dim" }, doc.secrets[name] ? "Set" : "Not set"), el,
+          button("Save", () => put(name, el), { "aria-label": `Save ${name}` }),
+          button("Delete", async () => { await act(id, () => invoke("delete_secret", { id, name })); await refreshTab(); render(); }, { class: "plain", disabled: !doc.secrets[name], "aria-label": `Delete ${name}` }));
+      })) : h("p", {}, "No worker asks for a secret. Add a binding of the kind Secret to one."),
+      h("p", { class: "hint" }, "Values are kept in this computer's keychain, not in app.json. A running app gets a new value when it restarts."),
+    ];
+  },
+
+  storage: (_, id) => {
+    const list = open.get(id).storage;
+    return list.length ? [
+      h("table", {}, h("tr", {}, h("th", {}, "Class"), h("th", { class: "num" }, "Objects"), h("th", { class: "num" }, "Size"), h("th", {}, "Folder")),
+        list.map((s) => h("tr", {}, h("td", {}, h("code", {}, s.class), h("br"), h("small", {}, s.worker)), h("td", { class: "num" }, String(s.objects)), h("td", { class: "num" }, bytes(s.bytes)), h("td", {}, h("code", { class: "dim" }, s.folder))))),
+      h("p", { class: "hint" }, "Each object is one SQLite file. Removing an app from the manager leaves them here."),
+    ] : [h("p", {}, "This app has no Durable Object classes.")];
+  },
+};
+
+const bytes = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+const logLine = (l) => h("div", { class: l.source === "host" ? "host" : "" }, h("b", {}, l.source), h("span", {}, l.text));
+
+function logsView(id) {
+  const box = h("div", { class: "log", id: "log" }, open.get(id).logs.map(logLine));
+  if (!open.get(id).logs.length) box.append(h("p", { class: "dim" }, "Nothing yet. What the workers print with console.log shows here."));
+  queueMicrotask(() => { box.scrollTop = box.scrollHeight; });
+  return h("div", { class: "body fill" }, box);
+}
+
+function fileView(id) {
+  const doc = open.get(id);
+  let wait;
+  const area = h("textarea", { class: "file", "data-key": "file", spellcheck: "false", "aria-label": "app.json", oninput: () => {
+    doc.raw = area.value;
+    clearTimeout(wait);
+    wait = setTimeout(async () => { doc.problem = await invoke("check", { id, text: doc.raw }); renderSave(); }, 200);
+  } });
+  area.value = doc.raw ?? (dirty(doc) ? text(doc) : doc.base);
+  const show = button("Show the workerd config", async () => {
+    const made = await invoke("generated", { id });
+    ask({ title: "workerd config", code: made ?? "It's made when the app starts.", no: "Close" });
+  });
+  return h("div", { class: "body fill" }, h("div", { class: "bar" }, h("p", { class: "dim" }, "The same file, as text."), show), area);
+}
+
+/** Going from the text to the forms takes the text with it, if it can be read. */
+function leaveText(doc) {
+  if (doc.raw === null) return true;
+  try { doc.app = JSON.parse(doc.raw); } catch { return false; }
+  if (doc.problem) return false;
+  doc.raw = null;
+  doc.broken = false;
+  return true;
+}
+
+// Drawing replaces elements. If that happened between pressing and releasing the mouse, the click
+// would be lost, so while a button is down, drawing waits.
+let held = null, release;
+function letGo() {
+  clearTimeout(release);
+  release = setTimeout(() => { const waiting = held ?? []; held = null; for (const draw of waiting) draw(); });
+}
+addEventListener("pointerdown", () => { held ??= new Set(); clearTimeout(release); release = setTimeout(letGo, 1500); }, true);
+for (const e of ["pointerup", "pointercancel", "change"]) addEventListener(e, letGo, true);
+const waits = (draw) => { held?.add(draw); return held !== null; };
+
+function renderSide() {
+  if (waits(renderSide)) return;
+  const total = Object.values(memory).reduce((a, b) => a + b, 0), up = apps.filter((a) => a.status.state === "running").length;
+  $("side").replaceChildren(
+    h("h1", {}, "Apps"),
+    h("nav", {}, apps.map((a) => h("button", { type: "button", "aria-current": a.id === current, "data-app": a.id, title: a.status.state, onclick: () => select(a.id) },
+      h("i", { class: `dot ${a.status.state}` }), h("span", {}, a.name), h("small", {}, a.status.state === "running" && memory[a.id] ? bytes(memory[a.id]) : "")))),
+    h("footer", {},
+      up > 0 && h("small", {}, `${up} running, ${bytes(total)}`),
+      button("Add app", addDialog), button("New app", newDialog)));
+}
+
+const LABEL = { stopped: "Stopped", starting: "Starting", stopping: "Stopping", failed: "Stopped with an error" };
+
+function renderMain() {
+  const app = apps.find((a) => a.id === current), doc = open.get(current);
+  if (!app || !doc) {
+    return $("main").replaceChildren(h("div", { class: "empty" },
+      h("h2", {}, apps.length ? "Choose an app" : "No apps yet"),
+      h("p", { class: "dim" }, "An app is a folder with an app.json. Each one runs in its own workerd process, so you can add one while others run."),
+      h("div", {}, button("Add app", addDialog, { class: "main" }), button("New app", newDialog))));
+  }
+  const id = app.id;
+  const body = tab === "logs" ? logsView(id) : tab === "file" || doc.broken ? fileView(id) : h("div", { class: "body" }, views[tab](doc.app, id));
+  $("main").replaceChildren(h("header", { id: "head" }), h("div", { id: "problem" }), body, h("div", { id: "save" }));
+  renderHead();
+  renderSave();
+}
+
+function renderHead() {
+  const app = apps.find((a) => a.id === current), doc = open.get(current), at = $("head");
+  if (!at || !app || !doc) return;
+  const id = app.id, s = app.status;
+  const problem = doc.notice ?? (s.state === "failed" ? s.reason : null);
+  const windows = Object.entries(doc.app?.windows ?? {});
+  at.replaceChildren(
+    h("div", { class: "top" },
+      h("div", {}, h("h2", {}, app.name), h("small", { title: app.dir }, (s.state === "running" ? `Running on port ${s.port}` : LABEL[s.state]) + ` · ${app.dir}`)),
+      running(id) && windows.map(([n, w]) => button(windows.length > 1 ? `Open ${w.title || n}` : "Open window", () => act(id, () => invoke("open_window", { id, name: n })))),
+      running(id) && button("Restart", () => restart(id)),
+      running(id) || s.state === "stopping"
+        ? button("Stop", () => stop(id), { disabled: busy(id) })
+        : button("Start", () => start(id), { class: "main", disabled: busy(id) }),
+      button("Remove", () => ask({
+        title: `Remove ${app.name}?`, say: "It stops and leaves this list. Its folder and its data stay where they are.", yes: "Remove",
+        then: async () => { await invoke("forget", { id }); open.delete(id); apps = await invoke("apps"); await select(apps[0]?.id ?? null); },
+      }), { class: "plain" })),
+    h("div", { class: "tabs", role: "tablist" }, Object.entries(TABS).map(([k, t]) => h("button", { type: "button", role: "tab", "aria-selected": k === tab, "data-tab": k, onclick: async () => {
+      if (k !== "file" && k !== "logs" && !leaveText(doc)) return renderSave();
+      tab = k;
+      await refreshTab();
+      render();
+    } }, t))));
+  $("problem").replaceChildren(...(problem ? [h("div", { class: "problem", role: "alert" }, problem)] : []));
+}
+
+/** For news about running apps. It leaves the forms alone, so what's being typed stays. */
+function renderStatus() {
+  if (waits(renderStatus)) return;
+  if (!$("head")) return render();
+  renderSide();
+  renderHead();
+  renderSave();
+}
+
+function renderSave() {
+  const doc = open.get(current), at = $("save");
+  if (!at || !doc) return;
+  if (!dirty(doc) && !doc.problem) return at.replaceChildren();
+  at.replaceChildren(h("div", { class: "save" },
+    h("p", { class: doc.problem ? "bad" : "", role: "status" }, doc.problem ?? "Not saved yet"),
+    dirty(doc) && button("Discard", async () => { await load(current); render(); }),
+    dirty(doc) && button(running(current) ? "Save and restart" : "Save", () => save(current, running(current)), { class: "main", disabled: !!doc.problem })));
+}
+
+function render() {
+  if (waits(render)) return;
+  const active = document.activeElement, key = active?.dataset?.key, scroll = document.querySelector(".body")?.scrollTop;
+  const caret = key && active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null;
+  renderSide();
+  renderMain();
+  const body = document.querySelector(".body");
+  if (body && scroll) body.scrollTop = scroll;
+  const again = key && document.querySelector(`[data-key="${CSS.escape(key)}"]`);
+  if (again) {
+    again.focus({ preventScroll: true });
+    if (caret) try { again.setSelectionRange(...caret); } catch { /* not a text field */ }
+  }
+}
+
+// --- Dialogs ---
+
+function show(content) {
+  const d = $("dialog");
+  d.replaceChildren(content);
+  d.showModal();
+}
+const closeDialog = () => $("dialog").close();
+
+function ask({ title, say, code, yes, no = "Cancel", then }) {
+  show(h("form", { onsubmit: async (e) => { e.preventDefault(); closeDialog(); await then?.(); } },
+    h("h2", {}, title), say && h("p", {}, say),
+    code && h("pre", { class: "mono", style: "overflow:auto;max-height:55vh;margin:0" }, code),
+    h("footer", {}, button(no, closeDialog), yes && h("button", { class: "main" }, yes))));
+}
+
+function folderForm({ title, label, action, extra, run }) {
+  const dir = h("input", { required: true, class: "mono", spellcheck: "false", "aria-label": label, placeholder: "/path/to/folder" });
+  const bad = h("p", { class: "bad", role: "alert" });
+  show(h("form", { onsubmit: async (e) => {
+    e.preventDefault();
+    bad.textContent = "";
+    try {
+      const id = await run(dir.value.trim());
+      closeDialog();
+      apps = await invoke("apps");
+      await select(id);
+    } catch (e) { bad.textContent = String(e); }
+  } }, h("h2", {}, title), extra, field(label, h("div", { class: "pick" }, dir, button("Browse", async () => { dir.value = (await invoke("pick_folder")) ?? dir.value; }))), bad,
+  h("footer", {}, button("Cancel", closeDialog), h("button", { class: "main" }, action))));
+}
+function addDialog() {
+  folderForm({ title: "Add an app", label: "Folder with an app.json", action: "Add", run: (dir) => invoke("add", { dir }) });
+}
+function newDialog() {
+  const name = h("input", { required: true, "aria-label": "Name", autocomplete: "off" });
+  folderForm({ title: "New app", label: "Make its folder in", action: "Create", extra: field("Name", name), run: (dir) => invoke("create", { dir, name: name.value }) });
+}
+
+// --- What the running apps say ---
+
+await listen("status", async ({ payload: [id, s] }) => {
+  const app = apps.find((a) => a.id === id);
+  if (!app) return;
+  app.status = s;
+  if (id !== current || tab !== "storage") return renderStatus();
+  await refreshTab();
+  render();
+});
+await listen("log", ({ payload: [id, line] }) => {
+  const doc = open.get(id);
+  if (!doc || (doc.logs.at(-1)?.n ?? 0) >= line.n) return;
+  doc.logs.push(line);
+  if (doc.logs.length > 2000) doc.logs.shift();
+  const box = $("log");
+  if (id !== current || !box) return;
+  const end = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  if (doc.logs.length === 1) box.replaceChildren();
+  box.append(logLine(line));
+  if (box.childElementCount > 2000) box.firstElementChild.remove();
+  if (end) box.scrollTop = box.scrollHeight;
+});
+setInterval(async () => {
+  memory = await invoke("memory");
+  renderSide();
+}, 3000);
+// Someone may have edited the file elsewhere.
+window.addEventListener("focus", async () => {
+  const id = current, doc = open.get(id);
+  if (!doc || dirty(doc) || document.activeElement?.matches("input, textarea, select")) return;
+  if ((await invoke("read", { id }).catch(() => doc.base)) !== doc.base) { await load(id); render(); }
+});
+
+apps = await invoke("apps");
+memory = await invoke("memory");
+await select(apps[0]?.id ?? null);

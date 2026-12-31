@@ -1,0 +1,111 @@
+# workerd desktop
+
+An alternative to Electron. An app is a folder of Workers and Durable Objects with an `app.json`. It
+runs on [workerd](https://github.com/cloudflare/workerd) and the system's own webview, with its data
+in SQLite files on the computer.
+
+This is an early version. [ROADMAP.md](ROADMAP.md) says what works and what comes next.
+
+## Run it
+
+You need Node 22+, Rust 1.92+ and, on a Mac, macOS 13.5+ with the Xcode command line tools.
+On Linux you need [Tauri's packages](https://v2.tauri.app/start/prerequisites/#linux) and a running
+keychain, such as GNOME Keyring.
+
+```sh
+npm ci
+npm run manager              # the manager: add, edit and run many apps
+npm start examples/notes     # one app, as a program of its own
+```
+
+The first build takes a few minutes. In the manager, choose **Add app** and give it `examples/notes`
+or `examples/chat`, or make one with **New app**.
+
+## An app
+
+```json
+{
+  "id": "dev.example.chat",
+  "name": "Chat",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "src/web.ts",
+      "objects": { "Room": {} },
+      "bindings": {
+        "ROOMS": { "object": "Room" }
+      }
+    }
+  },
+  "windows": {
+    "main": { "title": "Chat", "width": 460, "height": 560 }
+  }
+}
+```
+
+- **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
+  `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports.
+- **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `secret`
+  and `value`. A worker can reach nothing it isn't bound to, apart from the public internet, which
+  `"network": "none"` turns off.
+- **Secrets:** app.json holds their names. The values are in the system's keychain.
+- **`services`:** native programs that start with the app, such as a vault in Rust. Each answers HTTP
+  on a Unix socket: it prints `ready` once it listens, then reads one line from stdin, the only
+  process id it should answer. See `examples/notes/vault`.
+- **`windows`:** what opens with the app, and where in the app each one starts.
+- **`access`:** by default only the app's own windows can call it. `"local"` lets in anything on this
+  computer, and `port` fixes the port.
+
+`app.schema.json` describes every field. Point `$schema` at it for completion in an editor.
+
+## How it works
+
+```
+manager or shell (Tauri) -- supervisor -- workerd, app 1 -- its native services
+                                       '- workerd, app 2
+```
+
+- **One process per app.** Adding, restarting or crashing one leaves the others alone.
+- **The supervisor** is the same program run a second time. If the window's process dies, its stdin
+  closes and it stops everything, so nothing is left behind.
+- **Data** is in `~/Library/Application Support/workerd-manager/apps/<id>` on a Mac and
+  `~/.local/share/workerd-manager/apps/<id>` on Linux. An app run on its own has its own folder there.
+- **An app's port** only answers its own windows. Each launch has a new session that the windows
+  carry in a cookie, and every app has its own cookie store.
+
+## Use it as a library
+
+`crates/host` runs apps with no windows, and `crates/desktop` adds the windows. The manager and the
+shell are both built on them.
+
+```rust
+workerd_host::init(); // first in main
+
+let host = Host::new(Tools::beside_this_program(), &data, |event| println!("{event:?}"))?;
+let id = host.start("examples/notes".as_ref())?;   // others keep running
+let url = host.window_url(&id, "/")?;
+host.stop(&id);
+```
+
+## In this repo
+
+| Folder | What it is |
+| --- | --- |
+| `crates/host` | The library: app.json, the workerd config, the supervisor, secrets |
+| `crates/desktop` | App windows, on Tauri |
+| `crates/shell` | Runs one app as a program of its own |
+| `crates/manager` | The manager and its UI |
+| `examples` | Notes, with a native vault in Rust, and Chat, over WebSockets |
+
+```sh
+npm test            # the library, against real workerd processes
+npm run test:ui     # the manager and the shell in real windows. Linux only, see test/ui.sh
+```
+
+## Known limits
+
+- workerd isn't a hardened sandbox, and neither is this. Run only apps you trust.
+- workerd marks its on-disk storage as experimental, so its version is pinned in `package.json`.
+- Changing a worker's code needs a restart of that app.
+- Before macOS 14, the apps in one manager share their web storage.
+- Windows, the operating system, isn't supported yet.

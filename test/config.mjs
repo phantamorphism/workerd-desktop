@@ -1,0 +1,43 @@
+// The manager's edits to app.json that touch more than one place.
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import * as cfg from "../crates/manager/ui/config.js";
+
+for (const name of readdirSync("examples").filter((n) => !n.includes("."))) {
+  const file = `examples/${name}/app.json`, text = readFileSync(file, "utf8"), app = JSON.parse(text);
+  assert.equal(cfg.format(app), text, `${file} should come back as it was`);
+  assert.equal(cfg.format(cfg.tidy(structuredClone(app))), text, `${file} should have nothing to tidy`);
+}
+
+const app = () => ({
+  entry: "web",
+  workers: {
+    web: { objects: { Notes: {} }, bindings: { N: { object: "Notes" }, S: { service: "v" }, K: { secret: "K" } } },
+    api: { bindings: { N: { object: "web.Notes" }, W: { worker: "web" }, K: { secret: "K" } } },
+  },
+  services: { v: { command: ["x"] } },
+});
+{
+  const a = app();
+  assert.ok(cfg.renameWorker(a, "web", "site"));
+  assert.equal(a.entry, "site");
+  assert.deepEqual(a.workers.site.objects, { Notes: { storageKey: "web.Notes" } });
+  assert.deepEqual([a.workers.api.bindings.N, a.workers.api.bindings.W, a.workers.site.bindings.N], [{ object: "site.Notes" }, { worker: "site" }, { object: "Notes" }]);
+  assert.deepEqual(Object.keys(a.workers), ["site", "api"]);
+  assert.ok(cfg.renameWorker(a, "site", "web"));
+  assert.equal(a.workers.web.objects.Notes.storageKey, "web.Notes");
+  assert.ok(!cfg.renameWorker(a, "web", "api") && !cfg.renameWorker(a, "web", ""));
+}
+{
+  const a = app();
+  assert.ok(cfg.renameObject(a, "web", "Notes", "Book"));
+  assert.deepEqual(a.workers.web.objects, { Book: { storageKey: "web.Notes" } });
+  assert.deepEqual([a.workers.web.bindings.N, a.workers.api.bindings.N], [{ object: "Book" }, { object: "web.Book" }]);
+  assert.ok(cfg.renameService(a, "v", "vault"));
+  assert.deepEqual(a.workers.web.bindings.S, { service: "vault" });
+  assert.deepEqual(cfg.secrets(a), [{ name: "K", by: ["web", "api"] }]);
+}
+for (const v of ["plain", "", "8080", "true", "{x", '"quoted"', "-", 8080, true, null, { a: [1, "b"] }, ["x"]]) {
+  assert.deepEqual(cfg.readValue(cfg.showValue(v)), v, `the value ${JSON.stringify(v)} should survive the form`);
+}
+console.log("ok   config edits");

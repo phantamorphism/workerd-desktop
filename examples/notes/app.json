@@ -18,7 +18,9 @@
     "unbound": { "main": "src/unbound.ts" }
   },
   "services": {
-    "vault": { "command": ["../../target/debug/notes-vault"] }
+    "vault": {
+      "command": ["../../target/debug/notes-vault"]
+    }
   },
   "windows": {
     "main": { "title": "Notes", "width": 720, "height": 620 }

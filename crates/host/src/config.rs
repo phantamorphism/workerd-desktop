@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const FILE: &str = "app.json";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct App {
     #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
@@ -32,7 +33,7 @@ pub struct App {
     pub access: Access,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Access {
     /// Only the app's own windows.
@@ -42,7 +43,7 @@ pub enum Access {
     Local,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Worker {
     pub main: String,
@@ -57,7 +58,7 @@ pub struct Worker {
     pub network: Network,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Object {
     /// What the stored data is filed under. Set it before renaming a worker or a class, to the old
@@ -67,7 +68,7 @@ pub struct Object {
 }
 
 /// What a worker's `fetch()` may reach.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Network {
     #[default]
@@ -77,7 +78,7 @@ pub enum Network {
     None,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Binding {
     /// A Durable Object class: `Class`, or `worker.Class` for another worker's.
@@ -92,7 +93,7 @@ pub enum Binding {
     Value(Value),
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Window {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,7 +110,7 @@ pub struct Window {
 }
 
 /// A native program that runs beside workerd and answers HTTP on a Unix socket.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Service {
     /// The program and its arguments. The socket's path is added at the end.
@@ -180,6 +181,12 @@ impl App {
     pub fn object<'a>(&'a self, from: &'a str, target: &'a str) -> Option<(&'a str, &'a str)> {
         let (worker, class) = target.split_once('.').unwrap_or((from, target));
         self.workers.get(worker)?.objects.contains_key(class).then_some((worker, class))
+    }
+
+    /// The JSON Schema of app.json, which editors use for completion.
+    pub fn json_schema() -> String {
+        let schema = schemars::schema_for!(Self);
+        serde_json::to_string_pretty(&schema).expect("a schema is plain data") + "\n"
     }
 
     fn check(&self) -> Result<(), (String, String)> {
@@ -290,6 +297,15 @@ mod tests {
         }
         merge(&mut app, serde_json::from_str(patch).unwrap());
         App::parse(&app.to_string())
+    }
+
+    #[test]
+    fn the_schema_file_is_current() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app.schema.json");
+        if std::env::var_os("UPDATE_SCHEMA").is_some() {
+            std::fs::write(&file, App::json_schema()).unwrap();
+        }
+        assert!(std::fs::read_to_string(&file).unwrap() == App::json_schema(), "run: npm run schema");
     }
 
     #[test]

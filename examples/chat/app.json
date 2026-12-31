@@ -7,7 +7,9 @@
     "web": {
       "main": "src/web.ts",
       "objects": { "Room": {} },
-      "bindings": { "ROOMS": { "object": "Room" } },
+      "bindings": {
+        "ROOMS": { "object": "Room" }
+      },
       "network": "none"
     }
   },

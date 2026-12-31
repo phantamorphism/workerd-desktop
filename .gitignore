@@ -1,6 +1,6 @@
 node_modules/
 .wrangler/
 target/
-crates/*/binaries/
+/binaries/
 crates/*/gen/
 dist/

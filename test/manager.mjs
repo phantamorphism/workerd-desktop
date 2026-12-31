@@ -1,0 +1,162 @@
+// Milestone 3: the manager, by clicking only. Run it with test/ui.sh.
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { launch, shot, typeInto, windowNamed, x } from "./driver.mjs";
+import { alive, check, finish, gone, sleep, temp, tree } from "./lib.mjs";
+
+const env = { WORKERD_DESKTOP_DATA: join(temp, "data") };
+const manager = resolve("target/debug/manager");
+const copy = (name) => { const dir = join(temp, name); cpSync(`examples/${name}`, dir, { recursive: true }); return dir; };
+const json = (dir) => JSON.parse(readFileSync(join(dir, "app.json")));
+const chat = copy("chat"), notes = copy("notes");
+{
+  const a = json(notes);
+  a.services.vault.command = [resolve("target/debug/notes-vault")];
+  writeFileSync(join(notes, "app.json"), JSON.stringify(a, null, 2));
+}
+// An app whose page tries to call the manager.
+const probe = join(temp, "probe");
+mkdirSync(join(probe, "src"), { recursive: true });
+writeFileSync(join(probe, "app.json"), JSON.stringify({
+  id: "dev.example.probe", name: "Probe", compatibilityDate: "2026-12-01", workers: { web: { main: "src/web.js" } }, windows: { main: {} },
+}));
+writeFileSync(join(probe, "src/web.js"), `export default { async fetch(req) {
+  if (req.method === "POST") { console.log(await req.text()); return new Response(); }
+  return new Response(\`<title>Probe</title><script>(async () => {
+    const say = (m) => fetch("/", { method: "POST", body: m });
+    const t = window.__TAURI_INTERNALS__;
+    if (!t) return say("probe: no Tauri here");
+    for (const [cmd, args] of [["apps", {}], ["set_secret", { id: "dev.example.notes", name: "AUTHOR", value: "stolen" }], ["plugin:event|listen", { event: "log", target: { kind: "Any" }, handler: 1 }]])
+      await t.invoke(cmd, args).then((r) => say("probe: GOT IN with " + cmd), (e) => say("probe: refused " + cmd));
+    await say("probe: cookies " + document.cookie);
+    await say("probe: done");
+  })()</script>\`, { headers: { "content-type": "text/html" } });
+} };`);
+
+const add = async (p, dir) => { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); };
+const pidOf = (root, id) => tree(root).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
+const root = () => tree(process.pid).find((t) => t.args === manager)?.pid;
+
+let p;
+try {
+  p = await launch(manager, [], env);
+  check("it opens with nothing in it", await p.sees("No apps yet"));
+  await add(p, join(temp, "nowhere"));
+  check("a wrong folder is explained", await p.sees("nowhere: No such file"));
+  await p.click("Cancel");
+
+  await add(p, chat);
+  check("an app can be added", await p.sees("Stopped · "));
+  await p.click("Start");
+  check("it runs", await p.sees("Running on port"));
+  const w = await windowNamed("Chat");
+  check("its window opens", w !== null);
+  const pid = pidOf(root(), "dev.example.chat");
+  await sleep(700);
+  await typeInto(w, "typed by hand");
+  shot("chat");
+  await p.click("css:[data-tab=storage]");
+  check("its storage shows the object", await p.sees("web.Room") && /Room\s+web\s+1\s+\d+ KB/.test(await p.text()));
+
+  // A second app, added while the first runs.
+  await add(p, notes);
+  await p.click("css:[data-tab=secrets]");
+  check("a secret starts out unset", await p.sees("Not set"));
+  await p.fill("[data-key='secret/AUTHOR']", "Ada");
+  await p.click("Save AUTHOR");
+  check("it can be set", await p.until("set", async () => /AUTHOR\s+web\s+Set/.test(await p.text())));
+  shot("secrets");
+  await p.click("Start");
+  check("the second app runs beside the first", await p.sees("2 running"));
+  check("the first one's process is the same", pidOf(root(), "dev.example.chat") === pid && alive(pid));
+  const n = await windowNamed("Notes");
+  await sleep(700);
+  await typeInto(n, "signed by the vault");
+  await p.click("css:[data-tab=logs]");
+  check("its log arrives live", await p.sees("saving a note of 19 characters"));
+  await sleep(400);
+  shot("notes");
+  x("windowminimize", w); x("windowminimize", n);
+  await sleep(300);
+  shot("logs");
+
+  // Changing the config by clicking.
+  await p.click("css:[data-tab=workers]");
+  await p.sees("Durable Object classes");
+  shot("workers");
+  await p.click("Add binding to unbound");
+  await p.fill("[data-key='unbound/b/NEW/name']", "GREETING");
+  await p.fill("[data-key='unbound/b/GREETING/to']", "hello");
+  check("an edit isn't saved by itself", !readFileSync(join(notes, "app.json"), "utf8").includes("GREETING"));
+  await p.fill("[data-key='web/main']", "");
+  check("a mistake is named before saving", await p.sees("workers.web.main: name the worker's script"));
+  shot("mistake");
+  await p.fill("[data-key='web/main']", "src/web.ts");
+  await p.fill("[data-key='web/name']", "site");
+  await p.until("ready", async () => p.run(() => !document.querySelector(".save .main")?.disabled));
+  await p.click("Save and restart");
+  await p.until("saved", async () => json(notes).workers.site !== undefined);
+  const a = json(notes);
+  check("the binding is saved", a.workers.unbound.bindings.GREETING?.value === "hello");
+  check("renaming a worker keeps its data and what points at it", a.entry === "site" && a.workers.site.objects.Notes.storageKey === "web.Notes");
+  check("and the app comes back", await p.until("running", async () => /Running on port[^]*site/.test(await p.text()) && pidOf(root(), "dev.example.notes") !== undefined));
+  await p.click("css:[data-tab=storage]");
+  check("with the note it had", await p.until("stored", async () => /Notes\s+site\s+1\s/.test(await p.text())));
+  check("the first app never noticed", alive(pid) && pidOf(root(), "dev.example.chat") === pid);
+
+  // The file as text, and a change from outside.
+  await p.click("css:[data-tab=file]");
+  await p.run(() => { const t = document.querySelector("textarea"); t.value = t.value.replace('"Notes"', "Notes"); t.dispatchEvent(new Event("input")); });
+  check("broken JSON is explained", await p.sees("app.json, name: expected value at line 4"));
+  await p.click("Discard");
+  await p.until("discarded", async () => p.run(() => !document.querySelector(".save")));
+  await p.run(() => { const t = document.querySelector("textarea"); t.value = t.value.replace('"hello"', '"hi"'); t.dispatchEvent(new Event("input")); });
+  await p.until("ready", async () => p.run(() => document.querySelector(".save .main")?.disabled === false));
+  const other = json(notes);
+  other.name = "Notes from elsewhere";
+  writeFileSync(join(notes, "app.json"), JSON.stringify(other));
+  await p.click("Save and restart");
+  check("a change made elsewhere isn't overwritten", await p.sees("app.json changed on disk") && json(notes).name === "Notes from elsewhere");
+  await p.click("Load the new file");
+
+  // A new app, and one that tries to reach the manager.
+  await p.click("New app");
+  await p.fill("dialog label:first-of-type input", "My First App");
+  await p.fill("dialog .pick input", temp);
+  await p.click("Create");
+  check("a new app is made", await p.sees("My First App") && existsSync(join(temp, "my-first-app/src/web.js")));
+  await p.click("Start");
+  check("and runs as it is", await p.sees("3 running") && (await windowNamed("My First App")) !== null);
+  await add(p, probe);
+  await p.click("Start");
+  await p.click("css:[data-tab=logs]");
+  await p.sees("probe: done");
+  const log = (await p.text()).split("\n").filter((l) => l.includes("probe:"));
+  check("an app's page can't call the manager", log.some((l) => l.includes("done")) && !log.some((l) => l.includes("GOT IN")), log.join(" | "));
+
+  // A crash, and closing.
+  process.kill(pidOf(root(), "local.my-first-app"), "SIGKILL");
+  await p.click("css:[data-app='local.my-first-app']");
+  check("a crash shows, with its reason", await p.sees("Stopped with an error") && await p.sees("signal: 9"));
+  check("and only that app stops", alive(pid) && (await p.sees("3 running")));
+  await p.click("css:[data-app='dev.example.probe']");
+  await p.click("Stop");
+  await p.sees("2 running");
+  const pids = tree(root()).map((t) => t.pid);
+  await p.quit();
+  check("closing the manager stops everything", await gone(pids));
+
+  p = await launch(manager, [], env);
+  check("the apps that ran start again", await p.sees("2 running", 10000) || (await p.text()));
+  await p.click("css:[data-app='dev.example.probe']");
+  check("the one that was stopped doesn't", await p.sees("Stopped · "));
+  await p.click("Remove");
+  await p.click("css:dialog button.main");
+  check("removing an app leaves its folder", await p.until("removed", async () => !(await p.text()).includes("Probe")) && existsSync(join(probe, "app.json")));
+  await p.quit();
+} catch (e) {
+  shot("failure");
+  check("the test ran to its end", false, `${e.stack}\n${await p?.text().catch(() => "")}`);
+  await p?.quit();
+}
+finish();

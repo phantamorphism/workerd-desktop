@@ -1,0 +1,269 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "App",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "access": {
+      "$ref": "#/$defs/Access",
+      "default": "windows"
+    },
+    "compatibilityDate": {
+      "type": "string"
+    },
+    "entry": {
+      "description": "The worker that answers the app's windows. Not needed when there is only one.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "description": "Names the app's data and secrets, so it never changes once people use the app.",
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "port": {
+      "description": "A fixed port. Without one, the app gets a free port and keeps it between runs if it can.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0
+    },
+    "services": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Service"
+      }
+    },
+    "windows": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Window"
+      }
+    },
+    "workers": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Worker"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "compatibilityDate",
+    "workers"
+  ],
+  "$defs": {
+    "Access": {
+      "oneOf": [
+        {
+          "description": "Only the app's own windows.",
+          "type": "string",
+          "const": "windows"
+        },
+        {
+          "description": "Anything running on this computer.",
+          "type": "string",
+          "const": "local"
+        }
+      ]
+    },
+    "Binding": {
+      "oneOf": [
+        {
+          "description": "A Durable Object class: `Class`, or `worker.Class` for another worker's.",
+          "type": "object",
+          "properties": {
+            "object": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "object"
+          ]
+        },
+        {
+          "description": "Another worker of this app.",
+          "type": "object",
+          "properties": {
+            "worker": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "worker"
+          ]
+        },
+        {
+          "description": "A native service of this app.",
+          "type": "object",
+          "properties": {
+            "service": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "service"
+          ]
+        },
+        {
+          "description": "A secret, by the name it is stored under.",
+          "type": "object",
+          "properties": {
+            "secret": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "secret"
+          ]
+        },
+        {
+          "description": "A plain value. Text arrives as a string, anything else as parsed JSON.",
+          "type": "object",
+          "properties": {
+            "value": true
+          },
+          "additionalProperties": false,
+          "required": [
+            "value"
+          ]
+        }
+      ]
+    },
+    "Network": {
+      "description": "What a worker's `fetch()` may reach.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "public",
+            "none"
+          ]
+        },
+        {
+          "description": "The public internet, this computer and the local network.",
+          "type": "string",
+          "const": "all"
+        }
+      ]
+    },
+    "Object": {
+      "type": "object",
+      "properties": {
+        "storageKey": {
+          "description": "What the stored data is filed under. Set it before renaming a worker or a class, to the old\n`<worker>.<Class>`, or the renamed class starts empty.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Service": {
+      "description": "A native program that runs beside workerd and answers HTTP on a Unix socket.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The program and its arguments. The socket's path is added at the end.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "command"
+      ]
+    },
+    "Window": {
+      "type": "object",
+      "properties": {
+        "height": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "open": {
+          "description": "Whether it opens with the app.",
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "width": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Worker": {
+      "type": "object",
+      "properties": {
+        "bindings": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Binding"
+          }
+        },
+        "compatibilityFlags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "main": {
+          "type": "string"
+        },
+        "network": {
+          "$ref": "#/$defs/Network",
+          "default": "public"
+        },
+        "objects": {
+          "description": "Durable Object classes that this worker exports. Each has its own SQLite storage.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Object"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "main"
+      ]
+    }
+  }
+}
