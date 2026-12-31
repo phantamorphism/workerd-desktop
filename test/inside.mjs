@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { launch, shot, windowNamed, x } from "./driver.mjs";
 import { alive, check, finish, sleep, temp, tree } from "./lib.mjs";
 
-const manager = resolve("target/debug/manager"), data = join(temp, "data"), env = { CELL_DATA: data };
+const manager = resolve("target/debug/Cell"), data = join(temp, "data"), env = { CELL_DATA: data };
 
 // A page that says what it is every so often: the same load of it, what was typed, its size, and
 // what the manager answered when it called.

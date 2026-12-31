@@ -331,7 +331,7 @@ const views = {
     return list.length ? [
       h("table", {}, h("tr", {}, h("th", {}, "Class"), h("th", { class: "num" }, "Objects"), h("th", { class: "num" }, "Size"), h("th", {}, "Folder")),
         list.map((s) => h("tr", {}, h("td", {}, h("code", {}, s.class), h("br"), h("small", {}, s.worker)), h("td", { class: "num" }, String(s.objects)), h("td", { class: "num" }, bytes(s.bytes)), h("td", {}, h("code", { class: "dim" }, s.folder))))),
-      h("p", { class: "hint" }, "Each object is one SQLite file. Removing an app from the manager leaves them here."),
+      h("p", { class: "hint" }, "Each object is one SQLite file. Removing an app from Cell leaves them here."),
     ] : [h("p", {}, "This app has no Durable Object classes.")];
   },
 };
@@ -343,7 +343,7 @@ function logsView(id) {
   if (!open.get(id).logs.length) box.append(h("p", { class: "dim" }, "Nothing yet. What the workers print with console.log shows here."));
   queueMicrotask(() => { box.scrollTop = box.scrollHeight; });
   const show = () => act(id, () => invoke("reveal", { what: { log: id } }));
-  return h("div", { class: "body fill" }, h("div", { class: "bar" }, h("p", { class: "dim" }, "Since the manager opened. Settings says where logs are saved."), button("Show file", show)), box);
+  return h("div", { class: "body fill" }, h("div", { class: "bar" }, h("p", { class: "dim" }, "Since Cell opened. Settings says where logs are saved."), button("Show file", show)), box);
 }
 
 function fileView(id) {

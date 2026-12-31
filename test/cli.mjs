@@ -20,7 +20,7 @@ const run = (...args) => { const r = spawnSync("node", [cli, ...args], { cwd: wo
 let r = run();
 check("a system without programs is told so", r.code === 1 && r.err.includes(`no Cell for ${system}`), r.err);
 write(join(modules, `@phantamorphism/cell-${system}/package.json`), "{}");
-for (const name of ["manager", "shell"]) {
+for (const name of ["Cell", "shell"]) {
   write(join(modules, `@phantamorphism/cell-${system}/bin/${name}`), `#!/bin/sh
 if [ -n "$HANG" ]; then echo $$; exec sleep 60; fi
 echo "${name}|$*|$CELL_WORKERD|$CELL_ESBUILD"
@@ -30,9 +30,9 @@ exit \${CODE:-0}
 const tools = `/the/workerd|${join(modules, `@esbuild/${system}/bin/esbuild`)}`;
 write(join(work, "app/app.json"), "{}");
 
-check("with no app, the manager opens", run().out === `manager||${tools}`, run().out);
+check("with no app, the manager opens", run().out === `Cell||${tools}`, run().out);
 r = run("app");
-check("a folder opens in the manager", r.out === `manager|${work}/app|${tools}`, r.out + r.err);
+check("a folder opens in the manager", r.out === `Cell|${work}/app|${tools}`, r.out + r.err);
 check("so does its app.json", run("app/app.json").out === r.out);
 r = run("app", "--standalone");
 check("--standalone runs it by itself", r.out === `shell|${work}/app|${tools}` && run("--standalone", "app").out === r.out, r.out);

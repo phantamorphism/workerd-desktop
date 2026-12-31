@@ -33,7 +33,7 @@ async function moved(aside) {
 export function draw() {
   const s = now.settings;
   const where = h("select", { "data-key": "set/place", onchange: (e) => change({ place: e.target.value }) },
-    h("option", { value: "inside" }, "Inside the manager"), h("option", { value: "own" }, "In their own windows"));
+    h("option", { value: "inside" }, "Inside Cell"), h("option", { value: "own" }, "In their own windows"));
   where.value = s.place;
   return h("div", { class: "body", id: "settings" },
     h("h2", {}, "Settings"),
@@ -41,7 +41,7 @@ export function draw() {
     h("section", {}, h("h3", {}, "Apps"),
       field("Where apps open", where),
       h("p", { class: "hint" }, "A window that you move goes on opening where you put it."),
-      check("resume", "Start the apps that were running when the manager opens")),
+      check("resume", "Start the apps that were running when Cell opens")),
     h("section", {}, h("h3", {}, "Storage"),
       h("p", { class: "about" }, "Every app's Durable Objects, as SQLite files."),
       folder("storage", now.storage, bytes(now.storageBytes),

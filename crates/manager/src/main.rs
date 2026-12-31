@@ -519,7 +519,7 @@ fn move_storage(dir: Option<PathBuf>, app: AppHandle, registry: State<Registry>,
                 Err(e)
             }
         });
-        *host = new_host(&app, &store.storage()).map_err(|e| format!("{e}. Open the manager again to go on."))?;
+        *host = new_host(&app, &store.storage()).map_err(|e| format!("{e}. Open Cell again to go on."))?;
         windows.attach(&host);
         moved
     };
@@ -607,6 +607,10 @@ fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let logs = usual_logs(&handle, &data)?;
     if std::env::var_os("CELL_DATA").is_none() {
         moved::bring_over(&data, &logs)?;
+        // Only if Cell ran here before, since other programs may be called manager too.
+        if cfg!(target_os = "macos") && data.join("apps.json").exists() {
+            moved::bring_over_web_storage(&handle.path().home_dir()?.join("Library/WebKit"));
+        }
     }
     let store = Store::load(data.join("settings.json"), data.join("apps"), logs)?;
     let (storage, resume) = (store.storage(), store.get().resume);

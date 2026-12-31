@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { launch, ownWindows, shot, typeInto, windowNamed, x } from "./driver.mjs";
 import { alive, check, finish, sleep, temp, tree } from "./lib.mjs";
 
-const manager = resolve("target/debug/manager");
+const manager = resolve("target/debug/Cell");
 const copy = (name) => { const dir = join(temp, name); cpSync(`examples/${name}`, dir, { recursive: true }); return dir; };
 const chat = copy("chat"), tools = copy("chat-tools");
 const pidOf = (id) => tree(process.pid).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
