@@ -1,0 +1,56 @@
+// Milestone 6: a published app, taken out of its package and run with none of this repo around it.
+// Run it with test/ui.sh. Linux only.
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { shot, typeInto, windowNamed, x } from "./driver.mjs";
+import { check, finish, gone, sleep, temp, tree } from "./lib.mjs";
+
+const made = /^Made (.+)$/m.exec(execFileSync("node", ["scripts/package.mjs", "examples/notes"], { stdio: ["ignore", "pipe", "ignore"] }).toString())[1];
+const root = join(temp, "installed"), home = join(temp, "home");
+mkdirSync(home);
+execFileSync("dpkg-deb", ["-x", made, root]);
+const files = readdirSync(root, { recursive: true }).map(String);
+check("it has its own name", files.includes("usr/bin/notes") && files.some((f) => f.endsWith(".desktop")));
+check("it holds no source and no esbuild", !files.some((f) => /\.ts$|esbuild/.test(f)), files.filter((f) => f.startsWith("usr/lib/")).join(" "));
+const app = files.find((f) => f.endsWith("app/app.json"));
+check("and names nothing outside it", !readFileSync(join(root, app), "utf8").includes("target/"));
+
+const run = (...args) => {
+  const p = spawn(join(root, "usr/bin/notes"), args, { cwd: home, env: { ...process.env, HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
+  p.log = "";
+  p.stderr.on("data", (d) => (p.log += d));
+  p.exited = new Promise((r) => p.on("exit", r));
+  return p;
+};
+let p = run();
+try {
+  let w = await windowNamed("Notes", 15000);
+  check("it opens in its own window", w !== null, w ? "" : p.log);
+  await sleep(700);
+  await typeInto(w, "from a package");
+  await sleep(500);
+  check("its worker and its vault answer", p.log.includes("saving a note of 14 characters") && !/web: .*rror/.test(p.log), p.log.trim());
+  shot("package");
+  const all = tree(p.pid), outside = all.filter((t) => t.args.includes(resolve("."))).map((t) => t.args);
+  check("nothing it runs is from the repo", all.length >= 3 && !outside.length, outside.join(" | "));
+  x("windowactivate", w);
+  await sleep(300);
+  x("key", "alt+F4");
+  await p.exited;
+  check("closing it stops everything", await gone(all.map((t) => t.pid)));
+  p = run(resolve("examples/chat"));
+  w = await windowNamed("Notes", 15000);
+  check("it only ever runs its own app", w !== null);
+  await sleep(1000);
+  shot("package-again");
+  const { DatabaseSync } = await import("node:sqlite");
+  const stored = readdirSync(process.env.XDG_DATA_HOME, { recursive: true }).map(String).find((f) => /web\.Notes\/[0-9a-f]{64}\.sqlite$/.test(f));
+  const rows = new DatabaseSync(join(process.env.XDG_DATA_HOME, stored), { readOnly: true }).prepare("SELECT text FROM notes").all();
+  check("its note is there after a restart", rows.length === 1 && rows[0].text === "from a package", stored);
+} catch (e) {
+  check("the test ran to its end", false, e.stack);
+}
+p.kill();
+await p.exited;
+finish();

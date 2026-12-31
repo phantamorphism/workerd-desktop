@@ -9,8 +9,8 @@ workflows with one app format:
 - **Single app:** publish one app as its own desktop app.
 - **General purpose:** a running app that you deploy things into and install extensions in.
 
-**Where it stands:** 1, 2, 3 and 5 are done, on Linux. 4 is done apart from the run under `wrangler dev`,
-which comes with 6.
+**Where it stands:** all six are done on Linux. Nothing has run on a Mac or been deployed to a real
+Cloudflare account yet: for the Mac there is a type check, and for Cloudflare `wrangler dev`.
 
 Each milestone is done when its "works when" line is true and a test in this repo shows it.
 
@@ -67,6 +67,7 @@ configs pass `wrangler deploy --dry-run` and run under `wrangler dev`.
 
 - npm packages in workers (bundling), and reload on save
 - Window events to workers, menus, tray, file dialogs and notifications
+- A published app that asks for its secrets, and says so when it's already open
 - Updates, storage migrations, signing and notarizing
 - A hardened sandbox for apps you don't trust
 - Windows, the operating system

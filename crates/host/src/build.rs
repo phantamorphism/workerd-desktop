@@ -36,7 +36,7 @@ fn list(items: impl IntoIterator<Item = String>) -> String {
 
 /// Bundles one worker with esbuild: TypeScript, npm packages, and text files as strings. Gives back
 /// the names that it exports.
-fn bundle(esbuild: &Path, dir: &Path, main: &str, out: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn bundle(esbuild: &Path, dir: &Path, main: &str, out: &Path) -> Result<Vec<String>, String> {
     let entry = dir.join(main);
     if !entry.is_file() {
         return Err(format!("{main}: there is no such file in {}", dir.display()));
@@ -66,21 +66,31 @@ fn bundle(esbuild: &Path, dir: &Path, main: &str, out: &Path) -> Result<Vec<Stri
     Ok(exports)
 }
 
+/// Bundles one of an app's workers, and checks that it exports its Durable Object classes.
+pub(crate) fn worker(app: &App, dir: &Path, name: &str, out: &Path, esbuild: &Path) -> Result<(), String> {
+    let w = &app.workers[name];
+    let exports = bundle(esbuild, dir, &w.main, out)?;
+    match w.objects.keys().find(|class| !exports.contains(class)) {
+        Some(class) => Err(format!("{}, workers.{name}.objects.{class}: {} doesn't export this class", crate::config::FILE, w.main)),
+        None => Ok(()),
+    }
+}
+
+/// Where a built app's config is, in the folder that `build` wrote.
+pub(crate) const CONFIG: &str = "workerd.capnp";
+
 /// Writes the workers and the workerd config into `out`, and returns the config's path.
 pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path) -> Result<PathBuf, String> {
     let io = |e: std::io::Error| format!("{}: {e}", out.display());
     fs::create_dir_all(out).map_err(io)?;
-    for (name, w) in &app.workers {
-        let exports = bundle(esbuild, dir, &w.main, &out.join(format!("{name}.js")))?;
-        if let Some(class) = w.objects.keys().find(|class| !exports.contains(class)) {
-            return Err(format!("{}, workers.{name}.objects.{class}: {} doesn't export this class", crate::config::FILE, w.main));
-        }
+    for name in app.workers.keys() {
+        worker(app, dir, name, &out.join(format!("{name}.js")), esbuild)?;
     }
     fs::write(out.join(".gate.js"), include_str!("gate.js")).map_err(io)?;
     fs::write(out.join(".windows.js"), include_str!("../../../packages/sdk/windows.desktop.js")).map_err(io)?;
     fs::write(out.join(".extensions.js"), include_str!("../../../packages/sdk/extensions.desktop.js")).map_err(io)?;
     fs::write(out.join(".offered.js"), include_str!("../../../packages/sdk/offered.js")).map_err(io)?;
-    let file = out.join("workerd.capnp");
+    let file = out.join(CONFIG);
     fs::write(&file, config(app)).map_err(io)?;
     Ok(file)
 }

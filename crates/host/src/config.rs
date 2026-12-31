@@ -17,6 +17,12 @@ pub struct App {
     /// Names the app's data and secrets, so it never changes once people use the app.
     pub id: String,
     pub name: String,
+    /// For a published app, like 1.2.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// For a published app: a square PNG, 1024 pixels wide or more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     /// The worker that answers the app's windows. Not needed when there is only one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
@@ -152,6 +158,9 @@ pub struct Window {
 pub struct Service {
     /// The program and its arguments. The socket's path is added at the end.
     pub command: Vec<String>,
+    /// The worker that takes its place on Cloudflare, where native programs don't run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudflare: Option<Worker>,
 }
 
 fn root() -> String { "/".into() }
@@ -277,6 +286,11 @@ impl App {
         if date.len() != 10 || !date.iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() }) {
             return err("compatibilityDate".into(), "use a date like 2026-12-01".into());
         }
+        if let Some(v) = &self.version
+            && (v.split('.').count() != 3 || !v.split('.').all(|n| n.parse::<u16>().is_ok()))
+        {
+            return err("version".into(), "use three numbers, like 1.2.0".into());
+        }
         if self.workers.is_empty() {
             return err("workers".into(), "an app needs at least one worker".into());
         }
@@ -288,45 +302,10 @@ impl App {
             _ => {}
         }
         for (name, w) in &self.workers {
-            let at = format!("workers.{name}");
             if !is_name(name) {
-                return err(at, "use letters, digits, - and _ in a worker's name".into());
+                return err(format!("workers.{name}"), "use letters, digits, - and _ in a worker's name".into());
             }
-            if w.main.is_empty() {
-                return err(format!("{at}.main"), "name the worker's script".into());
-            }
-            if let Some(class) = w.objects.keys().find(|c| !is_identifier(c)) {
-                return err(format!("{at}.objects.{class}"), "this isn't a class name".into());
-            }
-            for (key, b) in &w.bindings {
-                let at = format!("{at}.bindings.{key}");
-                if !is_identifier(key) {
-                    return err(at, "use letters, digits and _ in a binding's name".into());
-                }
-                match b {
-                    Binding::Object(t) if self.object(name, t).is_none() => {
-                        return err(at, format!("no worker lists the object \"{t}\""));
-                    }
-                    Binding::Worker(t) if !self.workers.contains_key(t) => {
-                        return err(at, format!("there is no worker \"{t}\""));
-                    }
-                    Binding::Service(t) if !self.services.contains_key(t) => {
-                        return err(at, format!("there is no service \"{t}\""));
-                    }
-                    Binding::Extensions(t) if !self.accepts.contains(t) => {
-                        return err(at, format!("\"accepts\" doesn't list the point \"{t}\""));
-                    }
-                    Binding::Offered(_) if self.extends.is_none() => {
-                        return err(at, "only an extension is offered something. Add \"extends\" to say what this extends".into());
-                    }
-                    Binding::Offered(t) if !is_name(t) => return err(at, "name what the other app offers".into()),
-                    Binding::Windows(false) => return err(at, "use true, or take the binding out".into()),
-                    Binding::Secret(t) if !is_identifier(t) => {
-                        return err(at, "use letters, digits and _ in a secret's name".into());
-                    }
-                    _ => {}
-                }
-            }
+            self.check_worker(name, w, &format!("workers.{name}"))?;
         }
         let mut keys = std::collections::HashMap::new();
         for (name, w) in &self.workers {
@@ -348,6 +327,12 @@ impl App {
             }
             if s.command.first().is_none_or(String::is_empty) {
                 return err(format!("{at}.command"), "name the program to start".into());
+            }
+            if let Some(w) = &s.cloudflare {
+                self.check_worker(name, w, &format!("{at}.cloudflare"))?;
+                if !w.objects.is_empty() || w.bindings.values().any(|b| matches!(b, Binding::Service(_))) {
+                    return err(format!("{at}.cloudflare"), "it can't have Durable Objects or call a native service".into());
+                }
             }
         }
         if let Some(point) = self.accepts.iter().find(|p| !is_name(p)) {
@@ -382,6 +367,46 @@ impl App {
             }
             if !is_path(&w.path) {
                 return err(format!("{at}.path"), "start the path with one /".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn check_worker(&self, name: &str, w: &Worker, at: &str) -> Result<(), (String, String)> {
+        let err = |at: String, why: String| Err((at, why));
+        if w.main.is_empty() {
+            return err(format!("{at}.main"), "name the worker's script".into());
+        }
+        if let Some(class) = w.objects.keys().find(|c| !is_identifier(c)) {
+            return err(format!("{at}.objects.{class}"), "this isn't a class name".into());
+        }
+        for (key, b) in &w.bindings {
+            let at = format!("{at}.bindings.{key}");
+            if !is_identifier(key) {
+                return err(at, "use letters, digits and _ in a binding's name".into());
+            }
+            match b {
+                Binding::Object(t) if self.object(name, t).is_none() => {
+                    return err(at, format!("no worker lists the object \"{t}\""));
+                }
+                Binding::Worker(t) if !self.workers.contains_key(t) => {
+                    return err(at, format!("there is no worker \"{t}\""));
+                }
+                Binding::Service(t) if !self.services.contains_key(t) => {
+                    return err(at, format!("there is no service \"{t}\""));
+                }
+                Binding::Extensions(t) if !self.accepts.contains(t) => {
+                    return err(at, format!("\"accepts\" doesn't list the point \"{t}\""));
+                }
+                Binding::Offered(_) if self.extends.is_none() => {
+                    return err(at, "only an extension is offered something. Add \"extends\" to say what this extends".into());
+                }
+                Binding::Offered(t) if !is_name(t) => return err(at, "name what the other app offers".into()),
+                Binding::Windows(false) => return err(at, "use true, or take the binding out".into()),
+                Binding::Secret(t) if !is_identifier(t) => {
+                    return err(at, "use letters, digits and _ in a secret's name".into());
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -433,6 +458,8 @@ mod tests {
             (r#"{"windows":{"main":{"path":"//evil.example"}}}"#, "app.json, windows.main.path:"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"web.Notes"}}}}}"#, "same storage as"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"../x"}}}}}"#, "in storageKey"),
+            (r#"{"version":"1.2"}"#, "app.json, version:"),
+            (r#"{"services":{"v":{"command":["x"],"cloudflare":{"main":"v.ts","bindings":{"K":{"worker":"api"}}}}}}"#, "app.json, services.v.cloudflare.bindings.K: there is no worker"),
             (r#"{"accepts":["a b"]}"#, "app.json, accepts:"),
             (r#"{"offers":{"all":"api"}}"#, "app.json, offers.all: there is no worker \"api\""),
             (r#"{"workers":{"web":{"bindings":{"X":{"extensions":"page"}}}}}"#, "app.json, workers.web.bindings.X: \"accepts\" doesn't list"),

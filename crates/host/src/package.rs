@@ -1,0 +1,52 @@
+//! Prepares an app to be published on its own: its workers bundled and its config made, so that it
+//! needs neither its source nor esbuild.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::build;
+use crate::config::{App, FILE};
+
+/// The folder in a published app that holds its workers and config.
+pub(crate) const BUILD: &str = "build";
+
+#[derive(Debug, Serialize)]
+pub struct Package {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub icon: Option<PathBuf>,
+    /// The native programs to ship with it: the name that the published app knows each by, and the file.
+    pub programs: BTreeMap<String, PathBuf>,
+}
+
+/// Writes the app in `dir` to `out`, ready for `Host::start_published`.
+pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> {
+    let mut app = App::load(dir)?;
+    if let Some(e) = &app.extends {
+        return Err(format!("{} is an extension of {}, so it can't run on its own", app.name, e.app));
+    }
+    build::build(&app, dir, &out.join(BUILD), esbuild)?;
+    let mut programs = BTreeMap::new();
+    for (name, s) in &mut app.services {
+        let shipped = format!("service-{name}");
+        let file = dir.join(&s.command[0]);
+        if Path::new(&s.command[0]).components().count() < 2 || !file.is_file() {
+            return Err(format!("{FILE}, services.{name}.command: {} isn't a program in or near the app's folder, so it can't be shipped", s.command[0]));
+        }
+        programs.insert(shipped.clone(), file);
+        s.command[0] = shipped;
+        s.cloudflare = None;
+    }
+    app.schema = None;
+    let icon = app.icon.take().map(|i| dir.join(i));
+    if let Some(icon) = icon.as_ref().filter(|i| !i.is_file()) {
+        return Err(format!("{FILE}, icon: there is no file {}", icon.display()));
+    }
+    let text = serde_json::to_string_pretty(&app).map_err(|e| e.to_string())?;
+    fs::write(out.join(FILE), text).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(Package { version: app.version.unwrap_or_else(|| "0.1.0".into()), id: app.id, name: app.name, icon, programs })
+}

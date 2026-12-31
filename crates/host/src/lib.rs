@@ -13,7 +13,9 @@
 
 mod build;
 mod calls;
+pub mod cloudflare;
 pub mod config;
+pub mod package;
 pub mod secrets;
 mod supervisor;
 
@@ -375,6 +377,15 @@ impl Host {
 
     /// Builds the app in `dir`, starts it and waits until it answers. Gives back its id.
     pub fn start(&self, dir: &Path) -> Result<String, String> {
+        self.run(dir, None)
+    }
+
+    /// Starts a published app: what `package::write` made, with its native programs in `programs`.
+    pub fn start_published(&self, dir: &Path, programs: &Path) -> Result<String, String> {
+        self.run(dir, Some(programs))
+    }
+
+    fn run(&self, dir: &Path, programs: Option<&Path>) -> Result<String, String> {
         let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
         let app = App::load(&dir)?;
         let id = app.id.clone();
@@ -388,7 +399,7 @@ impl Host {
             running.app = Some(Arc::new(app.clone()));
         }
         self.inner.set(&id, Status::Starting);
-        let spec = self.prepare(&app, &dir).and_then(|spec| self.inner.order(&Order::Start(Box::new(spec))));
+        let spec = self.prepare(&app, &dir, programs).and_then(|spec| self.inner.order(&Order::Start(Box::new(spec))));
         if let Err(reason) = spec {
             self.inner.log(&id, "host", reason.clone());
             self.inner.set(&id, Status::Failed { reason: reason.clone() });
@@ -405,9 +416,19 @@ impl Host {
         }
     }
 
-    fn prepare(&self, app: &App, dir: &Path) -> Result<Spec, String> {
+    fn prepare(&self, app: &App, dir: &Path, programs: Option<&Path>) -> Result<Spec, String> {
         let state = self.state.join(&app.id);
-        let config = build::build(app, dir, &state.join("build"), &self.tools.esbuild)?;
+        let mut services: std::collections::BTreeMap<_, _> = app.services.iter().map(|(name, s)| (name.clone(), s.command.clone())).collect();
+        let config = match programs {
+            None => build::build(app, dir, &state.join("build"), &self.tools.esbuild)?,
+            Some(programs) => {
+                fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
+                for command in services.values_mut() {
+                    command[0] = programs.join(&command[0]).to_string_lossy().into_owned();
+                }
+                dir.join(package::BUILD).join(build::CONFIG)
+            }
+        };
         let token = random_hex()?;
         let mut vars = std::collections::BTreeMap::new();
         for name in app.secrets() {
@@ -427,7 +448,7 @@ impl Host {
             sockets: socket_dir()?,
             host: app.calls_host().then(|| self.socket.clone()),
             cwd: dir.to_owned(),
-            services: app.services.iter().map(|(name, s)| (name.clone(), s.command.clone())).collect(),
+            services,
             has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
             env: vars,
         })

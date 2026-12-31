@@ -19,7 +19,13 @@
   },
   "services": {
     "vault": {
-      "command": ["../../target/debug/notes-vault"]
+      "command": ["../../target/debug/notes-vault"],
+      "cloudflare": {
+        "main": "src/vault.cloudflare.ts",
+        "bindings": {
+          "SIGNING_KEY": { "secret": "SIGNING_KEY" }
+        }
+      }
     }
   },
   "windows": {

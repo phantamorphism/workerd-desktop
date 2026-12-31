@@ -1,0 +1,68 @@
+// Milestone 6: the Wrangler projects made from app.json, under a dry run and under `wrangler dev`.
+// It needs no account. Wrangler isn't a dependency of this repo: npx fetches it, or set WRANGLER.
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHmac } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { check, finish, sleep, temp } from "./lib.mjs";
+
+const wrangler = process.env.WRANGLER ? [process.env.WRANGLER] : ["npx", "--yes", "wrangler@4.177.0"];
+const env = { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" };
+const make = (name) => {
+  const said = execFileSync("node", ["scripts/cloudflare.mjs", `examples/${name}`]).toString();
+  return { out: `dist/cloudflare/${name}`, said, configs: [...said.matchAll(/wrangler deploy -c (\S+)/g)].map((m) => m[1]) };
+};
+const deploys = (p) => p.configs.map((c) => spawnSync(wrangler[0], [...wrangler.slice(1), "deploy", "--dry-run", "-c", c], { cwd: p.out, env }))
+  .every((r) => r.status === 0 || console.log(String(r.stderr)));
+const dev = async (p, port, first) => {
+  const args = [first, ...p.configs.filter((c) => c !== first)].flatMap((c) => ["-c", c]);
+  const child = spawn(wrangler[0], [...wrangler.slice(1), "dev", ...args, "--port", port, "--ip", "127.0.0.1", "--inspector-port", port + 1, "--persist-to", join(temp, String(port))], { cwd: p.out, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  let log = "";
+  for (const s of [child.stdout, child.stderr]) s.on("data", (d) => (log += d));
+  const origin = `http://127.0.0.1:${port}`;
+  for (let i = 0; ; i++) {
+    try { await fetch(origin); break; } catch { if (i > 200) throw new Error(`wrangler dev didn't start: ${log}`); await sleep(150); }
+  }
+  return { origin, stop: () => { try { process.kill(-child.pid, "SIGTERM"); } catch { /* it's gone */ } } };
+};
+
+const stops = [];
+try {
+  const notes = make("notes"), chat = make("chat");
+  check("a stand-in replaces the native vault", notes.said.includes("src/vault.cloudflare.ts answers in place of the native service vault"));
+  check("it says that the address is public", notes.said.includes("anyone with its address can"));
+  check("each Worker comes after the ones it needs", notes.configs.at(-1) === "dev-example-notes.jsonc" && chat.configs.indexOf("dev-example-chat.jsonc") < chat.configs.indexOf("dev-example-chat-lines.jsonc"), chat.configs.join(" "));
+  const vars = join(notes.out, ".dev.vars");
+  writeFileSync(vars, "SIGNING_KEY=local-key\nAUTHOR=Ada\n");
+  make("notes");
+  check("making it again keeps .dev.vars", readFileSync(vars, "utf8").includes("local-key"));
+  const refused = spawnSync("node", ["scripts/cloudflare.mjs", "examples/chat-tools"]);
+  check("an extension isn't deployed on its own", refused.status === 1 && /is an extension of/.test(refused.stderr));
+  check("both apps pass a dry run", deploys(notes) && deploys(chat));
+
+  const n = await dev(notes, 8831, "dev-example-notes.jsonc");
+  stops.push(n.stop);
+  const post = (path, body) => fetch(n.origin + path, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json());
+  const [note] = await post("/api/notes", { text: "hello" });
+  check("notes are signed with the stand-in's key", note.sig === createHmac("sha256", "local-key").update("hello").digest("hex"));
+  check("a secret arrives under its name", note.author === "Ada");
+  const tried = await post("/api/unbound", { fetches: ["http://vault/v1/signing-key"] });
+  check("the unbound worker can't reach the vault", tried.bindings.length === 0 && !tried.binding.reached && !tried["fetch http://vault/v1/signing-key"].reached, tried.bindings.join());
+
+  const c = await dev(chat, 8841, "dev-example-chat.jsonc");
+  stops.push(c.stop);
+  const got = [], ws = new WebSocket(c.origin.replace("http", "ws") + "/room");
+  ws.onmessage = (e) => got.push(e.data);
+  await new Promise((r, j) => { ws.onopen = r; ws.onerror = () => j(new Error("the WebSocket was refused")); });
+  ws.send("/roll 2d6");
+  for (let i = 0; i < 100 && got.length < 2; i++) await sleep(30);
+  check("a room works, and finds no extensions", got.join() === "/roll 2d6,No commands are installed.", got.join());
+  const opened = await fetch(`${c.origin}/open?room=tea`, { method: "POST" }).then((r) => r.json());
+  check("opening a window does nothing, and says so", opened.opened === false && opened.path === "/?room=tea");
+  ws.close();
+} catch (e) {
+  check("the test ran to its end", false, e.stack);
+}
+for (const stop of stops) stop();
+await sleep(500);
+finish();

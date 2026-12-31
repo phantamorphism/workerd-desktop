@@ -41,6 +41,13 @@
         }
       ]
     },
+    "icon": {
+      "description": "For a published app: a square PNG, 1024 pixels wide or more.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "id": {
       "description": "Names the app's data and secrets, so it never changes once people use the app.",
       "type": "string"
@@ -70,6 +77,13 @@
       "additionalProperties": {
         "$ref": "#/$defs/Service"
       }
+    },
+    "version": {
+      "description": "For a published app, like 1.2.0.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "windows": {
       "type": "object",
@@ -287,6 +301,17 @@
       "description": "A native program that runs beside workerd and answers HTTP on a Unix socket.",
       "type": "object",
       "properties": {
+        "cloudflare": {
+          "description": "The worker that takes its place on Cloudflare, where native programs don't run.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Worker"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "command": {
           "description": "The program and its arguments. The socket's path is added at the end.",
           "type": "array",

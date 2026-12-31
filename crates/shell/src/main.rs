@@ -1,4 +1,5 @@
-//! Runs one app as a desktop app of its own. Usage: shell <app folder>
+//! Runs one app as a desktop app of its own: the published one in its resources, or in development
+//! the one it's given. Usage: shell <app folder>
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -6,20 +7,31 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use workerd_host::config::FILE;
 use workerd_host::{App, Event, Host, Status, Tools};
 
 static HOST: OnceLock<Arc<Host>> = OnceLock::new();
 
 fn start(handle: &AppHandle) -> Result<(), String> {
-    // A packaged app has its folder in its resources.
-    let dir = match std::env::args_os().nth(1) {
-        Some(dir) => PathBuf::from(dir),
-        None => handle.path().resource_dir().map_err(|e| e.to_string())?.join("app"),
+    let resources = handle.path().resource_dir().map_err(|e| e.to_string())?;
+    let mut tools = Tools::beside_this_program();
+    // A published app runs what it was published with, whatever it's given.
+    let published = Some(resources.join("app")).filter(|dir| dir.join(FILE).exists());
+    let dir = match (&published, std::env::args_os().nth(1)) {
+        (Some(dir), _) => dir.clone(),
+        (None, Some(dir)) => PathBuf::from(dir),
+        (None, None) => return Err("Usage: shell <app folder>".into()),
     };
+    // On a Mac, programs sit beside this one, where they get signed. On Linux they're resources, so
+    // that two published apps don't both install a /usr/bin/workerd.
+    if !tools.workerd.exists() {
+        tools.workerd = resources.join("bin/workerd");
+    }
+    let programs = tools.workerd.parent().unwrap_or(&resources).to_owned();
     let app = App::load(&dir)?;
     let data = workerd_desktop::data_dir(handle, &app.id).map_err(|e| e.to_string())?;
     let to = handle.clone();
-    let host = Host::new(Tools::beside_this_program(), &data, move |event| match event {
+    let host = Host::new(tools, &data, move |event| match event {
         Event::Log { line, .. } => eprintln!("{}: {}", line.source, line.text),
         // Failing to start is reported below, by whoever started it.
         Event::Status { id, status: Status::Failed { reason } } if HOST.get().is_some() => {
@@ -31,7 +43,10 @@ fn start(handle: &AppHandle) -> Result<(), String> {
     })?;
     let host = Arc::new(host);
     workerd_desktop::attach(handle, &host);
-    host.start(&dir)?;
+    match published {
+        Some(_) => host.start_published(&dir, &programs)?,
+        None => host.start(&dir)?,
+    };
     let host = HOST.get_or_init(|| host);
     if !app.windows.values().any(|w| w.open) {
         return Err("app.json, windows: none of them opens with the app".into());

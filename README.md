@@ -105,6 +105,42 @@ The extension says what it adds and binds to what it needs:
 The host sets that header, so nobody can claim another's. To see it, run `examples/chat` in the manager, open its
 **Extensions** tab, install `examples/chat-tools` and type `/roll 2d6` in the chat.
 
+## Publish one app
+
+```sh
+npm run package examples/notes
+```
+
+This makes a desktop app with the name, `version` and `icon` from `app.json`: a `.app` on a Mac, a
+`.deb` on Linux. It holds workerd, the bundled workers and the app's native services, and needs
+neither this repo nor esbuild. A `.app` is a folder that acts as one file. `workerd compile` makes
+one bare program instead, but it adds the config after the end of the signed part, so expect macOS
+signing to refuse it.
+
+Without `APPLE_SIGNING_IDENTITY`, a Mac build is signed for your own Mac only. To give it to others
+you need a Developer ID certificate and
+[Tauri's signing settings](https://v2.tauri.app/distribute/sign/macos/).
+
+A published app can't ask for its secrets yet, so `env` holds `null` for those that aren't in the
+keychain.
+
+## Deploy to Cloudflare
+
+```sh
+npm run cloudflare examples/notes
+```
+
+This makes a Wrangler project for each worker in `dist/cloudflare/notes`, from the same `app.json`
+and with the same bundled code, and prints the commands to try and deploy them. It deploys nothing.
+
+- **Native services** don't run there. A service's `cloudflare` names a worker that takes its place,
+  like `examples/notes/src/vault.cloudflare.ts`.
+- **Secrets** are Worker secrets with the same names in `env`.
+- **Windows and extensions** aren't there: `open()` answers `false` and `list()` is empty.
+- **Anyone with the address can open it.** On the desktop only the app's own windows can. Put sign-in
+  in front, for example with Cloudflare Access.
+- **Data** isn't copied between the two.
+
 ## How it works
 
 ```
@@ -146,8 +182,10 @@ host.stop(&id);
 | `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, and an extension of Chat |
 
 ```sh
-npm test            # the library, against real workerd processes
-npm run test:ui     # the manager and the shell in real windows. Linux only, see test/ui.sh
+npm test                 # the library, against real workerd processes
+npm run test:ui          # the manager and the shell in real windows. Linux only, see test/ui.sh
+npm run test:package     # a published app, away from this repo. Linux only
+npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler dev`
 ```
 
 ## Known limits

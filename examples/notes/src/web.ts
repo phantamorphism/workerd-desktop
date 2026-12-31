@@ -24,7 +24,7 @@ export class Notes extends DurableObject<Env> {
   }
 }
 
-// The key comes from the native vault. On Cloudflare, a Worker over Secrets Store answers instead.
+// The key comes from the native vault. On Cloudflare, vault.cloudflare.ts answers instead.
 async function sign(env: Env, text: string) {
   const res = await env.VAULT.fetch("http://vault/v1/signing-key");
   if (!res.ok) throw new Error(`the vault answered ${res.status}`);
