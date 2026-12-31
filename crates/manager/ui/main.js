@@ -117,7 +117,7 @@ const button = (label, onclick, props = {}) => h("button", { type: "button", onc
 const removeButton = (what, change) => button("Remove", () => edit(change), { class: "plain", "aria-label": `Remove ${what}` });
 const head = (cls, ...names) => h("div", { class: `row ${cls} head` }, names.map((n) => h("span", {}, n)));
 
-const KINDS = { object: "Durable Object", worker: "Worker", service: "Service", secret: "Secret", value: "Value" };
+const KINDS = { object: "Durable Object", worker: "Worker", service: "Service", secret: "Secret", windows: "App windows", value: "Value" };
 
 function bindingRow(app, worker, name, b) {
   const kind = Object.keys(b)[0], at = `${worker}/b/${name}`;
@@ -128,10 +128,11 @@ function bindingRow(app, worker, name, b) {
     object: () => pick(`${at}/to`, b.object, objects, set, props),
     worker: () => pick(`${at}/to`, b.worker, Object.keys(app.workers), set, props),
     service: () => pick(`${at}/to`, b.service, Object.keys(app.services ?? {}), set, props),
+    windows: () => h("span", { class: "dim" }, "This app's own windows"),
     secret: () => input(`${at}/to`, b.secret, set, props),
     value: () => input(`${at}/to`, cfg.showValue(b.value), (a, v) => set(a, cfg.readValue(v)), props),
   }[kind];
-  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", secret: name, value: "" };
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", secret: name, windows: true, value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (!cfg.renameKey(a.workers[worker].bindings, name, v)) el.value = name; }, { class: "mono", "aria-label": `Name of binding ${name}` }),
     pick(`${at}/kind`, kind, Object.entries(KINDS), (a, k) => { a.workers[worker].bindings[name] = { [k]: first[k] }; }, { "aria-label": `Kind of ${name}` }),

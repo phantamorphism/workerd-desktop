@@ -89,6 +89,8 @@ pub enum Binding {
     Service(String),
     /// A secret, by the name it is stored under.
     Secret(String),
+    /// This app's own windows, to open and control: always `true`.
+    Windows(bool),
     /// A plain value. Text arrives as a string, anything else as parsed JSON.
     Value(Value),
 }
@@ -122,7 +124,11 @@ fn is_root(s: &String) -> bool { s == "/" }
 fn yes() -> bool { true }
 fn is_yes(b: &bool) -> bool { *b }
 
-fn is_name(s: &str) -> bool {
+/// A path inside the app, and not another site's address.
+pub fn is_path(s: &str) -> bool {
+    s.starts_with('/') && !s.starts_with("//") && !s.starts_with("/\\")
+}
+pub fn is_name(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 fn is_identifier(s: &str) -> bool {
@@ -159,6 +165,10 @@ impl App {
     /// The worker that answers the app's windows.
     pub fn entry(&self) -> &str {
         self.entry.as_ref().or_else(|| self.workers.keys().next()).map_or("", String::as_str)
+    }
+
+    pub fn uses_windows(&self) -> bool {
+        self.workers.values().any(|w| w.bindings.values().any(|b| matches!(b, Binding::Windows(_))))
     }
 
     /// The names of every secret that a worker asks for.
@@ -234,6 +244,7 @@ impl App {
                     Binding::Service(t) if !self.services.contains_key(t) => {
                         return err(at, format!("there is no service \"{t}\""));
                     }
+                    Binding::Windows(false) => return err(at, "use true, or take the binding out".into()),
                     Binding::Secret(t) if !is_identifier(t) => {
                         return err(at, "use letters, digits and _ in a secret's name".into());
                     }
@@ -268,7 +279,7 @@ impl App {
             if !is_name(name) {
                 return err(at, "use letters, digits, - and _ in a window's name".into());
             }
-            if !w.path.starts_with('/') || w.path.starts_with("//") {
+            if !is_path(&w.path) {
                 return err(format!("{at}.path"), "start the path with one /".into());
             }
         }

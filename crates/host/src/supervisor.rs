@@ -41,6 +41,8 @@ pub(crate) struct Spec {
     pub state: PathBuf,
     /// A private folder for Unix sockets, removed when the app stops.
     pub sockets: PathBuf,
+    /// The host's own socket, for an app that calls it.
+    pub host: Option<PathBuf>,
     pub cwd: PathBuf,
     pub services: BTreeMap<String, Vec<String>>,
     pub has_objects: bool,
@@ -78,6 +80,7 @@ impl Drop for Guard {
     }
 }
 
+/// Takes a folder away when its owner returns.
 struct RemoveDir(PathBuf);
 
 impl Drop for RemoveDir {
@@ -107,12 +110,16 @@ fn try_lock(file: &File) -> io::Result<bool> {
     }
 }
 
+fn open_lock(file: &Path) -> io::Result<File> {
+    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(file)
+}
+
 /// Locks an app's data. workerd holds the same lock, as its stdin. There is one supervisor per
 /// state folder, so if the lock is taken, its holder is a workerd whose supervisor was killed: its
 /// process id is in the file, and it's stopped before the data is opened again.
 fn lock(state: &Path) -> io::Result<File> {
     fs::create_dir_all(state)?;
-    let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(state.join("lock"))?;
+    let mut file = open_lock(&state.join("lock"))?;
     if !try_lock(&file)? {
         let mut left = String::new();
         file.read_to_string(&mut left)?;
@@ -135,10 +142,14 @@ fn lock(state: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn write_holder(mut file: &File, pid: u32, sockets: &Path) -> io::Result<()> {
+/// Notes who holds a lock and which folder goes with it, for whoever comes after a crash.
+fn write_holder(mut file: &File, pid: Option<u32>, sockets: &Path) -> io::Result<()> {
     file.set_len(0)?;
     file.rewind()?;
-    write!(file, "{pid}\n{}", sockets.display())
+    if let Some(pid) = pid {
+        writeln!(file, "{pid}")?;
+    }
+    write!(file, "{}", sockets.display())
 }
 
 fn forward(id: &str, source: &str, from: impl Read + Send + 'static, last: Option<Arc<Mutex<Vec<String>>>>) -> thread::JoinHandle<()> {
@@ -226,6 +237,9 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
     for name in spec.services.keys() {
         cmd.arg("--external-addr").arg(format!("service/{name}=unix:{}", socket_path(&spec.sockets, name).display()));
     }
+    if let Some(host) = &spec.host {
+        cmd.arg("--external-addr").arg(format!("host=unix:{}", host.display()));
+    }
     let (control, control_write) = io::pipe().map_err(|e| e.to_string())?;
     let fd = control_write.as_raw_fd();
     // SAFETY: dup2 is safe to call between fork and exec, and fd stays open until after spawn.
@@ -245,7 +259,7 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
     );
     drop(control_write);
     let pid = workerd.0.id();
-    write_holder(&lock, pid, &spec.sockets).map_err(|e| e.to_string())?;
+    write_holder(&lock, Some(pid), &spec.sockets).map_err(|e| e.to_string())?;
     drop(lock);
     for (_, stdin) in &mut services {
         // A service answers this process and no other.
@@ -299,12 +313,21 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
 }
 
 /// The supervisor's whole life. `state` is the folder that this supervisor is the only one for.
-pub(crate) fn supervise(state: &Path) -> io::Result<()> {
+pub(crate) fn supervise(state: &Path, sockets: &Path) -> io::Result<()> {
+
     fs::create_dir_all(state)?;
-    let only = File::create(state.join("supervisor.lock"))?;
+    let _sockets = RemoveDir(sockets.to_owned());
+    let mut only = open_lock(&state.join("supervisor.lock"))?;
     if !try_lock(&only)? {
         return Err(io::Error::other("already running"));
     }
+    // If the last supervisor was killed, the folder that it should have removed is still there.
+    let mut last = String::new();
+    only.read_to_string(&mut last)?;
+    if Path::new(&last).file_name().is_some_and(|n| n.to_string_lossy().starts_with("wd-")) {
+        let _ = fs::remove_dir_all(&last);
+    }
+    write_holder(&only, None, sockets)?;
     println!("ready");
 
     type Running = HashMap<String, (Sender<Change>, thread::JoinHandle<()>)>;

@@ -77,6 +77,7 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path) -> Result<PathBu
         }
     }
     fs::write(out.join(".gate.js"), include_str!("gate.js")).map_err(io)?;
+    fs::write(out.join(".windows.js"), include_str!("../../../packages/sdk/windows.desktop.js")).map_err(io)?;
     let file = out.join("workerd.capnp");
     fs::write(&file, config(app)).map_err(io)?;
     Ok(file)
@@ -90,6 +91,7 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
         }
         Binding::Worker(target) => format!("service = {}", quote(&format!("worker/{target}"))),
         Binding::Service(target) => format!("service = {}", quote(&format!("service/{target}"))),
+        Binding::Windows(_) => "service = (name = \"host/windows\", entrypoint = \"Windows\")".into(),
         Binding::Secret(target) => format!("fromEnvironment = {}", quote(&secret_variable(target))),
         Binding::Value(Value::String(s)) => format!("text = {}", quote(s)),
         Binding::Value(v) => format!("json = {}", quote(&v.to_string())),
@@ -136,6 +138,11 @@ fn config(app: &App) -> String {
              (name = \"APP\", service = {entry})],\n    )),"
         )
         .unwrap();
+    }
+    if app.uses_windows() {
+        s += "    (name = \"host/windows\", worker = (\n      modules = [(name = \"windows.js\", esModule = embed \".windows.js\")],\n      \
+              compatibilityDate = \"2026-12-01\",\n      bindings = [(name = \"HOST\", service = \"host\")],\n    )),\n    \
+              (name = \"host\", external = (http = ())),\n";
     }
     for name in app.services.keys() {
         writeln!(s, "    (name = {}, external = (http = ())),", quote(&format!("service/{name}"))).unwrap();

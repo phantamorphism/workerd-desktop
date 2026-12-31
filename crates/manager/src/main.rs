@@ -7,7 +7,7 @@ mod template;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -86,7 +86,7 @@ struct Listed {
 }
 
 #[tauri::command(async)]
-fn apps(registry: State<Registry>, host: State<Host>) -> Vec<Listed> {
+fn apps(registry: State<Registry>, host: State<Arc<Host>>) -> Vec<Listed> {
     registry.all().into_iter().map(|entry| Listed { status: host.status(&entry.id), entry }).collect()
 }
 
@@ -117,7 +117,7 @@ fn create(dir: PathBuf, name: String, registry: State<Registry>) -> Answer<Strin
 
 /// Takes an app off the list. Its folder and its data stay.
 #[tauri::command(async)]
-fn forget(id: String, app: AppHandle, registry: State<Registry>, host: State<Host>) -> Answer<()> {
+fn forget(id: String, app: AppHandle, registry: State<Registry>, host: State<Arc<Host>>) -> Answer<()> {
     workerd_desktop::close_all(&app, &id);
     host.stop(&id);
     registry.change(|all| {
@@ -162,7 +162,7 @@ fn write(id: String, base: String, text: String, registry: State<Registry>) -> A
 }
 
 fn run(handle: &AppHandle, entry: &Entry) -> Answer<()> {
-    let host = handle.state::<Host>();
+    let host = handle.state::<Arc<Host>>();
     let id = host.start(&entry.dir)?;
     if id != entry.id {
         host.stop(&id);
@@ -178,26 +178,26 @@ fn start(id: String, app: AppHandle, registry: State<Registry>) -> Answer<()> {
 }
 
 #[tauri::command(async)]
-fn stop(id: String, app: AppHandle, registry: State<Registry>, host: State<Host>) -> Answer<()> {
+fn stop(id: String, app: AppHandle, registry: State<Registry>, host: State<Arc<Host>>) -> Answer<()> {
     workerd_desktop::close_all(&app, &id);
     host.stop(&id);
     registry.set_on(&id, false)
 }
 
 #[tauri::command(async)]
-fn open_window(id: String, name: String, app: AppHandle, registry: State<Registry>, host: State<Host>) -> Answer<()> {
+fn open_window(id: String, name: String, app: AppHandle, registry: State<Registry>, host: State<Arc<Host>>) -> Answer<()> {
     let spec = App::load(&registry.find(&id)?.dir)?;
     let window = spec.windows.get(&name).ok_or_else(|| format!("there is no window \"{name}\""))?;
     workerd_desktop::open(&app, &host, &spec, &name, window).map(drop)
 }
 
 #[tauri::command(async)]
-fn logs(id: String, host: State<Host>) -> Vec<LogLine> {
+fn logs(id: String, host: State<Arc<Host>>) -> Vec<LogLine> {
     host.logs(&id)
 }
 
 #[tauri::command(async)]
-fn memory(host: State<Host>) -> HashMap<String, u64> {
+fn memory(host: State<Arc<Host>>) -> HashMap<String, u64> {
     host.memory()
 }
 
@@ -231,7 +231,7 @@ struct Stored {
 
 /// What each Durable Object class has on disk.
 #[tauri::command(async)]
-fn storage(id: String, registry: State<Registry>, host: State<Host>) -> Answer<Vec<Stored>> {
+fn storage(id: String, registry: State<Registry>, host: State<Arc<Host>>) -> Answer<Vec<Stored>> {
     let app = App::load(&registry.find(&id)?.dir)?;
     let root = host.state_dir(&id).join("objects");
     let mut all = Vec::new();
@@ -252,7 +252,7 @@ fn storage(id: String, registry: State<Registry>, host: State<Host>) -> Answer<V
 
 /// The workerd config that the app last started with.
 #[tauri::command(async)]
-fn generated(id: String, registry: State<Registry>, host: State<Host>) -> Answer<Option<String>> {
+fn generated(id: String, registry: State<Registry>, host: State<Arc<Host>>) -> Answer<Option<String>> {
     registry.find(&id)?;
     Ok(fs::read_to_string(host.state_dir(&id).join("build/workerd.capnp")).ok())
 }
@@ -277,6 +277,8 @@ fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             Event::Log { id, line } => to.emit_to("main", "log", (id, line)),
         };
     })?;
+    let host = Arc::new(host);
+    workerd_desktop::attach(&handle, &host);
     app.manage(host);
     app.manage(Registry::load(data.join("apps.json"))?);
 
@@ -320,7 +322,7 @@ fn main() {
         .expect("start Tauri");
     app.run(|app, event| {
         if let RunEvent::Exit = event {
-            app.state::<Host>().close();
+            app.state::<Arc<Host>>().close();
         }
     });
 }

@@ -3,12 +3,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use workerd_host::{App, Event, Host, Status, Tools};
 
-static HOST: OnceLock<Host> = OnceLock::new();
+static HOST: OnceLock<Arc<Host>> = OnceLock::new();
 
 fn start(handle: &AppHandle) -> Result<(), String> {
     // A packaged app has its folder in its resources.
@@ -29,6 +29,8 @@ fn start(handle: &AppHandle) -> Result<(), String> {
         }
         Event::Status { .. } => {}
     })?;
+    let host = Arc::new(host);
+    workerd_desktop::attach(handle, &host);
     host.start(&dir)?;
     let host = HOST.get_or_init(|| host);
     if !app.windows.values().any(|w| w.open) {

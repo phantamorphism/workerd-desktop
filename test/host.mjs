@@ -20,6 +20,13 @@ const notes = app("notes", "examples/notes", (a) => {
   a.services.vault.command = [resolve("target/debug/notes-vault")];
 });
 const chat = (n) => app(`chat${n}`, "examples/chat", (a) => { a.id = `dev.example.chat${n}`; });
+function post(path, body) {
+  return new Promise((done) => {
+    let out = "";
+    const s = connect(path, () => s.write(`POST /windows HTTP/1.1\r\nContent-Length: ${body.length}\r\n\r\n${body}`));
+    s.on("data", (d) => (out += d)).on("close", () => done(out)).on("error", (e) => done(e.code));
+  });
+}
 const sockets = () => readdirSync(tmpdir()).filter((f) => /^wd-[0-9a-f]{12}$/.test(f)).map((f) => join(tmpdir(), f));
 const N = "dev.example.notes";
 
@@ -93,7 +100,9 @@ try {
   r = await h.start(notes);
   check("a workerd left by a killed supervisor is replaced", left && r.status?.state === "running" && !alive(wd), r.error);
   await h.stop(N);
-  check("and its sockets are cleaned up", sockets().length === 0);
+  check("and its sockets are cleaned up", sockets().length === 1, `${sockets().length} folder, the host's own`);
+  const own = join(sockets()[0], "host.sock");
+  check("the host doesn't take calls from other processes", (await post(own, '{"op":"list"}')).endsWith("this process isn't a running app"));
 
   const broken = async (name, change, expected) => {
     const dir = app(name, "examples/chat", (a) => { a.id = `dev.example.${name}`; change(a); });

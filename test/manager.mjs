@@ -2,7 +2,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { launch, shot, typeInto, windowNamed, x } from "./driver.mjs";
-import { alive, check, finish, gone, sleep, temp, tree } from "./lib.mjs";
+import { alive, check, finish, sleep, temp, tree } from "./lib.mjs";
 
 const env = { WORKERD_DESKTOP_DATA: join(temp, "data") };
 const manager = resolve("target/debug/manager");
@@ -49,7 +49,7 @@ try {
   check("an app can be added", await p.sees("Stopped · "));
   await p.click("Start");
   check("it runs", await p.sees("Running on port"));
-  const w = await windowNamed("Chat");
+  const w = await windowNamed("Chat: lobby");
   check("its window opens", w !== null);
   const pid = pidOf(root(), "dev.example.chat");
   await sleep(700);
@@ -142,9 +142,7 @@ try {
   await p.click("css:[data-app='dev.example.probe']");
   await p.click("Stop");
   await p.sees("2 running");
-  const pids = tree(root()).map((t) => t.pid);
-  await p.quit();
-  check("closing the manager stops everything", await gone(pids));
+  check("closing the manager stops everything", await p.quit("Workerd Manager"));
 
   p = await launch(manager, [], env);
   check("the apps that ran start again", await p.sees("2 running", 10000) || (await p.text()));
@@ -153,10 +151,10 @@ try {
   await p.click("Remove");
   await p.click("css:dialog button.main");
   check("removing an app leaves its folder", await p.until("removed", async () => !(await p.text()).includes("Probe")) && existsSync(join(probe, "app.json")));
-  await p.quit();
+  await p.quit("Workerd Manager");
 } catch (e) {
   shot("failure");
   check("the test ran to its end", false, `${e.stack}\n${await p?.text().catch(() => "")}`);
-  await p?.quit();
+  await p?.quit("Workerd Manager").catch(() => {});
 }
 finish();

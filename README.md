@@ -45,8 +45,8 @@ or `examples/chat`, or make one with **New app**.
 
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
   `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports.
-- **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `secret`
-  and `value`. A worker can reach nothing it isn't bound to, apart from the public internet, which
+- **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `secret`,
+  `windows` and `value`. A worker can reach nothing it isn't bound to, apart from the public internet, which
   `"network": "none"` turns off.
 - **Secrets:** app.json holds their names. The values are in the system's keychain.
 - **`services`:** native programs that start with the app, such as a vault in Rust. Each answers HTTP
@@ -57,6 +57,23 @@ or `examples/chat`, or make one with **New app**.
   computer, and `port` fixes the port.
 
 `app.schema.json` describes every field. Point `$schema` at it for completion in an editor.
+
+## App windows from a worker
+
+A binding `{ "windows": true }` lets a worker open and control its own app's windows, and no other's.
+
+```ts
+import type { Windows } from "workerd-desktop"; // packages/sdk
+
+await env.WINDOWS.open("settings");                                   // listed in app.json
+await env.WINDOWS.open("note-7", { path: "/notes/7", title: "Note 7" }); // or not
+await env.WINDOWS.setTitle("note-7", "Note 7, edited");
+await env.WINDOWS.list();                                             // [{ name, title, focused }]
+```
+
+`open`, `close`, `focus` and `setTitle` answer `true`, or `false` when there was nothing to do. On
+Cloudflare the same calls answer `false`, so an app with a fallback runs in both places. `examples/chat`
+opens each room in its own window this way, and goes to the room in the same page when it can't.
 
 ## How it works
 
@@ -95,6 +112,7 @@ host.stop(&id);
 | `crates/desktop` | App windows, on Tauri |
 | `crates/shell` | Runs one app as a program of its own |
 | `crates/manager` | The manager and its UI |
+| `packages/sdk` | What workers import: the types of the windows binding |
 | `examples` | Notes, with a native vault in Rust, and Chat, over WebSockets |
 
 ```sh

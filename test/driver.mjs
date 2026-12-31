@@ -1,7 +1,7 @@
 // Drives a Tauri window through WebKitWebDriver: real clicks and keys, in the app as built.
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
-import { sleep } from "./lib.mjs";
+import { gone, sleep, tree } from "./lib.mjs";
 
 const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
 
@@ -68,7 +68,17 @@ export async function launch(binary, args = [], env = {}) {
       }
     },
     sees: (t, wait) => page.until(t, async () => (await page.text()).includes(t), wait),
-    quit: async () => { await call("DELETE", s).catch(() => {}); driver.kill(); },
+    /** Closes the main window as a person would, and waits for the program to end. */
+    async quit(title) {
+      const pids = [driver.pid, ...tree(driver.pid).map((t) => t.pid)].slice(1);
+      x("windowactivate", await windowNamed(title));
+      await sleep(300);
+      x("key", "alt+F4");
+      const ended = await gone(pids);
+      await Promise.race([call("DELETE", s).catch(() => {}), sleep(1000)]);
+      driver.kill();
+      return ended;
+    },
   };
   return page;
 }

@@ -136,6 +136,19 @@
           ]
         },
         {
+          "description": "This app's own windows, to open and control: always `true`.",
+          "type": "object",
+          "properties": {
+            "windows": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "windows"
+          ]
+        },
+        {
           "description": "A plain value. Text arrives as a string, anything else as parsed JSON.",
           "type": "object",
           "properties": {

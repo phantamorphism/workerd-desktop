@@ -8,12 +8,13 @@
       "main": "src/web.ts",
       "objects": { "Room": {} },
       "bindings": {
-        "ROOMS": { "object": "Room" }
+        "ROOMS": { "object": "Room" },
+        "WINDOWS": { "windows": true }
       },
       "network": "none"
     }
   },
   "windows": {
-    "main": { "title": "Chat", "width": 460, "height": 560 }
+    "main": { "title": "Chat: lobby", "width": 460, "height": 560 }
   }
 }

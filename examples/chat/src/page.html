@@ -4,30 +4,46 @@
 <style>
   :root { color-scheme: light dark; font: 15px/1.5 system-ui, sans-serif }
   body { margin: 0; height: 100vh; display: flex; flex-direction: column }
+  header { display: flex; gap: .5rem; align-items: center; padding: .75rem 1.25rem; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent) }
+  h1 { flex: 1; margin: 0; font-size: 1.05rem }
   ol { flex: 1; overflow: auto; margin: 0; padding: 1rem 1.25rem; list-style: none }
   li { margin: .3rem 0 }
-  form { display: flex; gap: .5rem; padding: .75rem 1.25rem 1.25rem }
-  input { flex: 1 } input, button { font: inherit; padding: .4rem .7rem }
+  footer { padding: .75rem 1.25rem 1.25rem }
+  form { display: flex; gap: .5rem }
+  input { flex: 1; min-width: 0 } input, button { font: inherit; padding: .35rem .7rem }
+  header input { width: 8rem }
 </style>
+<header>
+  <h1 id="name"></h1>
+  <form id="other"><input id="room" placeholder="Another room" pattern="[a-z0-9\-]{1,40}" required><button>Open</button></form>
+</header>
 <ol id="lines"></ol>
-<form id="f"><input id="t" placeholder="Say something" autofocus><button>Send</button></form>
+<footer><form id="f"><input id="t" placeholder="Say something" autofocus><button>Send</button></form></footer>
 <script>
-  const lines = document.getElementById("lines"), t = document.getElementById("t");
+  const $ = (id) => document.getElementById(id);
+  const room = new URL(location).searchParams.get("room") ?? "lobby";
+  $("name").textContent = room;
   let socket;
   (function connect() {
-    socket = new WebSocket(location.origin.replace("http", "ws") + "/room");
-    socket.onopen = () => lines.replaceChildren();
+    socket = new WebSocket(`${location.origin.replace("http", "ws")}/room?room=${room}`);
+    socket.onopen = () => $("lines").replaceChildren();
     socket.onmessage = (e) => {
       const li = document.createElement("li");
       li.textContent = e.data;
-      lines.append(li);
+      $("lines").append(li);
       li.scrollIntoView();
     };
     socket.onclose = () => setTimeout(connect, 500);
   })();
-  document.getElementById("f").onsubmit = (e) => {
+  $("f").onsubmit = (e) => {
     e.preventDefault();
-    if (t.value.trim()) socket.send(t.value.trim());
-    t.value = "";
+    if ($("t").value.trim()) socket.send($("t").value.trim());
+    $("t").value = "";
+  };
+  $("other").onsubmit = async (e) => {
+    e.preventDefault();
+    const { opened, path } = await (await fetch(`/open?room=${$("room").value}`, { method: "POST" })).json();
+    $("room").value = "";
+    if (!opened) location.href = path;
   };
 </script>

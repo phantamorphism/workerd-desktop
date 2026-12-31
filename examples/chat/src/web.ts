@@ -1,7 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
+import type { Windows } from "workerd-desktop";
 import page from "./page.html";
 
-interface Env { ROOMS: DurableObjectNamespace<Room> }
+interface Env {
+  ROOMS: DurableObjectNamespace<Room>;
+  WINDOWS: Windows;
+}
 
 export class Room extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -20,12 +24,23 @@ export class Room extends DurableObject<Env> {
   }
 }
 
+const isRoom = (name: string | null): name is string => /^[a-z0-9-]{1,40}$/.test(name ?? "");
+
 export default {
-  fetch(req, env) {
-    const { pathname } = new URL(req.url);
+  async fetch(req, env) {
+    const { pathname, searchParams } = new URL(req.url);
+    const room = searchParams.get("room") ?? "lobby";
+    if (!isRoom(room)) return new Response("a room's name has letters, digits and dashes", { status: 400 });
+
     if (pathname === "/") return new Response(page, { headers: { "content-type": "text/html; charset=utf-8" } });
     if (pathname === "/room" && req.headers.get("upgrade") === "websocket") {
-      return env.ROOMS.get(env.ROOMS.idFromName("lobby")).fetch(req);
+      return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(req);
+    }
+    // Every room gets a window of its own. Where there are no windows, the page goes there itself.
+    if (pathname === "/open" && req.method === "POST") {
+      const path = `/?room=${room}`;
+      const opened = await env.WINDOWS.open(room === "lobby" ? "main" : `room-${room}`, { path, title: `Chat: ${room}`, width: 460, height: 560 });
+      return Response.json({ opened, path });
     }
     return new Response("not found", { status: 404 });
   },

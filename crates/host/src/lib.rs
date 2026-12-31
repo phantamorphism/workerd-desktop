@@ -12,6 +12,7 @@
 //! ```
 
 mod build;
+mod calls;
 pub mod config;
 pub mod secrets;
 mod supervisor;
@@ -22,15 +23,18 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
 use serde::Serialize;
+use serde_json::Value;
 
+pub use calls::WindowCall;
 pub use config::App;
 use supervisor::{Order, Report, Spec};
 
@@ -45,7 +49,8 @@ pub fn init() {
         return;
     }
     let state = PathBuf::from(args.next().expect("a state folder"));
-    if let Err(e) = supervisor::supervise(&state) {
+    let sockets = PathBuf::from(args.next().expect("a folder for sockets"));
+    if let Err(e) = supervisor::supervise(&state, &sockets) {
         eprintln!("{e}");
         std::process::exit(1);
     }
@@ -96,6 +101,7 @@ pub enum Event {
 #[derive(Default)]
 struct Running {
     status: Option<Status>,
+    app: Option<Arc<App>>,
     pid: u32,
     token: String,
     /// What opens this launch's windows. None when the app answers any local process.
@@ -109,7 +115,10 @@ struct Inner {
     changed: Condvar,
     orders: Mutex<Option<ChildStdin>>,
     on_event: Box<dyn Fn(Event) + Send + Sync>,
+    windows: OnceLock<Box<WindowHandler>>,
 }
+
+type WindowHandler = dyn Fn(&App, WindowCall) -> Result<Value, String> + Send + Sync;
 
 /// Runs apps side by side. Dropping it stops them all.
 pub struct Host {
@@ -117,12 +126,21 @@ pub struct Host {
     supervisor: Mutex<Child>,
     tools: Tools,
     state: PathBuf,
+    socket: PathBuf,
 }
 
 fn random_hex() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|e| e.to_string())?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// A folder that only this user can enter. macOS caps a socket's path at 104 bytes, so this is short
+/// and in the temporary folder.
+fn socket_dir() -> Result<PathBuf, String> {
+    let dir = env::temp_dir().join(format!("wd-{}", &random_hex()?[..12]));
+    fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
 }
 
 /// The last port if it's free, so that the app's web origin and what it keeps there stay the same.
@@ -200,6 +218,15 @@ impl Inner {
         }
     }
 
+    fn window_call(&self, pid: u32, call: WindowCall) -> Result<Value, String> {
+        let app = self.apps().values().find(|a| pid != 0 && a.pid == pid).and_then(|a| a.app.clone());
+        let app = app.ok_or("this process isn't a running app")?;
+        match self.windows.get() {
+            Some(windows) => windows(&app, call),
+            None => Err("this host has no windows".into()),
+        }
+    }
+
     fn report(self: &Arc<Self>, report: Report, state: &Path) {
         match report {
             Report::Started { id, pid } => self.apps().entry(id).or_default().pid = pid,
@@ -210,7 +237,11 @@ impl Inner {
             }
             Report::Log { id, source, line } => self.log(&id, &source, line),
             Report::Stopped { id, reason } => {
-                self.apps().entry(id.clone()).or_default().session = None;
+                {
+                    let mut apps = self.apps();
+                    let app = apps.entry(id.clone()).or_default();
+                    (app.session, app.pid) = (None, 0);
+                }
                 self.set(&id, reason.map_or(Status::Stopped, |reason| Status::Failed { reason }));
             }
         }
@@ -222,9 +253,13 @@ impl Host {
     pub fn new(tools: Tools, state: &Path, on_event: impl Fn(Event) + Send + Sync + 'static) -> Result<Self, String> {
         fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
         let state = state.canonicalize().map_err(|e| e.to_string())?;
+        let sockets = socket_dir()?;
+        let socket = sockets.join("host.sock");
+        let listener = UnixListener::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
         let mut supervisor = Command::new(env::current_exe().map_err(|e| e.to_string())?)
             .arg(SUPERVISE)
             .arg(&state)
+            .arg(&sockets)
             // Ctrl-C in a terminal reaches only the app. The supervisor then sees its stdin close.
             .process_group(0)
             .stdin(Stdio::piped())
@@ -243,7 +278,10 @@ impl Host {
             changed: Condvar::new(),
             orders: Mutex::new(supervisor.stdin.take()),
             on_event: Box::new(on_event),
+            windows: OnceLock::new(),
         });
+        let calls = inner.clone();
+        calls::serve(listener, move |pid, call| calls.window_call(pid, call));
         let (to, at) = (inner.clone(), state.clone());
         thread::spawn(move || {
             for line in reports.lines().map_while(Result::ok) {
@@ -252,7 +290,17 @@ impl Host {
                 }
             }
         });
-        Ok(Self { inner, supervisor: Mutex::new(supervisor), tools, state })
+        Ok(Self { inner, supervisor: Mutex::new(supervisor), tools, state, socket })
+    }
+
+    /// Says who carries out what workers ask of their app's windows. Only the first call counts.
+    pub fn on_windows(&self, handler: impl Fn(&App, WindowCall) -> Result<Value, String> + Send + Sync + 'static) {
+        let _ = self.inner.windows.set(Box::new(handler));
+    }
+
+    /// The app as it was when it last started.
+    pub fn app(&self, id: &str) -> Option<Arc<App>> {
+        self.inner.apps().get(id)?.app.clone()
     }
 
     /// Builds the app in `dir`, starts it and waits until it answers. Gives back its id.
@@ -267,6 +315,7 @@ impl Host {
                 return Err(format!("{id} is already running"));
             }
             running.status = Some(Status::Starting);
+            running.app = Some(Arc::new(app.clone()));
         }
         self.inner.set(&id, Status::Starting);
         let spec = self.prepare(&app, &dir).and_then(|spec| self.inner.order(&Order::Start(Box::new(spec))));
@@ -290,9 +339,6 @@ impl Host {
         let state = self.state.join(&app.id);
         let config = build::build(app, dir, &state.join("build"), &self.tools.esbuild)?;
         let token = random_hex()?;
-        // macOS caps a socket's path at 104 bytes, so this is short and in the temporary folder.
-        let sockets = env::temp_dir().join(format!("wd-{}", &token[..12]));
-        fs::DirBuilder::new().mode(0o700).create(&sockets).map_err(|e| e.to_string())?;
         let mut vars = std::collections::BTreeMap::new();
         for name in app.secrets() {
             match secrets::get(&app.id, &name)? {
@@ -311,7 +357,8 @@ impl Host {
             config,
             port: choose_port(&state, app.port)?,
             state,
-            sockets,
+            sockets: socket_dir()?,
+            host: app.uses_windows().then(|| self.socket.clone()),
             cwd: dir.to_owned(),
             services: app.services.iter().map(|(name, s)| (name.clone(), s.command.clone())).collect(),
             has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
