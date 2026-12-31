@@ -74,6 +74,17 @@ impl Tools {
         let dir = exe.parent().expect("own folder");
         Self { workerd: dir.join("workerd"), esbuild: dir.join("esbuild") }
     }
+
+    /// The ones that the environment names, as the command from npm does, or else those beside this
+    /// program.
+    pub fn from_env() -> Self {
+        let beside = Self::beside_this_program();
+        let named = |name, other| env::var_os(name).map_or(other, PathBuf::from);
+        Self {
+            workerd: named("WORKERD_DESKTOP_WORKERD", beside.workerd),
+            esbuild: named("WORKERD_DESKTOP_ESBUILD", beside.esbuild),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

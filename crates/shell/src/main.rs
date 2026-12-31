@@ -15,9 +15,9 @@ static HOST: OnceLock<Arc<Host>> = OnceLock::new();
 
 fn start(handle: &AppHandle) -> Result<(), String> {
     let resources = handle.path().resource_dir().map_err(|e| e.to_string())?;
-    let mut tools = Tools::beside_this_program();
     // A published app runs what it was published with, whatever it's given.
     let published = Some(resources.join("app")).filter(|dir| dir.join(FILE).exists());
+    let mut tools = if published.is_some() { Tools::beside_this_program() } else { Tools::from_env() };
     let dir = match (&published, std::env::args_os().nth(1)) {
         (Some(dir), _) => dir.clone(),
         (None, Some(dir)) => PathBuf::from(dir),

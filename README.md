@@ -8,18 +8,33 @@ This is an early version. [ROADMAP.md](ROADMAP.md) says what works and what come
 
 ## Run it
 
-You need Node 22+, Rust 1.92+ and, on a Mac, macOS 13.5+ with the Xcode command line tools.
-On Linux you need [Tauri's packages](https://v2.tauri.app/start/prerequisites/#linux) and a running
-keychain, such as GNOME Keyring.
-
 ```sh
-npm ci
-npm run manager              # the manager: add, edit and run many apps
-npm start examples/notes     # one app, as a program of its own
+npm ci && npm link                               # in a clone of this repo, once
+workerd-desktop                                  # the manager: add, edit and run many apps
+workerd-desktop examples/notes                   # opens an app in the manager
+workerd-desktop hello.ts                         # one worker, with no app.json
+workerd-desktop examples/notes --standalone      # by itself, without the manager
 ```
 
-The first build takes a few minutes. In the manager, choose **Add app** and give it `examples/notes`
-or `examples/chat`, or make one with **New app**.
+You need Node 22+, Rust 1.92+ and, on a Mac, macOS 13.5+ with the Xcode command line tools.
+On Linux you need [Tauri's packages](https://v2.tauri.app/start/prerequisites/#linux) and a running
+keychain, such as GNOME Keyring. The first build takes a few minutes. Without `npm link`, use
+`npm run manager` and `npm start examples/notes`.
+
+It isn't on npm yet. Once it is, `npx workerd-desktop .` runs a project with neither a clone nor Rust.
+Until then, this builds it from GitHub, and needs what a clone needs:
+
+```sh
+npx github:phantamorphism/workerd-desktop .      # npm 12 also wants --allow-git=root, after npx
+```
+
+- **There is one manager.** If it's open, the command gives it the app and ends. If not, the command
+  opens it, and ends when it closes. Ending the command closes it too.
+- **An app you open stays in the manager's list,** as if you had added it there.
+- **A file** runs as an app with that one worker, and without bindings. Its `app.json` is made for it,
+  in the `files` folder where workerd-desktop keeps its data. For bindings, write an `app.json` beside
+  the file and open the folder.
+- **Standalone data is separate.** An app has one set of data in the manager, and another by itself.
 
 ## The manager
 
@@ -155,6 +170,19 @@ and with the same bundled code, and prints the commands to try and deploy them. 
   in front, for example with Cloudflare Access.
 - **Data** isn't copied between the two.
 
+## Release
+
+`npm run npm` makes the npm packages for this system in `dist/npm`: the command, and the desktop
+programs. The **npm packages** workflow does it for every system. It runs only when you start it, and
+publishes nothing. To publish, the programs go first:
+
+```sh
+gh workflow run npm.yml                          # and wait for it to finish
+gh run download -n npm-packages -D release
+npm publish ./release/workerd-desktop-darwin-arm64-0.1.0.tgz       # then darwin-x64, linux-arm64, linux-x64
+npm publish ./release/workerd-desktop-0.1.0.tgz
+```
+
 ## How it works
 
 ```
@@ -197,13 +225,14 @@ window of yours, as `crates/manager` does.
 | `crates/desktop` | App windows, on Tauri |
 | `crates/shell` | Runs one app as a program of its own |
 | `crates/manager` | The manager and its UI |
-| `packages/sdk` | What workers import: the types of the windows and extensions bindings |
+| `packages/sdk` | The npm package: the command, and the types that workers import |
 | `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, and an extension of Chat |
 
 ```sh
 npm test                 # the library, against real workerd processes
 npm run test:ui          # the manager and the shell in real windows. Linux only, see test/ui.sh
 npm run test:package     # a published app, away from this repo. Linux only
+npm run test:npm         # the npm packages, installed in an empty project. Linux only
 npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler dev`
 ```
 

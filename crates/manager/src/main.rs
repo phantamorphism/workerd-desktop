@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod given;
 mod logs;
 mod settings;
 mod template;
@@ -422,7 +423,7 @@ struct Shown {
 
 #[tauri::command(async)]
 fn settings(store: State<Store>) -> Shown {
-    let (storage, logs, workerd) = (store.storage(), store.logs(), Tools::beside_this_program().workerd);
+    let (storage, logs, workerd) = (store.storage(), store.logs(), Tools::from_env().workerd);
     let version = Command::new(&workerd).arg("--version").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
     Shown {
         settings: store.get(),
@@ -540,7 +541,7 @@ fn reveal(what: Shows, registry: State<Registry>, store: State<Store>) -> Answer
 
 fn new_host(handle: &AppHandle, storage: &Path) -> Answer<Arc<Host>> {
     let to = handle.clone();
-    let host = Host::new(Tools::beside_this_program(), storage, move |event| {
+    let host = Host::new(Tools::from_env(), storage, move |event| {
         let page = EventTarget::webview(MAIN);
         let _ = match event {
             Event::Status { id, status } => {
@@ -569,6 +570,14 @@ fn usual_logs(handle: &AppHandle, data: &Path) -> tauri::Result<PathBuf> {
 fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let data = workerd_desktop::data_dir(&handle, "workerd-manager")?;
+    let given = std::env::args_os().nth(1).map(PathBuf::from);
+    // Only one manager runs. A second one hands over what it was given, and leaves.
+    if let Some(done) = given::hand_over(&data, given.as_deref()) {
+        if let Err(e) = &done {
+            eprintln!("{e}");
+        }
+        std::process::exit(done.is_err().into());
+    }
     let store = Store::load(data.join("settings.json"), data.join("apps"), usual_logs(&handle, &data)?)?;
     let (storage, resume) = (store.storage(), store.get().resume);
     // An unplugged disk must not look like a lot of apps with no data.
@@ -586,7 +595,10 @@ fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(Hosting(RwLock::new(host)));
     app.manage(Registry::load(data.join("apps.json"))?);
 
-    let main = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+    let given = given.and_then(|dir| given::listed(&handle, &dir).inspect_err(|e| given::explain(&handle, e)).ok());
+    // The page selects the app that its address names.
+    let page = given.as_ref().map_or("index.html".into(), |entry| format!("index.html#{}", entry.id));
+    let main = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App(page.into()))
         .title("Workerd Manager")
         .inner_size(1080.0, 720.0)
         .min_inner_size(760.0, 480.0)
@@ -599,11 +611,16 @@ fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         _ => {}
     });
 
-    if resume {
-        for entry in app.state::<Registry>().all().into_iter().filter(|e| e.on) {
-            let handle = handle.clone();
-            std::thread::spawn(move || run(&handle, &entry));
-        }
+    given::listen(&handle, &data);
+    let on = |e: &Entry| (resume && e.on) || given.as_ref().is_some_and(|g| g.id == e.id);
+    for entry in app.state::<Registry>().all().into_iter().filter(on) {
+        let handle = handle.clone();
+        std::thread::spawn(move || {
+            let started = run(&handle, &entry).and_then(|()| handle.state::<Registry>().set_on(&entry.id, true));
+            if let Err(e) = started {
+                eprintln!("{}: {e}", entry.name);
+            }
+        });
     }
     Ok(())
 }

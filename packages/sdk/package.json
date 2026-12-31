@@ -2,7 +2,26 @@
   "name": "workerd-desktop",
   "version": "0.1.0",
   "private": true,
+  "description": "Runs apps made of Workers and Durable Objects as desktop apps, on workerd and the system webview",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/phantamorphism/workerd-desktop.git"
+  },
   "type": "module",
+  "bin": {
+    "workerd-desktop": "cli.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "types": "index.d.ts",
-  "exports": { ".": { "types": "./index.d.ts" } }
+  "exports": {
+    ".": {
+      "types": "./index.d.ts"
+    }
+  },
+  "dependencies": {
+    "esbuild": "0.28.2",
+    "workerd": "1.20261229.1"
+  }
 }

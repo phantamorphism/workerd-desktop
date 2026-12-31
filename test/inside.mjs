@@ -19,6 +19,7 @@ const PAGE = `<!doctype html><title>x</title><body style="margin:0;background:CO
     t.invoke(cmd, args).then(() => got.push("GOT IN: " + cmd), () => got.push("refused"));
   setInterval(() => fetch("/state", { method: "POST", body: JSON.stringify({ born, typed, drops, got, w: innerWidth, h: innerHeight, path: location.pathname }) }), 100);
 </script>`;
+const PORT = 9000 + Math.floor(Math.random() * 900);
 const app = (name, color, port) => {
   const dir = join(temp, name), id = `dev.example.${name}`;
   mkdirSync(join(dir, "src"), { recursive: true });
@@ -43,7 +44,7 @@ const app = (name, color, port) => {
   const at = `http://127.0.0.1:${port}`, get = async (path, body) => (await fetch(at + path, body && { method: "POST", body: JSON.stringify(body) })).json();
   return { dir, id, kept: () => get("/kept"), call: (...a) => get("/call", a), state: async (path = "/") => (await sleep(250), (await get("/state"))[path]) };
 };
-const red = app("red", "#c33", 8941), blue = app("blue", "#36c", 8942);
+const red = app("red", "#c33", PORT), blue = app("blue", "#36c", PORT + 1);
 const pidOf = (id) => tree(process.pid).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
 
 let p;
@@ -107,6 +108,7 @@ try {
   await sleep(500);
   check("it follows the manager's size", (await seen()) === RED && await fits(await red.state()), JSON.stringify(await red.state()));
   x("windowsize", main, "1080", "720");
+  await p.until("its size is back", () => p.run(() => innerWidth === 1080));
 
   // Out into a window of its own, and back.
   await p.click("Open in new window");

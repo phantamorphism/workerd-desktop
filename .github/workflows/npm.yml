@@ -1,0 +1,42 @@
+# Builds the npm packages for every system, and keeps them as one download. Runs only when someone
+# starts it, and publishes nothing: see "Release" in the README.
+name: npm packages
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        # The oldest Linux here decides the oldest glibc that the programs run on.
+        os: [macos-15, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.5"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: npm ci
+      - run: npm run npm
+      - if: runner.os == 'macOS'
+        run: codesign --verify --strict target/release/manager target/release/shell
+      - uses: actions/upload-artifact@v7
+        with:
+          name: built-${{ matrix.os }}
+          path: dist/npm/*.tgz
+  together:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-packages
+          path: "*.tgz"
