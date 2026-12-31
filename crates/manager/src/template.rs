@@ -81,7 +81,7 @@ mod tests {
     fn a_new_app_is_valid_and_never_overwrites() {
         let parent = std::env::temp_dir().join(format!("wdt-template-{}", std::process::id()));
         let dir = super::write(&parent, " My \"first\" App ").unwrap();
-        let app = workerd_host::App::load(&dir).unwrap();
+        let app = cell_host::App::load(&dir).unwrap();
         assert_eq!((app.id.as_str(), app.name.as_str()), ("local.my-first-app", "My \"first\" App"));
         assert!(super::write(&parent, "my first app").is_err());
         assert!(super::write(&parent, "../..").is_err());

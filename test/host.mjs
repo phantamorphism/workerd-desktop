@@ -93,7 +93,7 @@ try {
   await h.start(notes);
   kids = tree(h.p.pid);
   const wd = kids.find((p) => p.args.includes("--control-fd")).pid;
-  process.kill(kids.find((p) => p.args.includes("--workerd-host-supervise")).pid, "SIGKILL");
+  process.kill(kids.find((p) => p.args.includes("--cell-host-supervise")).pid, "SIGKILL");
   await sleep(200);
   const left = alive(wd);
   h.p.kill("SIGKILL");

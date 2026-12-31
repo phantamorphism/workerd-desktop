@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use cell_desktop::Place;
 use serde::{Deserialize, Serialize};
-use workerd_desktop::Place;
 
 use crate::market::Source;
 use crate::{Answer, replace};

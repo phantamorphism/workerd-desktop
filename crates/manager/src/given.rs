@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
+use cell_desktop::Windows;
+use cell_host::{App, Status};
 use tauri::{AppHandle, Emitter, EventTarget, Manager};
 use tauri_plugin_dialog::DialogExt;
-use workerd_desktop::Windows;
-use workerd_host::{App, Status};
 
 use crate::{Answer, Entry, Hosting, MAIN, Registry, add, folder, run};
 
-const SOCKET: &str = "manager.sock";
+pub const SOCKET: &str = "manager.sock";
 
 /// The entry of the app in `dir`, which is added if it isn't in the list yet.
 pub fn listed(handle: &AppHandle, dir: &Path) -> Answer<Entry> {

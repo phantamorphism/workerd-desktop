@@ -3,11 +3,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use cell_host::App;
+use cell_host::config::FILE;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use tauri::ipc::Response;
-use workerd_host::App;
-use workerd_host::config::FILE;
 
 use crate::settings::Store;
 use crate::{Answer, Found, folder, look};

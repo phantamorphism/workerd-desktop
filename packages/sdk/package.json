@@ -1,5 +1,5 @@
 {
-  "name": "workerd-desktop",
+  "name": "@phantamorphism/cell",
   "version": "0.1.0",
   "private": true,
   "description": "Runs apps made of Workers and Durable Objects as desktop apps, on workerd and the system webview",
@@ -9,7 +9,7 @@
   },
   "type": "module",
   "bin": {
-    "workerd-desktop": "cli.mjs"
+    "cell": "cli.mjs"
   },
   "engines": {
     "node": ">=22"

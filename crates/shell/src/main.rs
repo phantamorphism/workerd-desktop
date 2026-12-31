@@ -6,10 +6,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use cell_desktop::Windows;
+use cell_host::config::FILE;
+use cell_host::{App, Event, Host, Status, Tools};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
-use workerd_desktop::Windows;
-use workerd_host::config::FILE;
-use workerd_host::{App, Event, Host, Status, Tools};
 
 static HOST: OnceLock<Arc<Host>> = OnceLock::new();
 
@@ -30,7 +30,7 @@ fn start(handle: &AppHandle) -> Result<(), String> {
     }
     let programs = tools.workerd.parent().unwrap_or(&resources).to_owned();
     let app = App::load(&dir)?;
-    let data = workerd_desktop::data_dir(handle, &app.id).map_err(|e| e.to_string())?;
+    let data = cell_desktop::data_dir(handle, &app.id).map_err(|e| e.to_string())?;
     let windows = Windows::new(handle, None);
     let (to, closing) = (handle.clone(), windows.clone());
     let host = Host::new(tools, &data, move |event| match event {
@@ -66,7 +66,7 @@ fn fail(handle: &AppHandle, reason: &str) {
 }
 
 fn main() {
-    workerd_host::init();
+    cell_host::init();
     tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();

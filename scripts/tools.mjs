@@ -20,7 +20,7 @@ export function appFolder(command) {
 /** Runs the library's own tool, and gives back what it made. */
 export function appTool(command, dir, out) {
   run("node", ["scripts/prepare.mjs"]);
-  run("cargo", ["build", "--quiet", "-p", "workerd-host", "--bin", "app-tool"]);
+  run("cargo", ["build", "--quiet", "-p", "cell-host", "--bin", "app-tool"]);
   const { status, stdout } = spawnSync("target/debug/app-tool", [command, dir, resolve(out), resolve(`binaries/esbuild-${triple}`)], { stdio: ["ignore", "pipe", "inherit"] });
   if (status) process.exit(status);
   return JSON.parse(stdout);

@@ -7,9 +7,9 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use cell_host::LogLine;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use workerd_host::LogLine;
 
 pub fn file(folder: &Path, id: &str) -> PathBuf {
     folder.join(format!("{id}.log"))

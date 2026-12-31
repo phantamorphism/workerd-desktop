@@ -6,24 +6,24 @@ import { alive, check, finish, gone, temp } from "./lib.mjs";
 
 const modules = join(realpathSync(temp), "node_modules"), system = `${process.platform}-${process.arch}`;
 const write = (file, text, mode) => { mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, text, { mode }); };
-cpSync("packages/sdk", join(modules, "workerd-desktop"), { recursive: true });
+cpSync("packages/sdk", join(modules, "@phantamorphism/cell"), { recursive: true });
 write(join(modules, "workerd/package.json"), `{"main":"main.js"}`);
 write(join(modules, "workerd/main.js"), `exports.default = "/the/workerd";`);
 write(join(modules, "esbuild/package.json"), `{"main":"main.js"}`);
 write(join(modules, "esbuild/main.js"), "");
 write(join(modules, `@esbuild/${system}/package.json`), "{}");
-const cli = join(modules, "workerd-desktop/cli.mjs"), data = join(temp, "data"), work = join(realpathSync(temp), "work");
-const env = { ...process.env, WORKERD_DESKTOP_DATA: data };
+const cli = join(modules, "@phantamorphism/cell/cli.mjs"), data = join(temp, "data"), work = join(realpathSync(temp), "work");
+const env = { ...process.env, CELL_DATA: data };
 mkdirSync(work);
 const run = (...args) => { const r = spawnSync("node", [cli, ...args], { cwd: work, env, encoding: "utf8" }); return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() }; };
 
 let r = run();
-check("a system without programs is told so", r.code === 1 && r.err.includes(`no workerd-desktop for ${system}`), r.err);
-write(join(modules, `workerd-desktop-${system}/package.json`), "{}");
+check("a system without programs is told so", r.code === 1 && r.err.includes(`no Cell for ${system}`), r.err);
+write(join(modules, `@phantamorphism/cell-${system}/package.json`), "{}");
 for (const name of ["manager", "shell"]) {
-  write(join(modules, `workerd-desktop-${system}/bin/${name}`), `#!/bin/sh
+  write(join(modules, `@phantamorphism/cell-${system}/bin/${name}`), `#!/bin/sh
 if [ -n "$HANG" ]; then echo $$; exec sleep 60; fi
-echo "${name}|$*|$WORKERD_DESKTOP_WORKERD|$WORKERD_DESKTOP_ESBUILD"
+echo "${name}|$*|$CELL_WORKERD|$CELL_ESBUILD"
 exit \${CODE:-0}
 `, 0o755);
 }

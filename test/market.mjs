@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { launch, shot, x, windowNamed } from "./driver.mjs";
 import { check, finish, sleep, temp, tree } from "./lib.mjs";
 
-const manager = resolve("target/debug/manager"), data = join(temp, "data"), env = { WORKERD_DESKTOP_DATA: data };
+const manager = resolve("target/debug/manager"), data = join(temp, "data"), env = { CELL_DATA: data };
 const C = "dev.example.chat", T = "dev.example.chat-tools", N = "dev.example.notes";
 const running = (id) => tree(process.pid).some((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`));
 
@@ -92,7 +92,7 @@ try {
   await p.click("Install Clock"); await p.click("css:dialog button.main");
   check("its apps can be installed", await has("Open Clock"));
 
-  check("closing works as before", await p.quit("Workerd Manager"));
+  check("closing works as before", await p.quit("Cell"));
   p = await launch(manager, [], env);
   await p.click("css:[data-page=market]");
   check("the source is still there next time", await p.until("five", async () => (await cards()).length === 5) && JSON.parse(readFileSync(join(data, "settings.json"))).sources[0].folder === mine);
@@ -106,20 +106,20 @@ try {
   await p.click("css:[data-item='dev.example.notes'] .title");
   await p.click("Remove"); await p.click("css:dialog button.main");
   check("an app can be removed from its page there", await has("Install Notes") && !(await listed()).includes(N) && await p.until("stopped", async () => !running(N)));
-  await p.quit("Workerd Manager");
+  await p.quit("Cell");
 
   // Away from the repo, as npm installs it.
   mkdirSync(join(temp, "bin"));
   for (const f of ["manager", "workerd", "esbuild"]) copyFileSync(resolve("target/debug", f), join(temp, "bin", f));
-  p = await launch(join(temp, "bin/manager"), [], { WORKERD_DESKTOP_DATA: join(temp, "fresh") });
+  p = await launch(join(temp, "bin/manager"), [], { CELL_DATA: join(temp, "fresh") });
   await p.click("Browse the marketplace");
   check("with no source at all, it asks for one", await p.sees("No sources yet"));
   await p.click("css:.empty button"); await p.fill("dialog input", mine); await p.click("css:dialog button.main");
   check("and then shows it", await p.until("two", async () => (await cards()).length === 2));
-  await p.quit("Workerd Manager");
+  await p.quit("Cell");
 } catch (e) {
   shot("failure");
   check("the test ran to its end", false, `${e.stack}\n${await p?.text().catch(() => "")}`);
-  await p?.quit("Workerd Manager").catch(() => {});
+  await p?.quit("Cell").catch(() => {});
 }
 finish();

@@ -9,14 +9,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 
+use cell_host::config::{App, Window, is_name, is_path};
+use cell_host::{Host, WindowCall};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tauri::webview::WebviewBuilder;
 use tauri::utils::config::BackgroundThrottlingPolicy;
+use tauri::webview::WebviewBuilder;
 use tauri::window::WindowBuilder;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Webview, WebviewUrl, WindowEvent, Wry};
-use workerd_host::config::{App, Window, is_name, is_path};
-use workerd_host::{Host, WindowCall};
 
 /// Enough for any app, and few enough that one in a loop can't bury the screen.
 const MOST_WINDOWS: usize = 32;
@@ -28,7 +28,7 @@ fn label(id: &str, name: &str) -> String {
 
 /// Where data goes, unless the environment says otherwise.
 pub fn data_dir(app: &AppHandle, name: &str) -> tauri::Result<PathBuf> {
-    match std::env::var_os("WORKERD_DESKTOP_DATA") {
+    match std::env::var_os("CELL_DATA") {
         Some(dir) => Ok(dir.into()),
         None => Ok(app.path().data_dir()?.join(name)),
     }

@@ -65,8 +65,8 @@ configs pass `wrangler deploy --dry-run` and run under `wrangler dev`.
 
 ## 7. The command
 
-`workerd-desktop <folder or file>` opens an app in the manager, and `--standalone` runs it by itself.
-npm brings the programs ready-made, so another project's README can say `npx workerd-desktop .`
+`cell <folder or file>` opens an app in the manager, and `--standalone` runs it by itself.
+npm brings the programs ready-made, so another project's README can say `npx @phantamorphism/cell .`
 
 **Works when** the packages, installed in an empty project, run a folder, a file and a standalone app,
 a second command goes to the manager that's open, and nothing is left running afterwards. Done on

@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { launch, ownWindows, shot, windowNamed, x } from "./driver.mjs";
 import { check, finish, gone, sleep, temp, tree } from "./lib.mjs";
 
-const env = { WORKERD_DESKTOP_DATA: join(temp, "data") }, manager = resolve("target/debug/manager");
+const env = { CELL_DATA: join(temp, "data") }, manager = resolve("target/debug/manager");
 const cli = (...args) => {
   const p = spawn("node", ["packages/sdk/cli.mjs", ...args], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
   p.log = "";
@@ -47,7 +47,7 @@ try {
   check("a failure reaches the terminal", (await c.code) === 1 && /has the same id/.test(c.log), c.log.trim().split("\n").at(-1));
   c = cli();
   check("with no app, the open manager comes to the front", (await c.code) === 0 && managers() === 1);
-  check("closing the manager stops everything", await p.quit("Workerd Manager"));
+  check("closing the manager stops everything", await p.quit("Cell"));
 
   c = cli("--standalone", "examples/chat");
   const w = await windowNamed("Chat: lobby", 20000);
@@ -71,6 +71,6 @@ try {
 } catch (e) {
   shot("failure");
   check("the test ran to its end", false, `${e.stack}\n${await p?.text().catch(() => "")}`);
-  await p?.quit("Workerd Manager").catch(() => {});
+  await p?.quit("Cell").catch(() => {});
 }
 finish();

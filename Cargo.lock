@@ -421,6 +421,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "cell-desktop"
+version = "0.1.0"
+dependencies = [
+ "cell-host",
+ "serde",
+ "serde_json",
+ "tauri",
+]
+
+[[package]]
+name = "cell-host"
+version = "0.1.0"
+dependencies = [
+ "keyring",
+ "libc",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+]
+
+[[package]]
 name = "cesu8"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1918,14 +1940,14 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "manager"
 version = "0.1.0"
 dependencies = [
+ "cell-desktop",
+ "cell-host",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "time",
- "workerd-desktop",
- "workerd-host",
 ]
 
 [[package]]
@@ -3210,10 +3232,10 @@ dependencies = [
 name = "shell"
 version = "0.1.0"
 dependencies = [
+ "cell-desktop",
+ "cell-host",
  "tauri",
  "tauri-build",
- "workerd-desktop",
- "workerd-host",
 ]
 
 [[package]]
@@ -4733,28 +4755,6 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
-
-[[package]]
-name = "workerd-desktop"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "tauri",
- "workerd-host",
-]
-
-[[package]]
-name = "workerd-host"
-version = "0.1.0"
-dependencies = [
- "keyring",
- "libc",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "serde_path_to_error",
-]
 
 [[package]]
 name = "writeable"

@@ -1,9 +1,9 @@
 {
-  "name": "workerd-desktop",
+  "name": "cell",
   "private": true,
   "type": "module",
   "bin": {
-    "workerd-desktop": "packages/sdk/cli.mjs"
+    "cell": "packages/sdk/cli.mjs"
   },
   "engines": {
     "node": ">=22"
@@ -20,7 +20,7 @@
     "test:package": "npm run build && test/ui.sh test/package.mjs",
     "test:npm": "npm run npm && test/ui.sh test/npm.mjs",
     "test:cloudflare": "npm run build && node test/cloudflare.mjs",
-    "schema": "UPDATE_SCHEMA=1 cargo test -p workerd-host the_schema_file_is_current"
+    "schema": "UPDATE_SCHEMA=1 cargo test -p cell-host the_schema_file_is_current"
   },
   "dependencies": {
     "esbuild": "0.28.2",

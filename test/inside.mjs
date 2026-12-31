@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { launch, shot, windowNamed, x } from "./driver.mjs";
 import { alive, check, finish, sleep, temp, tree } from "./lib.mjs";
 
-const manager = resolve("target/debug/manager"), data = join(temp, "data"), env = { WORKERD_DESKTOP_DATA: data };
+const manager = resolve("target/debug/manager"), data = join(temp, "data"), env = { CELL_DATA: data };
 
 // A page that says what it is every so often: the same load of it, what was typed, its size, and
 // what the manager answered when it called.
@@ -57,7 +57,7 @@ const geometry = (w) => Object.fromEntries(x("getwindowgeometry", "--shell", w).
 /** The color of the middle of the stage, as someone looking at the screen would see it. */
 const seen = async () => {
   await sleep(500);
-  const at = await stage(), g = geometry(await windowNamed("Workerd Manager"));
+  const at = await stage(), g = geometry(await windowNamed("Cell"));
   return pixel(+g.X + at.x + at.w / 2, +g.Y + at.y + at.h / 2);
 };
 const { execFileSync } = await import("node:child_process");
@@ -103,7 +103,7 @@ try {
   check("nor is a question", (await seen()) !== RED);
   await p.click("Cancel");
   check("which leaves the app there", (await seen()) === RED);
-  const main = await windowNamed("Workerd Manager");
+  const main = await windowNamed("Cell");
   x("windowsize", main, "900", "600");
   await sleep(500);
   check("it follows the manager's size", (await seen()) === RED && await fits(await red.state()), JSON.stringify(await red.state()));
@@ -174,15 +174,15 @@ try {
   await p.click("Move the storage");
   await p.fill("dialog input", disk);
   await p.click("css:dialog button.main");
-  check("the storage moves, into a folder of its own", await p.until("moved", () => p.run((d) => document.querySelector("[data-folder=storage]")?.textContent === d, join(disk, "workerd-manager")), 15000) && !existsSync(join(data, "apps")), await p.run(() => document.querySelector("#settings")?.innerText));
+  check("the storage moves, into a folder of its own", await p.until("moved", () => p.run((d) => document.querySelector("[data-folder=storage]")?.textContent === d, join(disk, "cell")), 15000) && !existsSync(join(data, "apps")), await p.run(() => document.querySelector("#settings")?.innerText));
   check("the apps that ran run again", await p.sees("2 running"));
-  check("with their data", (await red.kept()) === n + 1 && existsSync(join(disk, "workerd-manager", red.id, "objects")));
+  check("with their data", (await red.kept()) === n + 1 && existsSync(join(disk, "cell", red.id, "objects")));
   await p.click(`css:[data-app="${red.id}"]`);
   check("inside, as before", (await seen()) === RED);
 
   await p.click("Open in new window");
   await windowNamed("The red app");
-  check("closing the manager stops everything", await p.quit("Workerd Manager"));
+  check("closing the manager stops everything", await p.quit("Cell"));
   await open();
   check("a window opens where it last was", (await windowNamed("The red app", 10000)) !== null && await p.sees("2 running", 10000));
   check("from the storage that was chosen", (await red.kept()) === n + 2);
@@ -192,18 +192,18 @@ try {
   await p.click("css:[data-key='set/resume']");
   await p.click("Move back");
   await p.click("css:dialog button.main");
-  check("the storage moves back", await p.until("back", async () => existsSync(join(data, "apps", red.id)), 15000) && !existsSync(join(disk, "workerd-manager")) && readdirSync(disk).join() === "mine.txt");
+  check("the storage moves back", await p.until("back", async () => existsSync(join(data, "apps", red.id)), 15000) && !existsSync(join(disk, "cell")) && readdirSync(disk).join() === "mine.txt");
   check("apps can open in windows of their own instead", (await windowNamed("The blue app", 10000)) !== null);
   await p.sees("2 running", 10000);
-  await p.quit("Workerd Manager");
+  await p.quit("Cell");
   await open();
   await sleep(1500);
   check("and they needn't start with the manager", !(await p.text()).includes("running,") && (await p.text()).includes("isn't running"));
   check("what an app printed is in its log file, for this user only", /^\d{4}-.*Z \w+: kept one more$/m.test(readFileSync(log, "utf8")) && (statSync(log).mode & 0o077) === 0);
-  await p.quit("Workerd Manager");
+  await p.quit("Cell");
 } catch (e) {
   shot("failure");
   check("the test ran to its end", false, `${e.stack}\n${await p?.text().catch(() => "")}`);
-  await p?.quit("Workerd Manager").catch(() => {});
+  await p?.quit("Cell").catch(() => {});
 }
 finish();
