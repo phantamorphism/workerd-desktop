@@ -535,4 +535,6 @@ window.addEventListener("focus", async () => {
 
 apps = await invoke("apps");
 memory = await invoke("memory");
-await select(apps[0]?.id ?? null);
+// An app named on the command line, now or while the manager was open already.
+await listen("given", async ({ payload: id }) => { apps = await invoke("apps"); await select(id); });
+await select((apps.find((a) => a.id === location.hash.slice(1)) ?? apps[0])?.id ?? null);

@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod given;
 mod template;
 
 use std::collections::HashMap;
@@ -321,7 +322,15 @@ fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let data = workerd_desktop::data_dir(&handle, "workerd-manager")?;
     let to = handle.clone();
-    let host = Host::new(Tools::beside_this_program(), &data.join("apps"), move |event| {
+    let given = std::env::args_os().nth(1).map(PathBuf::from);
+    // Only one manager runs. A second one hands over what it was given, and leaves.
+    if let Some(done) = given::hand_over(&data, given.as_deref()) {
+        if let Err(e) = &done {
+            eprintln!("{e}");
+        }
+        std::process::exit(done.is_err().into());
+    }
+    let host = Host::new(Tools::from_env(), &data.join("apps"), move |event| {
         let _ = match event {
             Event::Status { id, status } => {
                 if matches!(status, Status::Failed { .. }) {
@@ -337,7 +346,10 @@ fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(host);
     app.manage(Registry::load(data.join("apps.json"))?);
 
-    let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    let given = given.and_then(|dir| given::listed(&handle, &dir).inspect_err(|e| given::explain(&handle, e)).ok());
+    // The page selects the app that its address names.
+    let page = given.as_ref().map_or("index.html".into(), |entry| format!("index.html#{}", entry.id));
+    let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(page.into()))
         .title("Workerd Manager")
         .inner_size(1080.0, 720.0)
         .min_inner_size(760.0, 480.0)
@@ -350,9 +362,16 @@ fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    for entry in app.state::<Registry>().all().into_iter().filter(|e| e.on) {
+    given::listen(&handle, &data);
+    let on = |e: &Entry| e.on || given.as_ref().is_some_and(|g| g.id == e.id);
+    for entry in app.state::<Registry>().all().into_iter().filter(on) {
         let handle = handle.clone();
-        std::thread::spawn(move || run(&handle, &entry));
+        std::thread::spawn(move || {
+            let started = run(&handle, &entry).and_then(|()| handle.state::<Registry>().set_on(&entry.id, true));
+            if let Err(e) = started {
+                eprintln!("{}: {e}", entry.name);
+            }
+        });
     }
     Ok(())
 }

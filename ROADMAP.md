@@ -9,8 +9,8 @@ workflows with one app format:
 - **Single app:** publish one app as its own desktop app.
 - **General purpose:** a running app that you deploy things into and install extensions in.
 
-**Where it stands:** all six are done on Linux. Nothing has run on a Mac or been deployed to a real
-Cloudflare account yet: for the Mac there is a type check, and for Cloudflare `wrangler dev`.
+**Where it stands:** all seven are done on Linux. The manager has opened on a Mac, and nothing else
+has been tried there. Nothing has been deployed to a real Cloudflare account, only to `wrangler dev`.
 
 Each milestone is done when its "works when" line is true and a test in this repo shows it.
 
@@ -62,6 +62,15 @@ rather than one bare file, because everything in it has to be signed.
 
 **Works when** a packaged example runs from its bundle with no repo around it, and the generated
 configs pass `wrangler deploy --dry-run` and run under `wrangler dev`.
+
+## 7. The command
+
+`workerd-desktop <folder or file>` opens an app in the manager, and `--standalone` runs it by itself.
+npm brings the programs ready-made, so another project's README can say `npx workerd-desktop .`
+
+**Works when** the packages, installed in an empty project, run a folder, a file and a standalone app,
+a second command goes to the manager that's open, and nothing is left running afterwards. Done on
+Linux. It isn't published to npm yet.
 
 ## Later
 
