@@ -384,30 +384,39 @@ fn delete_secret(id: String, name: String, registry: State<Registry>) -> Answer<
 
 #[derive(Serialize)]
 struct Stored {
-    worker: String,
-    class: String,
-    objects: usize,
+    /// A Durable Object class or a bucket.
+    name: String,
+    /// The worker that has the class. A bucket belongs to the whole app.
+    worker: Option<String>,
+    /// How many Durable Objects or files.
+    count: usize,
     bytes: u64,
     folder: PathBuf,
 }
 
-/// What each Durable Object class has on disk.
+/// What each Durable Object class and each bucket has on disk.
 #[tauri::command(async)]
 fn storage(id: String, registry: State<Registry>, host: State<Hosting>) -> Answer<Vec<Stored>> {
     let app = App::load(&registry.find(&id)?.dir)?;
-    let root = host.get().state_dir(&id).join("objects");
+    let state = host.get().state_dir(&id);
     let mut all = Vec::new();
     for (worker, w) in &app.workers {
         for class in w.objects.keys() {
-            let folder = root.join(app.storage_key(worker, class));
-            let (mut objects, mut bytes) = (0, 0);
+            let folder = state.join("objects").join(app.storage_key(worker, class));
+            let (mut count, mut bytes) = (0, 0);
             for file in fs::read_dir(&folder).into_iter().flatten().flatten() {
                 let name = file.file_name().to_string_lossy().into_owned();
                 bytes += file.metadata().map_or(0, |m| m.len());
-                objects += usize::from(name.ends_with(".sqlite") && name != "metadata.sqlite");
+                count += usize::from(name.ends_with(".sqlite") && name != "metadata.sqlite");
             }
-            all.push(Stored { worker: worker.clone(), class: class.clone(), objects, bytes, folder });
+            all.push(Stored { name: class.clone(), worker: Some(worker.clone()), count, bytes, folder });
         }
+    }
+    for bucket in app.buckets() {
+        // workerd keeps one small file about each object, and what's in it apart.
+        let folder = state.join("buckets").join(bucket);
+        let count = fs::read_dir(folder.join("objects")).into_iter().flatten().count();
+        all.push(Stored { name: bucket.to_owned(), worker: None, count, bytes: settings::size(&folder.join("blobs")), folder });
     }
     Ok(all)
 }

@@ -46,6 +46,7 @@ pub(crate) struct Spec {
     pub cwd: PathBuf,
     pub services: BTreeMap<String, Vec<String>>,
     pub has_objects: bool,
+    pub has_buckets: bool,
     pub env: BTreeMap<String, String>,
 }
 
@@ -229,10 +230,14 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
     }
     cmd.arg(&spec.config).arg("--control-fd").arg(CONTROL_FD.to_string());
     cmd.arg("--socket-addr").arg(format!("main=127.0.0.1:{}", spec.port));
-    if spec.has_objects {
-        let objects = spec.state.join("objects");
-        fs::create_dir_all(&objects).map_err(|e| e.to_string())?;
-        cmd.arg("--directory-path").arg(format!("objects={}", objects.display()));
+    for (name, _) in [("objects", spec.has_objects), ("buckets", spec.has_buckets)].into_iter().filter(|(_, has)| *has) {
+        let dir = spec.state.join(name);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        cmd.arg("--directory-path").arg(format!("{name}={}", dir.display()));
+    }
+    if spec.has_buckets {
+        // workerd's R2 is new, and it wants this said. Other apps go without.
+        cmd.arg("--experimental");
     }
     for name in spec.services.keys() {
         cmd.arg("--external-addr").arg(format!("service/{name}=unix:{}", socket_path(&spec.sockets, name).display()));

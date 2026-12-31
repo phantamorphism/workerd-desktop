@@ -165,7 +165,7 @@ function pick(key, value, options, set, props = {}) {
 const removeButton = (what, change) => button("Remove", () => edit(change), { class: "plain", "aria-label": `Remove ${what}` });
 const head = (cls, ...names) => h("div", { class: `row ${cls} head` }, names.map((n) => h("span", {}, n)));
 
-const KINDS = { object: "Durable Object", worker: "Worker", service: "Service", secret: "Secret", windows: "App windows", extensions: "Extensions", offered: "From the app it extends", value: "Value" };
+const KINDS = { object: "Durable Object", worker: "Worker", service: "Service", bucket: "Bucket", secret: "Secret", windows: "App windows", extensions: "Extensions", offered: "From the app it extends", value: "Value" };
 
 function bindingRow(app, worker, name, b) {
   const kind = Object.keys(b)[0], at = `${worker}/b/${name}`;
@@ -176,13 +176,14 @@ function bindingRow(app, worker, name, b) {
     object: () => pick(`${at}/to`, b.object, objects, set, props),
     worker: () => pick(`${at}/to`, b.worker, Object.keys(app.workers), set, props),
     service: () => pick(`${at}/to`, b.service, Object.keys(app.services ?? {}), set, props),
+    bucket: () => input(`${at}/to`, b.bucket, set, props),
     windows: () => h("span", { class: "dim" }, "This app's own windows"),
     extensions: () => pick(`${at}/to`, b.extensions, app.accepts ?? [], set, props),
     offered: () => input(`${at}/to`, b.offered, set, props),
     secret: () => input(`${at}/to`, b.secret, set, props),
     value: () => input(`${at}/to`, cfg.showValue(b.value), (a, v) => set(a, cfg.readValue(v)), props),
   }[kind];
-  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", secret: name, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", secret: name, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (!cfg.renameKey(a.workers[worker].bindings, name, v)) el.value = name; }, { class: "mono", "aria-label": `Name of binding ${name}` }),
     pick(`${at}/kind`, kind, Object.entries(KINDS), (a, k) => { a.workers[worker].bindings[name] = { [k]: first[k] }; }, { "aria-label": `Kind of ${name}` }),
@@ -329,13 +330,14 @@ const views = {
   storage: (_, id) => {
     const list = open.get(id).storage;
     return list.length ? [
-      h("table", {}, h("tr", {}, h("th", {}, "Class"), h("th", { class: "num" }, "Objects"), h("th", { class: "num" }, "Size"), h("th", {}, "Folder")),
-        list.map((s) => h("tr", {}, h("td", {}, h("code", {}, s.class), h("br"), h("small", {}, s.worker)), h("td", { class: "num" }, String(s.objects)), h("td", { class: "num" }, bytes(s.bytes)), h("td", { class: "path" }, h("code", { class: "dim" }, s.folder.split(/(?<=\/)/).flatMap((part) => [part, h("wbr")])))))),
-      h("p", { class: "hint" }, "Each object is one SQLite file. Removing an app from Cell leaves them here."),
-    ] : [h("p", {}, "This app has no Durable Object classes.")];
+      h("table", {}, h("tr", {}, h("th", {}, "Name"), h("th", { class: "num" }, "Holds"), h("th", { class: "num" }, "Size"), h("th", {}, "Folder")),
+        list.map((s) => h("tr", {}, h("td", {}, h("code", {}, s.name), h("br"), h("small", {}, s.worker ? `Class in ${s.worker}` : "Bucket")), h("td", { class: "num" }, many(s.count, s.worker ? "object" : "file")), h("td", { class: "num" }, bytes(s.bytes)), h("td", { class: "path" }, h("code", { class: "dim" }, s.folder.split(/(?<=\/)/).flatMap((part) => [part, h("wbr")])))))),
+      h("p", { class: "hint" }, [list.some((s) => s.worker) && "Each Durable Object is one SQLite file.", list.some((s) => !s.worker) && "In a bucket's folder, files have codes for names. The app knows them by their own.", "Removing an app from Cell leaves all of it here."].filter(Boolean).join(" ")),
+    ] : [h("p", {}, "This app has no Durable Object classes or buckets.")];
   },
 };
 
+const many = (n, what) => `${n}\u00a0${what}${n === 1 ? "" : "s"}`;
 const logLine = (l) => h("div", { class: l.source === "host" ? "host" : "" }, h("b", {}, l.source), h("span", {}, l.text));
 
 function logsView(id) {

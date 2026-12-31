@@ -103,6 +103,10 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
         }
         Binding::Worker(target) => format!("service = {}", quote(&format!("worker/{target}"))),
         Binding::Service(target) => format!("service = {}", quote(&format!("service/{target}"))),
+        Binding::Bucket(bucket) => {
+            let props = quote(&serde_json::json!({ "bucket": bucket }).to_string());
+            format!("r2Bucket = (name = {}, props = (json = {props}))", quote(&format!("host/bucket/{bucket}")))
+        }
         Binding::Extensions(point) => {
             format!("service = (name = {}, entrypoint = \"Extensions\")", quote(&format!("host/extensions/{point}")))
         }
@@ -179,6 +183,23 @@ fn config(app: &App) -> String {
     }
     for name in app.services.keys() {
         writeln!(s, "    (name = {}, external = (http = ())),", quote(&format!("service/{name}"))).unwrap();
+    }
+    // workerd's own R2, which keeps the files in a folder. Each bucket has one, so each has a folder.
+    for bucket in app.buckets() {
+        writeln!(
+            s,
+            "    (name = {}, worker = (\n      modules = [(name = \"r2.js\", bundled = \"/workerd/r2.js\")],\n      \
+             compatibilityDate = \"2026-12-01\",\n      bindings = [{}],\n    )),\n    \
+             (name = {}, bucket = (path = {}, localDisk = \"buckets\")),",
+            quote(&format!("host/bucket/{bucket}")),
+            service("BLOBS", &format!("host/files/{bucket}")),
+            quote(&format!("host/files/{bucket}")),
+            quote(bucket),
+        )
+        .unwrap();
+    }
+    if !app.buckets().is_empty() {
+        s += "    (name = \"buckets\", disk = (writable = true)),\n";
     }
     s += "    (name = \"network/all\", network = (allow = [\"public\", \"private\"], tlsOptions = (trustBrowserCas = true))),\n";
     s += "    (name = \"network/none\", network = (allow = [])),\n";

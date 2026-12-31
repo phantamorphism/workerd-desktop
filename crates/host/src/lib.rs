@@ -461,6 +461,7 @@ impl Host {
             cwd: dir.to_owned(),
             services,
             has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
+            has_buckets: !app.buckets().is_empty(),
             env: vars,
         })
     }
@@ -507,7 +508,8 @@ impl Host {
         Ok(format!("http://127.0.0.1:{port}/.host/open?session={session}&to={}", encode(path)))
     }
 
-    /// An app's own folder of data. Its Durable Objects are in `objects`.
+    /// An app's own folder of data. Its Durable Objects are in `objects`, and
+    /// each of its buckets has a folder in `buckets`.
     pub fn state_dir(&self, id: &str) -> PathBuf {
         self.state.join(id)
     }

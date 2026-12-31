@@ -127,6 +127,8 @@ pub enum Binding {
     Worker(String),
     /// A native service of this app.
     Service(String),
+    /// A bucket for files, by its name in this app. A worker sees what an R2 binding gives it.
+    Bucket(String),
     /// A secret, by the name it is stored under.
     Secret(String),
     /// What extensions add at one of this app's points.
@@ -183,6 +185,14 @@ fn is_identifier(s: &str) -> bool {
         && !s.is_empty()
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
 }
+/// What R2 allows in a bucket's name. It's also the name of a folder, so it stays lower-case.
+fn is_bucket(s: &str) -> bool {
+    s.len() <= 63
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.is_empty()
+        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
 pub fn is_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 100
@@ -220,6 +230,14 @@ impl App {
 
     fn bound(&self) -> impl Iterator<Item = &Binding> {
         self.workers.values().flat_map(|w| w.bindings.values())
+    }
+
+    /// The buckets that its workers use.
+    pub fn buckets(&self) -> Vec<&str> {
+        let mut all: Vec<_> = self.bound().filter_map(|b| if let Binding::Bucket(n) = b { Some(n.as_str()) } else { None }).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
     }
 
     /// The points whose extensions a worker asks for.
@@ -398,6 +416,9 @@ impl App {
                 Binding::Service(t) if !self.services.contains_key(t) => {
                     return err(at, format!("there is no service \"{t}\""));
                 }
+                Binding::Bucket(t) if !is_bucket(t) => {
+                    return err(at, "use lower-case letters, digits and dashes in a bucket's name, at most 63".into());
+                }
                 Binding::Extensions(t) if !self.accepts.contains(t) => {
                     return err(at, format!("\"accepts\" doesn't list the point \"{t}\""));
                 }
@@ -467,6 +488,7 @@ mod tests {
             (r#"{"offers":{"all":"api"}}"#, "app.json, offers.all: there is no worker \"api\""),
             (r#"{"workers":{"web":{"bindings":{"X":{"extensions":"page"}}}}}"#, "app.json, workers.web.bindings.X: \"accepts\" doesn't list"),
             (r#"{"workers":{"web":{"bindings":{"X":{"offered":"all"}}}}}"#, "only an extension is offered something"),
+            (r#"{"workers":{"web":{"bindings":{"F":{"bucket":"../x"}}}}}"#, "app.json, workers.web.bindings.F: use lower-case letters"),
             (r#"{"extends":{"app":"dev.example.a"}}"#, "app.json, extends.app:"),
             (r#"{"extends":{"app":"dev.example.b","adds":[{"to":"page","worker":"api"}]}}"#, "app.json, extends.adds[0].worker: there is no worker"),
         ] {

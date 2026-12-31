@@ -6,7 +6,7 @@ import { launch, shot, x, windowNamed } from "./driver.mjs";
 import { check, finish, sleep, temp, tree } from "./lib.mjs";
 
 const manager = resolve("target/debug/Cell"), data = join(temp, "data"), env = { CELL_DATA: data };
-const C = "dev.example.chat", T = "dev.example.chat-tools", N = "dev.example.notes";
+const C = "dev.example.chat", T = "dev.example.chat-tools", N = "dev.example.notes", F = "dev.example.files";
 const running = (id) => tree(process.pid).some((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`));
 
 // A second source: an app without a picture, one that can't be read, and a copy of an example.
@@ -25,19 +25,19 @@ const has = (name) => p.until(name, () => p.run((n) => [...document.querySelecto
 try {
   p = await launch(manager, [], env);
   await p.click("Browse the marketplace");
-  check("the examples are there from the start", await p.until("three", async () => (await cards()).join() === [C, T, N].join()) && await p.sees("Comes with Cell"), await cards());
-  check("each with its own picture", await p.until("drawn", () => p.run(() => [...document.querySelectorAll(".card img.art")].filter((i) => i.naturalWidth === 1024).length === 3)));
+  check("the examples are there from the start", await p.until("four", async () => (await cards()).join() === [C, T, F, N].join()) && await p.sees("Comes with Cell"), await cards());
+  check("each with its own picture", await p.until("drawn", () => p.run(() => [...document.querySelectorAll(".card img.art")].filter((i) => i.naturalWidth === 1024).length === 4)));
   await p.click("Extensions");
   check("extensions can be shown alone", (await cards()).join() === T);
   await p.click("Apps");
-  check("and apps", (await cards()).join() === [C, N].join());
+  check("and apps", (await cards()).join() === [C, F, N].join());
   await p.click("All");
   await p.type("[type=search]", "vault rust");
   check("search looks at what they do", (await cards()).join() === N && await p.run(() => document.activeElement.type === "search"));
   await p.type("[type=search]", " zzz");
   check("and says when there's nothing", await p.sees("Nothing matches"));
   await p.click("Marketplace");
-  check("coming back starts over", await p.until("three", async () => (await cards()).length === 3));
+  check("coming back starts over", await p.until("four", async () => (await cards()).length === 4));
 
   // An app, from its card.
   await p.click("Install Notes");
@@ -81,7 +81,7 @@ try {
   check("so is one that's there already", await p.sees("that folder is a source already"));
   await p.click("Cancel");
   await addSource(mine);
-  check("a source can be added", await p.until("five", async () => (await cards()).join() === [C, T, N, C, "local.clock"].join()) && await p.sees(mine), await cards());
+  check("a source can be added", await p.until("six", async () => (await cards()).join() === [C, T, F, N, C, "local.clock"].join()) && await p.sees(mine), await cards());
   check("what can't be read there is set apart", await p.sees("1 app can't be read"));
   check("what an app says is only text", await p.sees("Says <b>what time</b> it is."));
   check("one without a picture gets a letter", await p.run(() => document.querySelector("[data-item='local.clock'] .art").textContent) === "C");
@@ -95,14 +95,14 @@ try {
   check("closing works as before", await p.quit("Cell"));
   p = await launch(manager, [], env);
   await p.click("css:[data-page=market]");
-  check("the source is still there next time", await p.until("five", async () => (await cards()).length === 5) && JSON.parse(readFileSync(join(data, "settings.json"))).sources[0].folder === mine);
+  check("the source is still there next time", await p.until("six", async () => (await cards()).length === 6) && JSON.parse(readFileSync(join(data, "settings.json"))).sources[0].folder === mine);
   renameSync(mine, mine + "-gone");
   await p.click("css:[data-page=market]");
-  check("a source that's gone says so, and the others work", await p.sees("This source can't be read.") && (await cards()).length === 3);
+  check("a source that's gone says so, and the others work", await p.sees("This source can't be read.") && (await cards()).length === 4);
   renameSync(mine + "-gone", mine);
   await p.click("css:[data-page=market]");
   await p.click("Remove the source my-apps"); await p.click("css:dialog button.main");
-  check("removing a source leaves its folder and what came from it", await p.until("three", async () => (await cards()).length === 3) && existsSync(join(mine, "clock/app.json")) && (await listed()).includes("local.clock"));
+  check("removing a source leaves its folder and what came from it", await p.until("four", async () => (await cards()).length === 4) && existsSync(join(mine, "clock/app.json")) && (await listed()).includes("local.clock"));
   await p.click("css:[data-item='dev.example.notes'] .title");
   await p.click("Remove"); await p.click("css:dialog button.main");
   check("an app can be removed from its page there", await has("Install Notes") && !(await listed()).includes(N) && await p.until("stopped", async () => !running(N)));
