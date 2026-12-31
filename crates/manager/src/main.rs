@@ -201,6 +201,8 @@ struct Found {
     /// The widest network access that any of its workers has.
     network: Network,
     services: Vec<String>,
+    /// Whether any of its objects has a container.
+    containers: bool,
     secrets: Vec<String>,
 }
 
@@ -218,6 +220,7 @@ fn look(dir: PathBuf) -> Answer<Found> {
         name: app.name.clone(),
         network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
         services: app.services.values().map(|s| s.command.join(" ")).collect(),
+        containers: !app.images().is_empty(),
         secrets: app.secrets(),
         links: Links::of(app),
     })

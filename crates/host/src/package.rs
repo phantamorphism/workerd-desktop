@@ -29,7 +29,10 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
     if let Some(e) = &app.extends {
         return Err(format!("{} is an extension of {}, so it can't run on its own", app.name, e.app));
     }
-    build::build(&app, dir, &out.join(BUILD), esbuild)?;
+    if let Some((at, ..)) = app.images().first() {
+        return Err(format!("{at}: a published app can't bring its containers along yet"));
+    }
+    build::build(&app, dir, &out.join(BUILD), esbuild, None)?;
     let mut programs = BTreeMap::new();
     for (name, s) in &mut app.services {
         let shipped = format!("service-{name}");

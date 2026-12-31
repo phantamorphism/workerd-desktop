@@ -255,6 +255,22 @@
         }
       ]
     },
+    "Container": {
+      "type": "object",
+      "properties": {
+        "images": {
+          "description": "The images that it can start, by the names they have in `ctx.container.images`.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Image"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "images"
+      ]
+    },
     "Extends": {
       "type": "object",
       "properties": {
@@ -272,6 +288,19 @@
       "additionalProperties": false,
       "required": [
         "app"
+      ]
+    },
+    "Image": {
+      "type": "object",
+      "properties": {
+        "dockerfile": {
+          "description": "A Dockerfile in the app's folder. The folder that it's in is what it can copy from.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "dockerfile"
       ]
     },
     "Network": {
@@ -294,6 +323,17 @@
     "Object": {
       "type": "object",
       "properties": {
+        "container": {
+          "description": "Gives each object of this class a Linux container of its own, as `ctx.container`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Container"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "storageKey": {
           "description": "What the stored data is filed under. Set it before renaming a worker or a class, to the old\n`<worker>.<Class>`, or the renamed class starts empty.",
           "type": [

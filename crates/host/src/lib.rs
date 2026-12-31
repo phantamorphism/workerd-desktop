@@ -15,6 +15,7 @@ mod build;
 mod calls;
 pub mod cloudflare;
 pub mod config;
+mod engine;
 pub mod package;
 pub mod secrets;
 mod supervisor;
@@ -430,8 +431,22 @@ impl Host {
     fn prepare(&self, app: &App, dir: &Path, programs: Option<&Path>) -> Result<Spec, String> {
         let state = self.state.join(&app.id);
         let mut services: std::collections::BTreeMap<_, _> = app.services.iter().map(|(name, s)| (name.clone(), s.command.clone())).collect();
+        let sockets = supervisor::RemoveDir(socket_dir()?);
+        let containers = match app.images().is_empty() {
+            true => None,
+            false => {
+                let docker = engine::Docker::find()?;
+                docker.prepare(app, dir, &|text| self.inner.log(&app.id, "host", text))?;
+                let name = sockets.0.file_name().expect("it was just made").to_string_lossy();
+                Some(engine::Session { name: format!("cell-{name}"), engine: docker.socket, sockets: sockets.0.clone() })
+            }
+        };
         let config = match programs {
-            None => build::build(app, dir, &state.join("build"), &self.tools.esbuild)?,
+            None => {
+                let gate = engine::gate(&sockets.0);
+                let containers = containers.as_ref().map(|c| (gate.as_path(), c.name.as_str()));
+                build::build(app, dir, &state.join("build"), &self.tools.esbuild, containers)?
+            }
             Some(programs) => {
                 fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
                 for command in services.values_mut() {
@@ -450,17 +465,21 @@ impl Host {
         }
         vars.insert("HOST_TOKEN".into(), token.clone());
         self.inner.apps().get_mut(&app.id).unwrap().token = token;
+        let port = choose_port(&state, app.port)?;
+        // From here on it's the supervisor's to remove.
+        let sockets = std::mem::ManuallyDrop::new(sockets).0.clone();
         Ok(Spec {
             id: app.id.clone(),
             workerd: self.tools.workerd.clone(),
             config,
-            port: choose_port(&state, app.port)?,
+            port,
             state,
-            sockets: socket_dir()?,
+            sockets,
             host: app.calls_host().then(|| self.socket.clone()),
             cwd: dir.to_owned(),
             services,
             has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
+            containers,
             env: vars,
         })
     }

@@ -33,6 +33,7 @@ export function facts(x, app) {
     x.extends && [h("dt", {}, "Can call"), h("dd", {}, x.uses.length ? `${list(x.uses)} from ${app?.name ?? x.extends.app}` : "Nothing in the app")],
     h("dt", {}, "Network"), h("dd", {}, { public: "The public internet", all: "The internet and your local network", none: "None" }[x.network]),
     x.secrets.length > 0 && [h("dt", {}, "Asks for"), h("dd", {}, `Secrets: ${list(x.secrets)}`)],
+    x.containers && [h("dt", {}, "Containers"), h("dd", { class: "bad" }, "Runs Linux containers with Docker. They can reach the internet, and servers on this computer.")],
     x.services.length > 0 && [h("dt", {}, "Runs"), h("dd", { class: "bad" }, `${list(x.services)}. A native program can do anything that you can on this computer.`)]);
 }
 

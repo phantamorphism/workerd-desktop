@@ -60,7 +60,12 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
                 notes.push(format!("{name}.{class} was called {key} before. If that is deployed already, add the rename to \"exports\" first, or it starts empty."));
             }
         }
-        add(script_name.clone(), config(&app, name, w, &script_name, &script, &host))?;
+        let mut made = config(&app, name, w, &script_name, &script, &host);
+        containers(w, dir, &script_name, &mut made.config)?;
+        add(script_name.clone(), made)?;
+    }
+    if !app.images().is_empty() {
+        notes.push("Containers need a paid Workers plan and an image for linux/amd64, and Docker running when you deploy. Their files are gone when they stop.".into());
     }
     for (name, s) in &app.services {
         let Some(w) = &s.cloudflare else {
@@ -152,6 +157,22 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
     let none = vars.is_empty();
     set("vars", Value::Object(vars), none);
     Script { config, needs }
+}
+
+/// The containers of a Worker's objects. Each class names its own, and Wrangler builds the images.
+fn containers(w: &Worker, dir: &Path, script_name: &str, config: &mut Value) -> Result<(), String> {
+    let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut all = Vec::new();
+    for (class, c) in w.objects.iter().filter_map(|(n, o)| Some((n, o.container.as_ref()?))) {
+        let name = format!("{script_name}-{}", class.to_ascii_lowercase());
+        let images: BTreeMap<_, _> = c.images.iter().map(|(n, i)| (n, json!({ "dockerfile": dir.join(&i.dockerfile) }))).collect();
+        config["exports"][class]["container"] = name.clone().into();
+        all.push(json!({ "name": name, "scheduling_policy": "durable_object", "images": images }));
+    }
+    if !all.is_empty() {
+        config["containers"] = all.into();
+    }
+    Ok(())
 }
 
 /// Each script after the ones it needs. Also says whether some need each other.

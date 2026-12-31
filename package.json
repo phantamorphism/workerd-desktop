@@ -19,6 +19,7 @@
     "test:ui": "npm run build && test/ui.sh test/manager.mjs && test/ui.sh test/inside.mjs && test/ui.sh test/shell.mjs && test/ui.sh test/open.mjs && test/ui.sh test/windows.mjs && test/ui.sh test/extensions.mjs && test/ui.sh test/market.mjs",
     "test:package": "npm run build && test/ui.sh test/package.mjs",
     "test:npm": "npm run npm && test/ui.sh test/npm.mjs",
+    "test:containers": "npm run build && node test/containers.mjs",
     "test:cloudflare": "npm run build && node test/cloudflare.mjs",
     "schema": "UPDATE_SCHEMA=1 cargo test -p cell-host the_schema_file_is_current"
   },

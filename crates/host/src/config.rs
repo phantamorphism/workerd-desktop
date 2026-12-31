@@ -105,6 +105,23 @@ pub struct Object {
     /// `<worker>.<Class>`, or the renamed class starts empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_key: Option<String>,
+    /// Gives each object of this class a Linux container of its own, as `ctx.container`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<Container>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Container {
+    /// The images that it can start, by the names they have in `ctx.container.images`.
+    pub images: BTreeMap<String, Image>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Image {
+    /// A Dockerfile in the app's folder. The folder that it's in is what it can copy from.
+    pub dockerfile: String,
 }
 
 /// What a worker's `fetch()` may reach.
@@ -252,6 +269,19 @@ impl App {
         all
     }
 
+    /// Every container image, with where in app.json it is.
+    pub fn images(&self) -> Vec<(String, &str, &Image)> {
+        let mut all = Vec::new();
+        for (name, w) in &self.workers {
+            for (class, o) in &w.objects {
+                for (image, spec) in o.container.iter().flat_map(|c| &c.images) {
+                    all.push((format!("{FILE}, workers.{name}.objects.{class}.container.images.{image}"), image.as_str(), spec));
+                }
+            }
+        }
+        all
+    }
+
     /// The names of every secret that a worker asks for.
     pub fn secrets(&self) -> Vec<String> {
         let mut names: Vec<_> = self
@@ -383,6 +413,18 @@ impl App {
         if let Some(class) = w.objects.keys().find(|c| !is_identifier(c)) {
             return err(format!("{at}.objects.{class}"), "this isn't a class name".into());
         }
+        for (class, c) in w.objects.iter().filter_map(|(n, o)| Some((n, o.container.as_ref()?))) {
+            let at = format!("{at}.objects.{class}.container");
+            if c.images.is_empty() {
+                return err(format!("{at}.images"), "name at least one image".into());
+            }
+            if let Some(name) = c.images.keys().find(|n| !is_id(n)) {
+                return err(format!("{at}.images.{name}"), "use lower-case letters, digits and dashes in an image's name".into());
+            }
+            if w.network == Network::None {
+                return err(at, "\"network\": \"none\" doesn't hold for a container, so a worker can't have both".into());
+            }
+        }
         for (key, b) in &w.bindings {
             let at = format!("{at}.bindings.{key}");
             if !is_identifier(key) {
@@ -461,6 +503,8 @@ mod tests {
             (r#"{"windows":{"main":{"path":"//evil.example"}}}"#, "app.json, windows.main.path:"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"web.Notes"}}}}}"#, "same storage as"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"../x"}}}}}"#, "in storageKey"),
+            (r#"{"workers":{"web":{"objects":{"Notes":{"container":{"images":{}}}}}}}"#, "app.json, workers.web.objects.Notes.container.images: name at least one"),
+            (r#"{"workers":{"web":{"network":"none","objects":{"Notes":{"container":{"images":{"base":{"dockerfile":"Dockerfile"}}}}}}}}"#, "app.json, workers.web.objects.Notes.container: \"network\""),
             (r#"{"version":"1.2"}"#, "app.json, version:"),
             (r#"{"services":{"v":{"command":["x"],"cloudflare":{"main":"v.ts","bindings":{"K":{"worker":"api"}}}}}}"#, "app.json, services.v.cloudflare.bindings.K: there is no worker"),
             (r#"{"accepts":["a b"]}"#, "app.json, accepts:"),

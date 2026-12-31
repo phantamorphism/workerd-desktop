@@ -1,0 +1,23 @@
+{
+  "$schema": "../../app.schema.json",
+  "id": "dev.example.boxes",
+  "name": "Boxes",
+  "description": "Runs commands in Linux containers, one for each box, and keeps their files.",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "src/web.ts",
+      "objects": {
+        "Box": {
+          "container": { "images": { "base": { "dockerfile": "container/Dockerfile" } } }
+        }
+      },
+      "bindings": {
+        "BOXES": { "object": "Box" }
+      }
+    }
+  },
+  "windows": {
+    "main": { "title": "Boxes", "width": 720, "height": 520 }
+  }
+}

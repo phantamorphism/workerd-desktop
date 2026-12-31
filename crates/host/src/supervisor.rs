@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::engine::{self, Session, Sweep};
+
 const DRAIN: Duration = Duration::from_secs(3);
 const SERVICE_START: Duration = Duration::from_secs(10);
 /// The descriptor that workerd reports its port on. High, so it's clear of what Rust uses.
@@ -46,6 +48,8 @@ pub(crate) struct Spec {
     pub cwd: PathBuf,
     pub services: BTreeMap<String, Vec<String>>,
     pub has_objects: bool,
+    /// For an app that has containers.
+    pub containers: Option<Session>,
     pub env: BTreeMap<String, String>,
 }
 
@@ -81,7 +85,7 @@ impl Drop for Guard {
 }
 
 /// Takes a folder away when its owner returns.
-struct RemoveDir(PathBuf);
+pub(crate) struct RemoveDir(pub PathBuf);
 
 impl Drop for RemoveDir {
     fn drop(&mut self) {
@@ -217,6 +221,14 @@ enum Change {
 fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result<(), String> {
     let _sockets = RemoveDir(spec.sockets.clone());
     let lock = lock(&spec.state).map_err(|e| e.to_string())?;
+    // Before workerd, so that it's done after workerd is gone.
+    let _containers = match &spec.containers {
+        Some(session) => {
+            engine::serve(&spec.sockets, session.engine.clone()).map_err(|e| e.to_string())?;
+            Some(Sweep::new(spec.state.parent().unwrap_or(&spec.state), session).map_err(|e| e.to_string())?)
+        }
+        None => None,
+    };
     let mut services = Vec::new();
     for (name, command) in &spec.services {
         services.push(start_service(spec, name, command)?);
@@ -328,6 +340,7 @@ pub(crate) fn supervise(state: &Path, sockets: &Path) -> io::Result<()> {
         let _ = fs::remove_dir_all(&last);
     }
     write_holder(&only, None, sockets)?;
+    engine::sweep_old(state);
     println!("ready");
 
     type Running = HashMap<String, (Sender<Change>, thread::JoinHandle<()>)>;
