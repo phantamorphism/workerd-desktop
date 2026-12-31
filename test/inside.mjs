@@ -101,8 +101,13 @@ try {
   check("and the app comes back", (await seen()) === RED);
   await p.click("Add app");
   check("nor is a dialog", (await seen()) !== RED);
+  const corner = async () => { const at = await stage(), g = geometry(await windowNamed("Cell")); return pixel(+g.X + at.x + 40, +g.Y + at.y + at.h - 40); };
+  const dimmed = await corner();
+  check("and the app stays in view behind it", /^#8[45]2[12]2[12]$/.test(dimmed), dimmed);
+  shot("dialog");
   await p.click("Cancel");
-  check("which leaves the app there", (await seen()) === RED);
+  check("which leaves the app there", (await seen()) === RED && await p.run(() => document.querySelector("#stage").childElementCount === 0));
+  check("nothing is called null", await p.run(() => [...document.querySelectorAll("*")].every((e) => [...e.attributes].every((a) => a.value !== "null"))));
   const main = await windowNamed("Cell");
   x("windowsize", main, "900", "600");
   await sleep(500);
@@ -124,7 +129,11 @@ try {
   await p.click(`css:[data-app="${red.id}"]`);
   await p.click("Add app");
   check("the plus asks which app, with nothing over it", (await seen()) !== RED && await p.sees("Marketplace") && await p.sees("From a folder") && await p.sees("New app"));
-  await p.click("Cancel");
+  await p.click("css:.shopping");
+  await p.sees("Add source");
+  await p.click(`css:[data-app="${blue.id}"]`);
+  check("no picture is left when it leads to another page", (await seen()) === BLUE && (await corner()) === BLUE && await p.run(() => document.querySelector("#stage").childElementCount === 0));
+  await p.click(`css:[data-app="${red.id}"]`);
   check("folding is kept", JSON.parse(readFileSync(join(data, "settings.json"))).folded === true);
   await p.click("Open the sidebar");
   check("and it opens again", (await seen()) === RED && (await stage()).x > 200 && await fits(await red.state()));

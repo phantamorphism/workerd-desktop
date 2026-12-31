@@ -19,6 +19,7 @@ use cell_desktop::{Home, Margins, Opened, Place, Windows};
 use cell_host::config::{Extends, FILE, Network};
 use cell_host::{App, Event, Host, LogLine, Status, Tools, secrets};
 use serde::{Deserialize, Serialize};
+use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
@@ -335,6 +336,12 @@ fn windows(registry: State<Registry>, windows: State<Arc<Windows>>) -> HashMap<S
 #[tauri::command(async)]
 fn show_window(which: Option<(String, String)>, margins: Margins, focus: bool, windows: State<Arc<Windows>>) -> Answer<()> {
     windows.show(which.as_ref().map(|(id, name)| (id.as_str(), name.as_str())), margins, focus)
+}
+
+/// What a window inside the manager shows now, to stand in for it behind a dialog.
+#[tauri::command(async)]
+fn picture(id: String, name: String, windows: State<Arc<Windows>>) -> Answer<Response> {
+    windows.picture(&id, &name).map(Response::new)
 }
 
 /// Moves an open window into the manager or out of it. It opens there from then on.
@@ -664,7 +671,7 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            apps, look, add, create, forget, read, check, write, start, stop, open_window, windows, show_window,
+            apps, look, add, create, forget, read, check, write, start, stop, open_window, windows, show_window, picture,
             place_window, logs, memory, secrets, set_secret, delete_secret, storage, generated, pick, settings,
             change_settings, folded, fold, move_storage, move_logs, reveal, market::market, market::icon, market::add_source,
             market::remove_source
