@@ -20,6 +20,8 @@ pub struct Settings {
     pub save_logs: bool,
     /// How big an app's log file gets before a new one takes its place.
     pub log_megabytes: u32,
+    /// Whether the sidebar is only a strip of icons.
+    pub folded: bool,
     /// Folders, when they aren't the usual ones.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub storage: Option<PathBuf>,
@@ -32,7 +34,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { place: Place::Inside, resume: true, save_logs: true, log_megabytes: 10, storage: None, logs: None, sources: Vec::new() }
+        Self { place: Place::Inside, resume: true, save_logs: true, log_megabytes: 10, folded: false, storage: None, logs: None, sources: Vec::new() }
     }
 }
 

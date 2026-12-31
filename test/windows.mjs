@@ -22,14 +22,14 @@ const app = (n, port) => {
   const call = async (...args) => (await fetch(`http://127.0.0.1:${port}/call`, { method: "POST", body: JSON.stringify(args) })).json();
   return { dir, call };
 };
-const add = async (p, dir) => { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); await p.sees("Stopped · "); };
+const add = async (p, dir) => { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); await p.sees("isn't running"); };
 const shown = (name) => windowNamed(name, 300).then((w) => w !== null);
 
 let p;
 try {
   p = await launch(resolve("target/debug/manager"), [], ownWindows(join(temp, "data")));
   const one = app(1, 8931), two = app(2, 8932);
-  for (const { dir } of [one, two]) { await add(p, dir); await p.click("Start"); await p.sees("Running on port"); }
+  for (const { dir } of [one, two]) { await add(p, dir); await p.click("Start"); await p.sees("is in its own window"); }
   check("windows marked to open do, and the others don't", (await windowNamed("App 1")) && !(await shown("Settings 1")));
   check("a worker opens a window from app.json", (await one.call("open", "settings")).is === true && (await windowNamed("Settings 1")) !== null);
   const size = x("getwindowgeometry", await windowNamed("Settings 1"));
@@ -54,6 +54,7 @@ try {
   for (let i = 0; i < 31; i++) await one.call("open", `many-${i}`);
   check("an app can't bury the screen", /32 windows/.test((await one.call("open", "one-more")).error ?? ""));
   await p.click("css:[data-app='dev.example.app1']");
+  await p.tab();
   await p.click("Stop");
   check("stopping an app closes its windows, and only those", await p.until("closed", async () => !(await shown("Settings 1"))) && (await shown("App 2")));
 

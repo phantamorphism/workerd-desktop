@@ -1,17 +1,27 @@
+import * as art from "./art.js";
 import * as cfg from "./config.js";
-import { $, ask, button, bytes, field, folderForm, h, invoke, listen } from "./dom.js";
+import { $, ask, button, bytes, closeDialog, field, folderForm, glyph, h, invoke, listen } from "./dom.js";
 import * as market from "./market.js";
 import * as settings from "./settings.js";
 import * as view from "./view.js";
 
-const TABS = { app: "App", workers: "Workers", windows: "Windows", services: "Services", extensions: "Extensions", secrets: "Secrets", storage: "Storage", logs: "Logs", file: "app.json" };
-let apps = [], memory = {}, current = null, tab = "app";
+/** The settings of one app. */
+const TABS = { workers: "Workers", windows: "Windows", services: "Services", extensions: "Extensions", secrets: "Secrets", storage: "Storage", logs: "Logs", file: "app.json" };
+let apps = [], memory = {}, current = null, tab = "workers";
+/** Whether the settings of the current app show, in place of the app. */
+let setup = false;
+/** Whether the sidebar is only a strip of icons. */
+let folded = false;
 /** What isn't about one app has the whole of the main part. Each has load() and draw(). */
 const PAGES = { market: { title: "Marketplace", load: market.load, draw: () => market.draw(shop) }, settings: { title: "Settings", ...settings } };
 let page = null;
 /** One open app: the file as read, the version being edited, and what's wrong with it. */
 const open = new Map();
 
+async function refresh() {
+  apps = await invoke("apps");
+  await art.load(apps);
+}
 const status = (id) => apps.find((a) => a.id === id)?.status ?? { state: "stopped" };
 const busy = (id) => ["starting", "stopping"].includes(status(id).state);
 const running = (id) => status(id).state === "running";
@@ -37,19 +47,30 @@ async function load(id) {
 async function select(id) {
   [current, page] = [id, null];
   if (id && !open.has(id)) await load(id);
-  await refreshTab();
+  if (setup) await enter();
   render();
 }
 
-/** From the sidebar: the running app itself, if it has a page to show. */
+/** The app itself, across the whole of the main part. */
 async function visit(id, name) {
   if (name) view.choose(id, name);
-  if (!open.has(id)) await load(id);
-  const has = view.known(id, open.get(id).app).length > 0;
-  if (has) tab = "app";
-  else if (tab === "app") tab = "workers";
+  setup = false;
   view.wantFocus();
   await select(id);
+}
+
+/** Text that can't be read stays text: the forms would show what was there before it. */
+async function enter() {
+  const doc = open.get(current);
+  if (doc && !AS_TEXT.includes(tab) && !leaveText(doc)) tab = "file";
+  await refreshTab();
+}
+
+/** The settings of the current app, and back to the app. */
+async function settle(which = tab) {
+  [setup, tab] = [true, which];
+  await enter();
+  render();
 }
 
 async function turnTo(name, ...what) {
@@ -60,7 +81,7 @@ async function turnTo(name, ...what) {
 
 async function refreshTab() {
   const doc = open.get(current);
-  if (!doc?.app || doc.broken) return;
+  if (!setup || !doc?.app || doc.broken) return;
   try {
     if (tab === "secrets") doc.secrets = await invoke("secrets", { id: current, names: cfg.secrets(doc.app).map((s) => s.name) });
     if (tab === "storage") doc.storage = await invoke("storage", { id: current });
@@ -83,7 +104,7 @@ async function act(id, what) {
   try { await what(); return true; } catch (e) {
     if (doc) doc.notice = String(e);
     return false;
-  } finally { apps = await invoke("apps"); renderStatus(); }
+  } finally { await refresh(); renderStatus(); }
 }
 const start = (id) => act(id, async () => {
   await invoke("start", { id });
@@ -93,7 +114,7 @@ const start = (id) => act(id, async () => {
 const launch = async (id) => {
   const up = await start(id);
   if (up && id === current && view.windowsOf(id).some((w) => w.place === "inside")) {
-    tab = "app";
+    setup = false;
     view.wantFocus();
     render();
   }
@@ -106,7 +127,7 @@ const shop = {
   remove: (app) => removeDialog(app, render),
   open: async (id) => {
     await visit(id);
-    if (tab === "app" && !running(id) && !busy(id)) await launch(id);
+    if (!running(id) && !busy(id)) await launch(id);
   },
 };
 const stop = (id) => act(id, () => invoke("stop", { id }));
@@ -123,7 +144,7 @@ async function save(id, again) {
     });
   }
   await load(id);
-  apps = await invoke("apps");
+  await refresh();
   if (again) await restart(id);
   await refreshTab();
   render();
@@ -204,7 +225,7 @@ function installed(app, id) {
       button("Details", () => select(x.id), { class: "plain", "aria-label": `Details of ${x.name}` }),
       running(x.id) ? button("Stop", () => stop(x.id), { "aria-label": `Stop ${x.name}` }) : button("Start", () => start(x.id), { disabled: busy(x.id), "aria-label": `Start ${x.name}` }))))
       : h("p", { class: "dim" }, app.accepts?.length ? "None yet." : "This app doesn't accept extensions. Add a point below, and a binding of the kind Extensions to the worker that uses it."),
-    app.accepts?.length > 0 && button("Install extension", addDialog, { class: "add" }),
+    app.accepts?.length > 0 && button("Install extension", () => addDialog(), { class: "add" }),
     app.accepts?.length > 0 && button("Find one in the marketplace", () => turnTo("market", "extensions"), { class: "add plain" }));
 }
 
@@ -366,20 +387,51 @@ const waits = (draw) => { held?.add(draw); return held !== null; };
 const hosted = (a) => a.extends && apps.some((b) => b.id === a.extends.app && !b.extends);
 const nested = () => apps.filter((a) => !hosted(a)).flatMap((a) => [a, ...apps.filter((b) => hosted(b) && b.extends.app === a.id)]);
 
+const AS_TEXT = ["file", "logs"];
+const LABEL = { stopped: "Stopped", starting: "Starting", stopping: "Stopping", running: "Running", failed: "Stopped with an error" };
+
+/** What the strip has no room for shows when the mouse rests on an icon. */
+const says = (a) => [a.name, LABEL[a.status.state], view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && "In its own window"].filter(Boolean).join(" · ");
+
 function renderSide() {
   if (waits(renderSide)) return;
-  const total = Object.values(memory).reduce((a, b) => a + b, 0), up = apps.filter((a) => a.status.state === "running").length;
-  $("side").replaceChildren(
-    h("h1", {}, "Apps"),
-    h("nav", {}, nested().map((a) => h("button", { type: "button", class: hosted(a) ? "extension" : null, "aria-current": !page && a.id === current, "data-app": a.id, title: a.status.state, onclick: () => visit(a.id) },
-      h("i", { class: `dot ${a.status.state}` }), h("span", {}, a.name, view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && h("i", { class: "out", title: "In its own window" })), h("small", {}, a.status.state === "running" && memory[a.id] ? bytes(memory[a.id]) : "")))),
-    h("footer", {},
-      up > 0 && h("small", {}, `${up} running${total ? `, ${bytes(total)}` : ""}`),
-      h("div", {}, button("Add app", addDialog), button("New app", newDialog)),
-      Object.entries(PAGES).map(([k, p]) => button(p.title, () => turnTo(k), { class: "page", "aria-current": page === k, "data-page": k }))));
+  const plus = glyph("plus", "Add app", () => addDialog());
+  const toggle = glyph("side", folded ? "Open the sidebar" : "Fold the sidebar", fold, { "data-key": "fold", "aria-expanded": !folded });
+  const list = h("nav", { "aria-label": "Apps" }, nested().map((a) => h("button", { type: "button", class: `${a.status.state}${hosted(a) ? " extension" : ""}`, "aria-current": !page && a.id === current, "aria-label": folded ? says(a) : null, "data-app": a.id, title: says(a), onclick: () => visit(a.id) },
+    h("span", { class: "face" }, art.keep("side", a), h("i", { class: `dot ${a.status.state}` })),
+    !folded && [h("span", { class: "name" }, a.name, view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && h("i", { class: "icon out" })), h("small", { "data-memory": a.id })])));
+  const pages = h("div", {},
+    folded ? glyph("shop", "Marketplace", () => turnTo("market"), { "data-page": "market", "aria-current": page === "market" })
+      : h("button", { type: "button", class: "page", "data-page": "market", "aria-current": page === "market", onclick: () => turnTo("market") }, h("i", { class: "icon shop" }), "Marketplace"),
+    glyph("gear", "Settings", () => turnTo("settings"), { "data-page": "settings", "aria-current": page === "settings" }));
+  $("side").className = folded ? "folded" : "";
+  $("side").replaceChildren(...(folded ? [toggle, list, plus, h("footer", {}, pages)]
+    : [h("header", {}, h("h1", {}, "Apps"), plus, toggle), list, h("footer", {}, h("small", { id: "total" }), pages)]));
+  renderMemory();
 }
 
-const LABEL = { stopped: "Stopped", starting: "Starting", stopping: "Stopping", failed: "Stopped with an error" };
+/** Only the numbers. Drawing the whole sidebar every few seconds would take a name away while it shows. */
+function renderMemory() {
+  const up = apps.filter((a) => a.status.state === "running"), total = Object.values(memory).reduce((a, b) => a + b, 0);
+  for (const at of document.querySelectorAll("[data-memory]")) {
+    at.textContent = running(at.dataset.memory) && memory[at.dataset.memory] ? bytes(memory[at.dataset.memory]) : "";
+  }
+  if ($("total")) $("total").textContent = up.length ? `${up.length} running${total ? `, ${bytes(total)}` : ""}` : "";
+}
+
+async function fold(e) {
+  folded = !folded;
+  // After a click the app has the keyboard, as it does after any other click here.
+  if (e.detail) view.wantFocus();
+  const draw = () => {
+    if (waits(draw)) return;
+    renderSide();
+    if (!e.detail) document.querySelector("[data-key=fold]").focus();
+    sync();
+  };
+  draw();
+  await invoke("fold", { folded });
+}
 
 function renderMain() {
   if (page) return $("main").replaceChildren(PAGES[page].draw());
@@ -388,42 +440,44 @@ function renderMain() {
     return $("main").replaceChildren(h("div", { class: "empty" },
       h("h2", {}, apps.length ? "Choose an app" : "No apps yet"),
       h("p", { class: "dim" }, "An app is a folder with an app.json. Each one runs in its own workerd process, so you can add one while others run."),
-      h("div", {}, button("Browse the marketplace", () => turnTo("market"), { class: "main" }), button("Add app", addDialog), button("New app", newDialog))));
+      h("div", {}, button("Browse the marketplace", () => turnTo("market"), { class: "main" }), button("Add app", () => addDialog()), button("New app", () => addDialog("new")))));
   }
   const id = app.id;
-  const body = tab === "app" ? view.draw(app, doc, { start: launch, act, render: watch }) : tab === "logs" ? logsView(id) : tab === "file" || doc.broken ? fileView(id) : h("div", { class: "body" }, views[tab](doc.app, id).filter(Boolean));
-  $("main").replaceChildren(h("header", { id: "head" }), h("div", { id: "problem" }), body, h("div", { id: "save" }));
+  const settings = () => tab === "logs" ? logsView(id) : tab === "file" || doc.broken ? fileView(id) : h("div", { class: "body" }, views[tab](doc.app, id).filter(Boolean));
+  $("main").replaceChildren(h("header", { id: "bar" }), ...(setup ? [h("div", { id: "head" })] : []), h("div", { id: "problem" }), setup ? settings() : view.draw(app, doc, does), h("div", { id: "save" }));
   renderHead();
   renderSave();
 }
 
-/** Draws what a click in the App tab asked for, and gives that app the keyboard. */
-function watch() {
-  view.wantFocus();
-  render();
-}
+/** What an app's own view can do. */
+const does = {
+  start: launch, act, settings: settle,
+  /** Draws what a click asked for, and gives that app the keyboard. */
+  render: () => { view.wantFocus(); render(); },
+};
 
 function renderHead() {
-  const app = apps.find((a) => a.id === current), doc = open.get(current), at = $("head");
+  const app = apps.find((a) => a.id === current), doc = open.get(current), at = $("bar");
   if (!at || !app || !doc) return;
   const id = app.id, s = app.status;
   const problem = doc.notice ?? (s.state === "failed" ? s.reason : null);
-  const w = running(id) ? view.selected(id, doc.app) : null;
-  at.replaceChildren(
+  at.replaceChildren(...[
+    setup && glyph("left", `Back to ${app.name}`, () => visit(id)), art.keep("bar", app), h("h2", {}, app.name),
+    h("div", { class: "middle" }, !setup && view.strip(app, doc, does)),
+    !setup && view.out(app, doc, does),
+    glyph("sliders", `${app.name} settings`, () => (setup ? visit(id) : settle()), { "data-setup": id, "aria-pressed": setup }),
+  ].filter(Boolean));
+  $("head")?.replaceChildren(
     h("div", { class: "top" },
-      h("div", {}, h("h2", {}, app.name), h("small", { title: app.dir }, (s.state === "running" ? `Running on port ${s.port}` : LABEL[s.state]) + ` · ${app.dir}`)),
-      w?.place === "inside" && button("Open in new window", () => act(id, () => invoke("place_window", { id, name: w.name, place: "own" }))),
-      w?.place === "own" && button("Bring back inside", async () => { await act(id, () => invoke("place_window", { id, name: w.name, place: "inside" })); await visit(id, w.name); }),
+      h("div", {}, h("h3", {}, s.state === "running" ? `Running on port ${s.port}` : LABEL[s.state]), h("small", { title: app.dir }, app.dir)),
       running(id) && button("Restart", () => restart(id)),
       running(id) || s.state === "stopping"
         ? button("Stop", () => stop(id), { disabled: busy(id) })
         : button("Start", () => launch(id), { class: "main", disabled: busy(id) }),
-      button("Remove", () => removeDialog(app, () => select(apps[0]?.id ?? null)), { class: "plain" })),
-    h("div", { class: "tabs", role: "tablist" }, Object.entries(TABS).map(([k, t]) => h("button", { type: "button", role: "tab", "aria-selected": k === tab, "data-tab": k, onclick: async () => {
-      if (!["app", "file", "logs"].includes(k) && !leaveText(doc)) return renderSave();
-      tab = k;
-      await refreshTab();
-      render();
+      button("Remove", () => removeDialog(app, () => visit(apps[0]?.id ?? null)), { class: "plain" })),
+    h("div", { class: "tabs", role: "tablist" }, Object.entries(TABS).map(([k, t]) => h("button", { type: "button", role: "tab", "aria-selected": k === tab, "data-tab": k, onclick: () => {
+      if (!AS_TEXT.includes(k) && !leaveText(doc)) return renderSave();
+      return settle(k);
     } }, t))));
   $("problem").replaceChildren(...(problem ? [h("div", { class: "problem", role: "alert" }, problem)] : []));
 }
@@ -431,12 +485,12 @@ function renderHead() {
 /** For news about running apps. It leaves the forms alone, so what's being typed stays. */
 function renderStatus() {
   if (waits(renderStatus)) return;
-  if (!$("head")) return page ? renderSide() : render();
+  if (!$("bar")) return page ? renderSide() : render();
   renderSide();
   renderHead();
   renderSave();
   $("installed")?.replaceWith(installed(open.get(current).app, current));
-  $("app")?.replaceWith(view.draw(apps.find((a) => a.id === current), open.get(current), { start: launch, act, render: watch }));
+  $("stage")?.replaceWith(view.draw(apps.find((a) => a.id === current), open.get(current), does));
   sync();
 }
 
@@ -478,12 +532,22 @@ new MutationObserver(sync).observe($("dialog"), { attributeFilter: ["open"] });
 // --- Dialogs ---
 
 const added = async (id) => {
-  apps = await invoke("apps");
-  await select(id);
+  await refresh();
+  await visit(id);
 };
-function addDialog() {
+/** Every way to get another app: from the marketplace, from a folder, or a new one. */
+function addDialog(way = "folder") {
+  const ways = h("div", { class: "kinds", role: "group", "aria-label": "How" }, Object.entries({ folder: "From a folder", new: "New app" }).map(([k, t]) =>
+    button(t, () => addDialog(k), { "aria-pressed": k === way, "data-way": k })));
+  const shopping = h("button", { type: "button", class: "shopping", onclick: async () => { closeDialog(); await turnTo("market"); } },
+    h("i", { class: "icon shop" }), h("span", {}, "Marketplace", h("small", {}, "Apps and extensions from your sources")));
+  const top = [shopping, ways];
+  if (way === "new") {
+    const name = h("input", { required: true, autofocus: true, "aria-label": "Name", autocomplete: "off" });
+    return folderForm({ title: "Add an app", top, label: "Make its folder in", action: "Create", extra: field("Name", name), run: (dir) => invoke("create", { dir, name: name.value }), then: added });
+  }
   const then = (next) => (typeof next === "function" ? next() : added(next));
-  folderForm({ title: "Add an app or an extension", label: "Its app.json, or the folder that holds it", action: "Add", appFile: true, then, run: async (dir) => {
+  folderForm({ title: "Add an app", top, label: "The app.json of an app or extension, or its folder", action: "Add", appFile: true, then, run: async (dir) => {
     const found = await invoke("look", { dir });
     return found.extends && !apps.some((a) => a.id === found.id) ? () => installDialog(found) : invoke("add", { dir });
   } });
@@ -509,22 +573,18 @@ async function install(found) {
   try {
     for (const x of found) {
       await invoke("add", { dir: x.dir });
-      apps = await invoke("apps");
+      await refresh();
       await load(x.id);
       if (x.extends) up = await start(x.id);
     }
-  } finally { apps = await invoke("apps"); }
+  } finally { await refresh(); }
   return up;
 }
 function removeDialog(app, then) {
   ask({
     title: `Remove ${app.name}?`, say: "It stops and leaves this list. Its folder and its data stay where they are.", yes: "Remove",
-    then: async () => { await invoke("forget", { id: app.id }); open.delete(app.id); apps = await invoke("apps"); await then(); },
+    then: async () => { await invoke("forget", { id: app.id }); open.delete(app.id); await refresh(); await then(); },
   });
-}
-function newDialog() {
-  const name = h("input", { required: true, "aria-label": "Name", autocomplete: "off" });
-  folderForm({ title: "New app", label: "Make its folder in", action: "Create", extra: field("Name", name), run: (dir) => invoke("create", { dir, name: name.value }), then: added });
 }
 
 // --- What the running apps say ---
@@ -562,7 +622,7 @@ await listen("log", ({ payload: [id, line] }) => {
 });
 setInterval(async () => {
   memory = await invoke("memory");
-  renderSide();
+  renderMemory();
 }, 3000);
 // Someone may have edited the file elsewhere.
 window.addEventListener("focus", async () => {
@@ -571,9 +631,10 @@ window.addEventListener("focus", async () => {
   if ((await invoke("read", { id }).catch(() => doc.base)) !== doc.base) { await load(id); render(); }
 });
 
-apps = await invoke("apps");
+await refresh();
+folded = await invoke("folded");
 memory = await invoke("memory");
 await view.load();
 // An app named on the command line, now or while the manager was open already.
-await listen("given", async ({ payload: id }) => { apps = await invoke("apps"); await visit(id); });
+await listen("given", async ({ payload: id }) => { await refresh(); await visit(id); });
 await select((apps.find((a) => a.id === location.hash.slice(1)) ?? apps[0])?.id ?? null);

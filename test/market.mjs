@@ -48,7 +48,7 @@ try {
   await p.click("Install Notes"); await p.click("css:dialog button.main");
   check("saying yes puts it in the list", await has("Open Notes") && (await listed()).join() === N && !running(N));
   await p.click("Open Notes");
-  check("Open runs it, inside", await p.sees("Running on port", 15000) && running(N) && await p.until("inside", () => p.run(() => document.querySelector("#stage")?.childElementCount === 0)));
+  check("Open runs it, inside", await p.sees("1 running", 15000) && running(N) && await p.until("inside", () => p.run(() => document.querySelector("#stage")?.childElementCount === 0)));
 
   // An extension, from its own page, when the app that it extends isn't here yet.
   await p.click("css:[data-page=market]");
@@ -68,7 +68,7 @@ try {
   x("type", "--delay", "15", "/count"); x("key", "Return");
   await sleep(900);
   shot("market-works");
-  await p.click("css:[data-tab=extensions]");
+  await p.tab("extensions");
   await p.click("Find one in the marketplace");
   check("an app's own page leads there", (await p.until("listed", async () => (await cards()).join() === T)));
   await p.click("All");

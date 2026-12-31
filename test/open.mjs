@@ -22,10 +22,10 @@ cpSync("examples/chat", copy, { recursive: true });
 
 let p;
 /** The manager shows this app's page inside it. */
-const inside = (name) => p.until(name, () => p.run((name) => document.querySelector("main h2")?.textContent === name && [...document.querySelectorAll("#head button")].some((b) => b.textContent === "Open in new window") && document.querySelector("#stage")?.childElementCount === 0, name), 15000);
+const inside = (name) => p.until(name, () => p.run((name) => document.querySelector("main h2")?.textContent === name && [...document.querySelectorAll("#bar button")].some((b) => b.title === "Open in new window") && document.querySelector("#stage")?.childElementCount === 0, name), 15000);
 try {
   p = await launch(manager, [resolve("examples/chat")], env);
-  check("the manager opens with the app running", await p.sees("Running on port", 15000) && await inside("Chat") && windows("Chat: lobby") === 0);
+  check("the manager opens with the app running", await p.sees("1 running", 15000) && await inside("Chat") && windows("Chat: lobby") === 0);
   shot("open-new");
 
   let c = cli("examples/notes");
