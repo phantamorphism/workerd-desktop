@@ -9,7 +9,7 @@ workflows with one app format:
 - **Single app:** publish one app as its own desktop app.
 - **General purpose:** a running app that you deploy things into and install extensions in.
 
-**Where it stands:** all eight are done on Linux. The manager has opened on a Mac, and nothing else
+**Where it stands:** all nine are done on Linux. The manager has opened on a Mac, and nothing else
 has been tried there. Nothing has been deployed to a real Cloudflare account, only to `wrangler dev`.
 
 Each milestone is done when its "works when" line is true and a test in this repo shows it.
@@ -81,10 +81,19 @@ of its own and back. The manager has settings: where apps open, and where data a
 they were, a page inside the manager can call none of its commands, and the data can move to another
 folder and still be there.
 
+## 9. The marketplace
+
+A page in the manager to find and install apps and extensions, from sources that you can add to. The
+first source is `examples`, and the others are folders.
+
+**Works when**, by clicking only, you can find an app and an extension, see what each can reach, install
+and open them, and add a source that is still there the next time.
+
 ## Next
 
-- **A place to get apps and extensions** in the manager, starting with the ones in `examples`, with
-  room for more sources. A page like this one is an entry in `PAGES` in `crates/manager/ui/main.js`.
+- **Sources that aren't on this computer,** such as a Git repository or a list on the web. Each kind is a
+  variant of `Source` in `crates/manager/src/market.rs`. What it brings has to be downloaded, checked
+  and updated, which a folder doesn't need.
 - **Plugins for the manager** that bring services which any app can bind to, such as an object store
   or a mounted folder.
 

@@ -1,12 +1,13 @@
 import * as cfg from "./config.js";
 import { $, ask, button, bytes, field, folderForm, h, invoke, listen } from "./dom.js";
+import * as market from "./market.js";
 import * as settings from "./settings.js";
 import * as view from "./view.js";
 
 const TABS = { app: "App", workers: "Workers", windows: "Windows", services: "Services", extensions: "Extensions", secrets: "Secrets", storage: "Storage", logs: "Logs", file: "app.json" };
 let apps = [], memory = {}, current = null, tab = "app";
 /** What isn't about one app has the whole of the main part. Each has load() and draw(). */
-const PAGES = { settings: { title: "Settings", ...settings } };
+const PAGES = { market: { title: "Marketplace", load: market.load, draw: () => market.draw(shop) }, settings: { title: "Settings", ...settings } };
 let page = null;
 /** One open app: the file as read, the version being edited, and what's wrong with it. */
 const open = new Map();
@@ -51,8 +52,8 @@ async function visit(id, name) {
   await select(id);
 }
 
-async function turnTo(name) {
-  await PAGES[name].load();
+async function turnTo(name, ...what) {
+  await PAGES[name].load(...what);
   page = name;
   render();
 }
@@ -96,6 +97,17 @@ const launch = async (id) => {
     view.wantFocus();
     render();
   }
+};
+/** What the marketplace can do with an app. */
+const shop = {
+  apps: () => apps,
+  render: () => render(),
+  install: async (found) => { if (!(await install(found))) await visit(found.at(-1).id); },
+  remove: (app) => removeDialog(app, render),
+  open: async (id) => {
+    await visit(id);
+    if (tab === "app" && !running(id) && !busy(id)) await launch(id);
+  },
 };
 const stop = (id) => act(id, () => invoke("stop", { id }));
 const restart = async (id) => (await stop(id)) && start(id);
@@ -181,10 +193,9 @@ function workerSection(app, name, w) {
     button("Add class", () => edit((a) => { const o = (at(a).objects ??= {}); o[cfg.free(o, "NewClass")] = {}; }), { class: "add", "aria-label": `Add class to ${name}` }));
 }
 
-const called = (a) => a.info?.name ?? a.info?.title ?? a.worker;
 /** The extensions of an app that are here, running or not. */
 function installed(app, id) {
-  const says = (x) => [x.extends.adds?.length && `Adds ${x.extends.adds.map(called).join(", ")}`, x.uses.length && `Calls ${x.uses.join(", ")}`].filter(Boolean).join(" · ");
+  const says = (x) => [x.extends.adds?.length && `Adds ${x.extends.adds.map(market.called).join(", ")}`, x.uses.length && `Calls ${x.uses.join(", ")}`].filter(Boolean).join(" · ");
   const mine = apps.filter((a) => a.extends?.app === id);
   return h("section", { id: "installed" }, h("h3", {}, "Installed"),
     mine.length ? h("div", { class: "rows" }, mine.map((x) => h("div", { class: "row installed", "data-extension": x.id },
@@ -193,7 +204,8 @@ function installed(app, id) {
       button("Details", () => select(x.id), { class: "plain", "aria-label": `Details of ${x.name}` }),
       running(x.id) ? button("Stop", () => stop(x.id), { "aria-label": `Stop ${x.name}` }) : button("Start", () => start(x.id), { disabled: busy(x.id), "aria-label": `Start ${x.name}` }))))
       : h("p", { class: "dim" }, app.accepts?.length ? "None yet." : "This app doesn't accept extensions. Add a point below, and a binding of the kind Extensions to the worker that uses it."),
-    app.accepts?.length > 0 && button("Install extension", addDialog, { class: "add" }));
+    app.accepts?.length > 0 && button("Install extension", addDialog, { class: "add" }),
+    app.accepts?.length > 0 && button("Find one in the marketplace", () => turnTo("market", "extensions"), { class: "add plain" }));
 }
 
 const views = {
@@ -376,7 +388,7 @@ function renderMain() {
     return $("main").replaceChildren(h("div", { class: "empty" },
       h("h2", {}, apps.length ? "Choose an app" : "No apps yet"),
       h("p", { class: "dim" }, "An app is a folder with an app.json. Each one runs in its own workerd process, so you can add one while others run."),
-      h("div", {}, button("Add app", addDialog, { class: "main" }), button("New app", newDialog))));
+      h("div", {}, button("Browse the marketplace", () => turnTo("market"), { class: "main" }), button("Add app", addDialog), button("New app", newDialog))));
   }
   const id = app.id;
   const body = tab === "app" ? view.draw(app, doc, { start: launch, act, render: watch }) : tab === "logs" ? logsView(id) : tab === "file" || doc.broken ? fileView(id) : h("div", { class: "body" }, views[tab](doc.app, id).filter(Boolean));
@@ -406,10 +418,7 @@ function renderHead() {
       running(id) || s.state === "stopping"
         ? button("Stop", () => stop(id), { disabled: busy(id) })
         : button("Start", () => launch(id), { class: "main", disabled: busy(id) }),
-      button("Remove", () => ask({
-        title: `Remove ${app.name}?`, say: "It stops and leaves this list. Its folder and its data stay where they are.", yes: "Remove",
-        then: async () => { await invoke("forget", { id }); open.delete(id); apps = await invoke("apps"); await select(apps[0]?.id ?? null); },
-      }), { class: "plain" })),
+      button("Remove", () => removeDialog(app, () => select(apps[0]?.id ?? null)), { class: "plain" })),
     h("div", { class: "tabs", role: "tablist" }, Object.entries(TABS).map(([k, t]) => h("button", { type: "button", role: "tab", "aria-selected": k === tab, "data-tab": k, onclick: async () => {
       if (!["app", "file", "logs"].includes(k) && !leaveText(doc)) return renderSave();
       tab = k;
@@ -476,33 +485,41 @@ function addDialog() {
   const then = (next) => (typeof next === "function" ? next() : added(next));
   folderForm({ title: "Add an app or an extension", label: "Its app.json, or the folder that holds it", action: "Add", appFile: true, then, run: async (dir) => {
     const found = await invoke("look", { dir });
-    return found.extends && !apps.some((a) => a.id === found.id) ? () => installDialog(dir, found) : invoke("add", { dir });
+    return found.extends && !apps.some((a) => a.id === found.id) ? () => installDialog(found) : invoke("add", { dir });
   } });
 }
 
 /** An extension says what it adds and what it can reach before it's in. */
-function installDialog(dir, x) {
-  const app = apps.find((a) => a.id === x.extends.app), list = (l) => l.join(", ");
-  const adds = {};
-  for (const a of x.extends.adds ?? []) (adds[a.to] ??= []).push(called(a));
-  const bad = Object.keys(adds).filter((p) => app && !app.accepts.includes(p));
+function installDialog(x) {
+  const app = apps.find((a) => a.id === x.extends.app);
   ask({
     title: `Install ${x.name}${app ? ` in ${app.name}` : ""}?`,
     say: app ? null : `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.`,
-    more: [h("dl", {},
-      Object.entries(adds).map(([p, l]) => [h("dt", {}, `Adds ${p}`), h("dd", {}, list(l) + (bad.includes(p) ? ` (${app.name} doesn't accept this)` : ""))]),
-      h("dt", {}, "Can call"), h("dd", {}, x.uses.length ? `${list(x.uses)} from ${app?.name ?? x.extends.app}` : "Nothing in the app"),
-      h("dt", {}, "Network"), h("dd", {}, { public: "The public internet", all: "The internet and your local network", none: "None" }[x.network]),
-      x.secrets.length > 0 && [h("dt", {}, "Asks for"), h("dd", {}, `Secrets: ${list(x.secrets)}`)],
-      x.services.length > 0 && [h("dt", {}, "Runs"), h("dd", { class: "bad" }, `${list(x.services)}. A native program can do anything that you can on this computer.`)])],
+    more: [market.facts(x, app)],
     yes: "Install",
     then: async () => {
-      const id = await invoke("add", { dir });
-      apps = await invoke("apps");
-      await load(id);
-      const up = await start(id);
-      await select(up && app && current === app.id ? app.id : id);
+      const up = await install([x]);
+      await select(up && app && current === app.id ? app.id : x.id);
     },
+  });
+}
+/** Adds these to the list. An extension starts too, since it has no window that someone would open. */
+async function install(found) {
+  let up = true;
+  try {
+    for (const x of found) {
+      await invoke("add", { dir: x.dir });
+      apps = await invoke("apps");
+      await load(x.id);
+      if (x.extends) up = await start(x.id);
+    }
+  } finally { apps = await invoke("apps"); }
+  return up;
+}
+function removeDialog(app, then) {
+  ask({
+    title: `Remove ${app.name}?`, say: "It stops and leaves this list. Its folder and its data stay where they are.", yes: "Remove",
+    then: async () => { await invoke("forget", { id: app.id }); open.delete(app.id); apps = await invoke("apps"); await then(); },
   });
 }
 function newDialog() {

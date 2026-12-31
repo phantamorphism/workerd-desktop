@@ -2,6 +2,8 @@
   "$schema": "../../app.schema.json",
   "id": "dev.example.chat-tools",
   "name": "Chat tools",
+  "description": "Adds /roll and /count to Chat: throw dice, or see how many lines a room has.",
+  "icon": "icon.png",
   "compatibilityDate": "2026-12-01",
   "extends": {
     "app": "dev.example.chat",

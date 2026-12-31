@@ -17,10 +17,13 @@ pub struct App {
     /// Names the app's data and secrets, so it never changes once people use the app.
     pub id: String,
     pub name: String,
+    /// What it does, in a sentence. The marketplace shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// For a published app, like 1.2.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// For a published app: a square PNG, 1024 pixels wide or more.
+    /// For the marketplace and a published app: a square PNG, 1024 pixels wide or more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     /// The worker that answers the app's windows. Not needed when there is only one.

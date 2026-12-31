@@ -23,6 +23,13 @@
     "compatibilityDate": {
       "type": "string"
     },
+    "description": {
+      "description": "What it does, in a sentence. The marketplace shows it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "entry": {
       "description": "The worker that answers the app's windows. Not needed when there is only one.",
       "type": [
@@ -42,7 +49,7 @@
       ]
     },
     "icon": {
-      "description": "For a published app: a square PNG, 1024 pixels wide or more.",
+      "description": "For the marketplace and a published app: a square PNG, 1024 pixels wide or more.",
       "type": [
         "string",
         "null"
