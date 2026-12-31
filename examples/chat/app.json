@@ -2,6 +2,8 @@
   "$schema": "../../app.schema.json",
   "id": "dev.example.chat",
   "name": "Chat",
+  "description": "Rooms to talk in, each in a window of its own. Extensions can add commands to it.",
+  "icon": "icon.png",
   "entry": "web",
   "compatibilityDate": "2026-12-01",
   "workers": {

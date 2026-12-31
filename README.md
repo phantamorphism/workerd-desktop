@@ -50,6 +50,19 @@ npx github:phantamorphism/workerd-desktop .      # npm 12 also wants --allow-git
 
 Closing the manager stops its apps. Those that ran start again with it, unless Settings says not to.
 
+## The marketplace
+
+**Marketplace** in the sidebar shows apps and extensions to install. Each one says what it adds and what
+it can reach before it's in.
+
+- **Sources** are where they come from. The first is `examples` in this repo. **Add source** takes any
+  folder on your computer, and shows every app in it or in a folder right inside it.
+- **An installed app runs from its source's folder,** so keep the folder. A change there counts from the
+  app's next start, so there is nothing to update.
+- **An extension brings its app along** when that isn't installed yet and a source has it.
+- **`description` and `icon`** in an `app.json` are what the marketplace shows. Without an icon, an app
+  gets its first letter.
+
 ## An app
 
 ```json
@@ -132,7 +145,7 @@ The extension says what it adds and binds to what it needs:
 
 `env.LINES.fetch()` reaches the app's `lines` worker, which finds the caller's id in `x-called-by`.
 The host sets that header, so nobody can claim another's. To see it, run `examples/chat` in the manager, open its
-**Extensions** tab, install `examples/chat-tools` and type `/roll 2d6` in the chat.
+**Extensions** tab, install Chat tools from the marketplace and type `/roll 2d6` in the chat.
 
 ## Publish one app
 
@@ -243,6 +256,7 @@ npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler 
 - An extension and its app call each other with `fetch`. WebSockets and RPC don't cross between them.
 - Anything that an extension's workers can reach themselves, such as the internet, is up to its own
   `app.json`. The manager shows it before installing.
+- A copy of the manager from npm has no examples, so its marketplace starts without a source.
 - Several webviews in one window is a feature that Tauri still calls unstable, so its API may change.
 - Changing a worker's code needs a restart of that app.
 - Before macOS 14, the apps in one manager share their web storage.

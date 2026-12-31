@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use cell_desktop::Place;
 use serde::{Deserialize, Serialize};
 
+use crate::market::Source;
 use crate::{Answer, replace};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,11 +25,14 @@ pub struct Settings {
     pub storage: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logs: Option<PathBuf>,
+    /// Where the marketplace looks, besides what comes with the manager.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Source>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { place: Place::Inside, resume: true, save_logs: true, log_megabytes: 10, storage: None, logs: None }
+        Self { place: Place::Inside, resume: true, save_logs: true, log_megabytes: 10, storage: None, logs: None, sources: Vec::new() }
     }
 }
 

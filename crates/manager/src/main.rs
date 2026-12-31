@@ -4,6 +4,7 @@
 
 mod given;
 mod logs;
+mod market;
 mod moved;
 mod settings;
 mod template;
@@ -185,8 +186,15 @@ fn folder(dir: &Path) -> Answer<PathBuf> {
 /// What a folder holds, to show before it's added.
 #[derive(Serialize)]
 struct Found {
+    dir: PathBuf,
     id: String,
     name: String,
+    description: Option<String>,
+    version: Option<String>,
+    /// Whether it has a picture of its own.
+    icon: bool,
+    /// Whether it opens windows, so that there's something to see.
+    windows: bool,
     #[serde(flatten)]
     links: Links,
     /// The widest network access that any of its workers has.
@@ -197,9 +205,15 @@ struct Found {
 
 #[tauri::command(async)]
 fn look(dir: PathBuf) -> Answer<Found> {
-    let app = App::load(&folder(&dir)?)?;
+    let dir = folder(&dir)?;
+    let app = App::load(&dir)?;
     let has = |n| app.workers.values().any(|w| w.network == n);
     Ok(Found {
+        dir,
+        description: app.description.clone(),
+        version: app.version.clone(),
+        icon: app.icon.is_some(),
+        windows: !app.windows.is_empty(),
         id: app.id.clone(),
         name: app.name.clone(),
         network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
@@ -637,7 +651,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             apps, look, add, create, forget, read, check, write, start, stop, open_window, windows, show_window,
             place_window, logs, memory, secrets, set_secret, delete_secret, storage, generated, pick, settings,
-            change_settings, move_storage, move_logs, reveal
+            change_settings, move_storage, move_logs, reveal, market::market, market::icon, market::add_source,
+            market::remove_source
         ])
         .setup(|app| {
             if let Err(e) = setup(app) {

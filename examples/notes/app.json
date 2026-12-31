@@ -2,6 +2,8 @@
   "$schema": "../../app.schema.json",
   "id": "dev.example.notes",
   "name": "Notes",
+  "description": "Keeps notes on this computer, each one signed by a vault written in Rust.",
+  "icon": "icon.png",
   "entry": "web",
   "compatibilityDate": "2026-12-01",
   "workers": {
