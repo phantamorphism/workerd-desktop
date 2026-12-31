@@ -27,7 +27,7 @@ const shown = (name) => windowNamed(name, 300).then((w) => w !== null);
 
 let p;
 try {
-  p = await launch(resolve("target/debug/manager"), [], ownWindows(join(temp, "data")));
+  p = await launch(resolve("target/debug/Cell"), [], ownWindows(join(temp, "data")));
   const one = app(1, 8931), two = app(2, 8932);
   for (const { dir } of [one, two]) { await add(p, dir); await p.click("Start"); await p.sees("is in its own window"); }
   check("windows marked to open do, and the others don't", (await windowNamed("App 1")) && !(await shown("Settings 1")));

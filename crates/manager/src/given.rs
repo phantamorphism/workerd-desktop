@@ -48,7 +48,7 @@ pub fn explain(handle: &AppHandle, problem: &str) {
 pub fn hand_over(data: &Path, dir: Option<&Path>) -> Option<Answer<()>> {
     let to = UnixStream::connect(data.join(SOCKET)).ok()?;
     Some(match ask(&to, dir) {
-        Ok(answer) => serde_json::from_str(&answer).unwrap_or_else(|_| Err("the manager closed".into())),
+        Ok(answer) => serde_json::from_str(&answer).unwrap_or_else(|_| Err("Cell closed".into())),
         Err(e) => Err(e.to_string()),
     })
 }

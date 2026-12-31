@@ -101,7 +101,7 @@ if (values.standalone && !positionals.length) stop("Name the app to run, for exa
 
 const app = positionals.map(appFolder);
 const { bin, env } = programs();
-const child = spawn(join(bin, values.standalone ? "shell" : "manager"), app, { stdio: "inherit", env: { ...process.env, ...env } });
+const child = spawn(join(bin, values.standalone ? "shell" : "Cell"), app, { stdio: "inherit", env: { ...process.env, ...env } });
 child.on("error", (e) => stop(e.message, 1));
 child.on("exit", (code) => process.exit(code ?? 1));
 // Ending this command ends the program too, which then stops all that it started.

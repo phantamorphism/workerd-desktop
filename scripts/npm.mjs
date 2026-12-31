@@ -31,6 +31,6 @@ const [os, cpu] = system.split("-");
 pack(`${sdk.name}-${system}`, {
   description: `The desktop programs of ${sdk.name} for ${system}`,
   repository: sdk.repository, os: [os], cpu: [cpu], ...(os === "linux" && { libc: ["glibc"] }), preferUnplugged: true,
-}, { "bin/manager": "target/release/manager", "bin/shell": "target/release/shell" });
+}, { "bin/Cell": "target/release/Cell", "bin/shell": "target/release/shell" });
 pack(sdk.name, { ...sdk, optionalDependencies: Object.fromEntries(SYSTEMS.map((s) => [`${sdk.name}-${s}`, sdk.version])) },
   { "cli.mjs": "packages/sdk/cli.mjs", "index.d.ts": "packages/sdk/index.d.ts", "README.md": "packages/sdk/README.md" });

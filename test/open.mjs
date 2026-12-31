@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { launch, ownWindows, shot, windowNamed, x } from "./driver.mjs";
 import { check, finish, gone, sleep, temp, tree } from "./lib.mjs";
 
-const env = { CELL_DATA: join(temp, "data") }, manager = resolve("target/debug/manager");
+const env = { CELL_DATA: join(temp, "data") }, manager = resolve("target/debug/Cell");
 const cli = (...args) => {
   const p = spawn("node", ["packages/sdk/cli.mjs", ...args], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
   p.log = "";

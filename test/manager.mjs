@@ -5,7 +5,7 @@ import { launch, ownWindows, shot, typeInto, windowNamed, x } from "./driver.mjs
 import { alive, check, finish, sleep, temp, tree } from "./lib.mjs";
 
 const env = ownWindows(join(temp, "data"));
-const manager = resolve("target/debug/manager");
+const manager = resolve("target/debug/Cell");
 const copy = (name) => { const dir = join(temp, name); cpSync(`examples/${name}`, dir, { recursive: true }); return dir; };
 const json = (dir) => JSON.parse(readFileSync(join(dir, "app.json")));
 const chat = copy("chat"), notes = copy("notes");

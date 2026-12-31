@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { launch, shot, x, windowNamed } from "./driver.mjs";
 import { check, finish, sleep, temp, tree } from "./lib.mjs";
 
-const manager = resolve("target/debug/manager"), data = join(temp, "data"), env = { CELL_DATA: data };
+const manager = resolve("target/debug/Cell"), data = join(temp, "data"), env = { CELL_DATA: data };
 const C = "dev.example.chat", T = "dev.example.chat-tools", N = "dev.example.notes";
 const running = (id) => tree(process.pid).some((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`));
 
@@ -25,7 +25,7 @@ const has = (name) => p.until(name, () => p.run((n) => [...document.querySelecto
 try {
   p = await launch(manager, [], env);
   await p.click("Browse the marketplace");
-  check("the examples are there from the start", await p.until("three", async () => (await cards()).join() === [C, T, N].join()) && await p.sees("Comes with the manager"), await cards());
+  check("the examples are there from the start", await p.until("three", async () => (await cards()).join() === [C, T, N].join()) && await p.sees("Comes with Cell"), await cards());
   check("each with its own picture", await p.until("drawn", () => p.run(() => [...document.querySelectorAll(".card img.art")].filter((i) => i.naturalWidth === 1024).length === 3)));
   await p.click("Extensions");
   check("extensions can be shown alone", (await cards()).join() === T);
@@ -110,8 +110,8 @@ try {
 
   // Away from the repo, as npm installs it.
   mkdirSync(join(temp, "bin"));
-  for (const f of ["manager", "workerd", "esbuild"]) copyFileSync(resolve("target/debug", f), join(temp, "bin", f));
-  p = await launch(join(temp, "bin/manager"), [], { CELL_DATA: join(temp, "fresh") });
+  for (const f of ["Cell", "workerd", "esbuild"]) copyFileSync(resolve("target/debug", f), join(temp, "bin", f));
+  p = await launch(join(temp, "bin/Cell"), [], { CELL_DATA: join(temp, "fresh") });
   await p.click("Browse the marketplace");
   check("with no source at all, it asks for one", await p.sees("No sources yet"));
   await p.click("css:.empty button"); await p.fill("dialog input", mine); await p.click("css:dialog button.main");
