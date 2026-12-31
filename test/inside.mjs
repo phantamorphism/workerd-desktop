@@ -70,7 +70,7 @@ try {
   await open();
   await add(red.dir);
   await p.click("Start");
-  await p.sees("Running on port");
+  await p.sees("1 running");
   check("a started app shows inside the manager", (await seen()) === RED && (await windowNamed("The red app", 300)) === null, await seen());
   check("it fills the room there", await fits(await red.state()), JSON.stringify(await red.state()));
   await type("one");
@@ -95,12 +95,12 @@ try {
 
   check("its page can call nothing of the manager's", same.got.length === 7 && same.got.every((g) => g === "refused"), same.got.join());
 
-  await p.click("css:[data-tab=workers]");
-  check("the other tabs aren't covered", (await seen()) !== RED && await p.sees("Durable Object classes"));
-  await p.click("css:[data-tab=app]");
+  await p.tab("workers");
+  check("its settings aren't covered", (await seen()) !== RED && await p.sees("Durable Object classes"));
+  await p.click("Back to red");
   check("and the app comes back", (await seen()) === RED);
-  await p.click("Remove");
-  check("nor is a question", (await seen()) !== RED);
+  await p.click("Add app");
+  check("nor is a dialog", (await seen()) !== RED);
   await p.click("Cancel");
   check("which leaves the app there", (await seen()) === RED);
   const main = await windowNamed("Cell");
@@ -109,6 +109,25 @@ try {
   check("it follows the manager's size", (await seen()) === RED && await fits(await red.state()), JSON.stringify(await red.state()));
   x("windowsize", main, "1080", "720");
   await p.until("its size is back", () => p.run(() => innerWidth === 1080));
+
+  // The sidebar as a strip of icons.
+  const strip = () => p.run(() => ({ width: document.querySelector("#side").offsetWidth, names: [...document.querySelectorAll("#side nav button")].map((b) => b.title), text: document.querySelector("#side").innerText.replace(/\s/g, "") }));
+  await p.click("Fold the sidebar");
+  check("the sidebar folds, and the app takes the room", (await seen()) === RED && await fits(await red.state()) && (await stage()).x === (await strip()).width && last.x < 70, JSON.stringify(last));
+  await type("five");
+  const folded = await red.state();
+  check("with the page as it was, and the keyboard", folded.born === r.born && folded.drops === 0 && folded.typed === "onethreefive", JSON.stringify(folded));
+  check("names show at the icons", (await strip()).names.join() === "red · Running,blue · Running" && (await strip()).text === "RB", JSON.stringify(await strip()));
+  shot("folded");
+  await p.click(`css:[data-app="${blue.id}"]`);
+  check("an icon switches to its app", (await seen()) === BLUE);
+  await p.click(`css:[data-app="${red.id}"]`);
+  await p.click("Add app");
+  check("the plus asks which app, with nothing over it", (await seen()) !== RED && await p.sees("Marketplace") && await p.sees("From a folder") && await p.sees("New app"));
+  await p.click("Cancel");
+  check("folding is kept", JSON.parse(readFileSync(join(data, "settings.json"))).folded === true);
+  await p.click("Open the sidebar");
+  check("and it opens again", (await seen()) === RED && (await stage()).x > 200 && await fits(await red.state()));
 
   // Out into a window of its own, and back.
   await p.click("Open in new window");
@@ -119,7 +138,7 @@ try {
   check("filling it", out.w === 500 && out.h === 400, `${out.w}x${out.h}`);
   check("and goes on as it was", out.born === r.born && out.drops === 0 && pidOf(red.id) === pids[0] && (await p.sees("The red app is in its own window")));
   await type("four");
-  check("with the keyboard", (await red.state()).typed === "onethreefour", (await red.state()).typed);
+  check("with the keyboard", (await red.state()).typed === "onethreefivefour", (await red.state()).typed);
   x("windowsize", own, "640", "480");
   await sleep(500);
   const big = await red.state();
@@ -135,8 +154,10 @@ try {
   const back = await red.state();
   check("its page is back inside, as it was", (await seen()) === RED && back.born === r.born && await fits(back), JSON.stringify(back));
   for (let i = 0; i < 6; i++) { await p.click("Open in new window"); await p.click("Bring back inside"); }
+  await sleep(500);
+  await type("six");
   const often = await red.state();
-  check("moving it over and over leaves one page", often.born === r.born && (await seen()) === RED && (await windowNamed("The red app", 300)) === null);
+  check("moving it over and over leaves one page, with the keyboard", often.born === r.born && often.typed.endsWith("foursix") && (await seen()) === RED && (await windowNamed("The red app", 300)) === null, often.typed);
 
   // Windows that the app itself asks for.
   check("a worker's window opens on its own", (await red.call("open", "about")) === true && (await windowNamed("About red")) !== null);
@@ -186,6 +207,7 @@ try {
   await open();
   check("a window opens where it last was", (await windowNamed("The red app", 10000)) !== null && await p.sees("2 running", 10000));
   check("from the storage that was chosen", (await red.kept()) === n + 2);
+  await p.click("Fold the sidebar");
   await p.click("Settings");
   await p.css("[data-key='set/place']");
   await p.choose("[data-key='set/place']", "own");
@@ -194,11 +216,12 @@ try {
   await p.click("css:dialog button.main");
   check("the storage moves back", await p.until("back", async () => existsSync(join(data, "apps", red.id)), 15000) && !existsSync(join(disk, "cell")) && readdirSync(disk).join() === "mine.txt");
   check("apps can open in windows of their own instead", (await windowNamed("The blue app", 10000)) !== null);
-  await p.sees("2 running", 10000);
+  await p.until("both", () => p.run(() => document.querySelectorAll("#side .dot.running").length === 2), 10000);
   await p.quit("Cell");
   await open();
   await sleep(1500);
-  check("and they needn't start with the manager", !(await p.text()).includes("running,") && (await p.text()).includes("isn't running"));
+  check("and they needn't start with the manager", (await p.run(() => document.querySelectorAll("#side .dot.running").length)) === 0 && (await p.text()).includes("isn't running"));
+  check("a folded sidebar is still folded next time", (await strip()).width < 70);
   check("what an app printed is in its log file, for this user only", /^\d{4}-.*Z \w+: kept one more$/m.test(readFileSync(log, "utf8")) && (statSync(log).mode & 0o077) === 0);
   await p.quit("Cell");
 } catch (e) {

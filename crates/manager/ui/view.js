@@ -1,6 +1,6 @@
 // A running app, inside the manager. The app's page is a webview of its own that lies over #stage,
 // so nothing drawn there can be seen while it shows, and a dialog has to send it away.
-import { $, button, h, invoke } from "./dom.js";
+import { $, button, glyph, h, invoke } from "./dom.js";
 
 /** Each app's open windows, as the manager last said. */
 let open = {};
@@ -28,29 +28,38 @@ export function selected(id, app) {
 }
 
 /** What stands in the app's place when there's no page to see. */
-function notice(app, w, { start, act }) {
+function notice(app, w, { start, act, settings, render }) {
   const { state } = app.status, id = app.id;
   const say = (title, text, ...buttons) => h("div", { class: "empty" }, h("h2", {}, title), text && h("p", { class: "dim" }, text), h("div", {}, buttons));
   if (state === "starting") return say(`${app.name} is starting`);
   if (state === "stopping") return say(`${app.name} is stopping`);
   if (state !== "running") return say(state === "failed" ? `${app.name} stopped with an error` : `${app.name} isn't running`, null, button("Start", () => start(id), { class: "main", "aria-label": `Start ${app.name}` }));
-  if (!w) return say(`${app.name} has no window`, app.extends ? "It runs, and adds to the app that it extends." : "It runs. Add a window to it under Windows.");
+  if (!w) return app.extends ? say(`${app.name} has no window`, "It runs, and adds to the app that it extends.")
+    : say(`${app.name} has no window`, "It runs. Its settings are where you can add one.", button("Add a window", () => settings("windows")));
   if (w.place === "own") {
     return say(`${w.title} is in its own window`, null,
       button("Show that window", () => act(id, () => invoke("open_window", { id, name: w.name }))),
-      button("Bring it back here", () => act(id, () => invoke("place_window", { id, name: w.name, place: "inside" }))));
+      button("Bring back inside", async () => { await act(id, () => invoke("place_window", { id, name: w.name, place: "inside" })); render(); }));
   }
   return w.place ? null : say(`${w.title} isn't open`, null, button("Open it", () => act(id, () => invoke("open_window", { id, name: w.name })), { class: "main" }));
 }
 
-/** The App tab. `then` draws the page again. */
-export function draw(app, doc, does) {
+/** An app's windows, to choose from. Nothing when there is only one. */
+export function strip(app, doc, does) {
   const id = app.id, w = selected(id, doc.app), all = known(id, doc.app);
-  const strip = app.status.state === "running" && all.length > 1 && h("div", { class: "strip", role: "tablist", "aria-label": "Windows" },
+  return app.status.state === "running" && all.length > 1 && h("div", { class: "strip", role: "tablist", "aria-label": "Windows" },
     all.map((x) => h("button", { type: "button", role: "tab", "aria-selected": x.name === w.name, "data-window": x.name, class: x.place ? null : "closed", onclick: () => { choose(id, x.name); does.render(true); } },
-      x.title, x.place === "own" && h("span", { class: "out", title: "In its own window" }))));
-  return h("div", { class: "body fill", id: "app" }, strip, h("div", { id: "stage" }, notice(app, w, does)));
+      x.title, x.place === "own" && h("i", { class: "icon out", title: "In its own window" }))));
 }
+
+/** Moves the window that shows out of the manager. */
+export function out(app, doc, { act }) {
+  const id = app.id, w = app.status.state === "running" && selected(id, doc.app);
+  return w?.place === "inside" && glyph("out", "Open in new window", () => act(id, () => invoke("place_window", { id, name: w.name, place: "own" })));
+}
+
+/** The app itself, or what stands in its place. */
+export const draw = (app, doc, does) => h("div", { id: "stage" }, notice(app, selected(app.id, doc.app), does));
 
 let last = "", focus = false;
 /** The next time an app shows, it gets the keyboard. */

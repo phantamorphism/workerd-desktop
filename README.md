@@ -38,13 +38,18 @@ npx github:phantamorphism/workerd-desktop .      # npm 12 also wants --allow-git
 
 ## The manager
 
-- **Apps run inside it.** Pick one in the sidebar to see it. The others go on as they were, with
-  their pages and connections.
+- **Apps run inside it.** Pick one in the sidebar, and it has the rest of the window. The others go on as
+  they were, with their pages and connections.
+- **The sidebar folds** to a strip of app icons. Rest the mouse on one for its name. A green dot says
+  that the app runs.
+- **The plus** adds an app: from the marketplace, from a folder, or a new one.
+- **An app's own settings** are behind the sliders at the top right: its workers, windows, secrets,
+  storage and logs, and Restart, Stop and Remove.
 - **Open in new window** moves an app's window out of the manager without loading its page again. Closing that
   window, or **Bring back inside**, puts it back. The app runs either way.
 - **Windows that a worker opens** get a window of their own.
-- **Settings** says where apps open, where their data and logs go, and which workerd runs them. It
-  can move the data to another folder: the apps stop for that, and start again.
+- **The gear** in the sidebar has Cell's own settings: where apps open, where their data and logs go, and
+  which workerd runs them. It can move the data to another folder: the apps stop for that, and start again.
 - **Logs** are saved in one file for each app, in `~/Library/Logs/cell` on a Mac and
   `~/.local/share/cell/logs` on Linux.
 
@@ -60,8 +65,8 @@ it can reach before it's in.
 - **An installed app runs from its source's folder,** so keep the folder. A change there counts from the
   app's next start, so there is nothing to update.
 - **An extension brings its app along** when that isn't installed yet and a source has it.
-- **`description` and `icon`** in an `app.json` are what the marketplace shows. Without an icon, an app
-  gets its first letter.
+- **`description` and `icon`** in an `app.json` are what the marketplace shows, and the sidebar has the icon
+  too. Without one, an app gets its first letter.
 
 ## An app
 
@@ -145,7 +150,7 @@ The extension says what it adds and binds to what it needs:
 
 `env.LINES.fetch()` reaches the app's `lines` worker, which finds the caller's id in `x-called-by`.
 The host sets that header, so nobody can claim another's. To see it, run `examples/chat` in the manager, open its
-**Extensions** tab, install Chat tools from the marketplace and type `/roll 2d6` in the chat.
+settings at **Extensions**, install Chat tools from the marketplace and type `/roll 2d6` in the chat.
 
 ## Publish one app
 

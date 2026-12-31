@@ -19,12 +19,19 @@ export function h(tag, props = {}, ...children) {
 }
 
 export const button = (label, onclick, props = {}) => h("button", { type: "button", onclick, ...props }, label);
+/** A button with only a drawing on it. Its name shows when the mouse rests there. */
+export const glyph = (icon, label, onclick, props = {}) => h("button", { type: "button", class: "glyph", title: label, "aria-label": label, onclick, ...props }, h("i", { class: `icon ${icon}` }));
 export const field = (label, input) => h("label", {}, h("span", {}, label), input);
 export const bytes = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(1)} GB`;
 
 // --- Dialogs ---
 
-const show = (form) => { $("dialog").replaceChildren(form); $("dialog").showModal(); };
+/** Shows a dialog, or something else in the one that's open. */
+function show(form) {
+  $("dialog").replaceChildren(form);
+  if (!$("dialog").open) $("dialog").showModal();
+  form.querySelector("[autofocus]")?.focus();
+}
 export const closeDialog = () => $("dialog").close();
 
 export function ask({ title, say, more = [], code, yes, no = "Cancel", then }) {
@@ -34,9 +41,9 @@ export function ask({ title, say, more = [], code, yes, no = "Cancel", then }) {
     h("footer", {}, button(no, closeDialog), yes && h("button", { class: "main" }, yes))));
 }
 
-/** Asks for a folder. `run` gets it, and what it throws shows in the dialog. `then` runs after it closes. */
-export function folderForm({ title, say, label, action, extra, appFile = false, run, then }) {
-  const dir = h("input", { required: true, class: "mono", spellcheck: "false", "aria-label": label, placeholder: appFile ? "/path/to/app.json" : "/path/to/folder" });
+/** Asks for a folder. `top` goes under the title, and `extra` above the folder. `run` gets it, and what it throws shows in the dialog. `then` runs after it closes. */
+export function folderForm({ title, top, say, label, action, extra, appFile = false, run, then }) {
+  const dir = h("input", { required: true, autofocus: !extra, class: "mono", spellcheck: "false", "aria-label": label, placeholder: appFile ? "/path/to/app.json" : "/path/to/folder" });
   const bad = h("p", { class: "bad", role: "alert" });
   const go = h("button", { class: "main" }, action);
   show(h("form", { onsubmit: async (e) => {
@@ -48,7 +55,7 @@ export function folderForm({ title, say, label, action, extra, appFile = false, 
       closeDialog();
       await then(result);
     } catch (e) { bad.textContent = String(e); } finally { go.disabled = false; }
-  } }, h("h2", {}, title), say && h("p", {}, say), extra,
+  } }, h("h2", {}, title), top, say && h("p", {}, say), extra,
   field(label, h("div", { class: "pick" }, dir, button("Browse", async () => { dir.value = (await invoke("pick", { appFile })) ?? dir.value; }))), bad,
   h("footer", {}, button("Cancel", closeDialog), go)));
 }

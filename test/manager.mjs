@@ -46,21 +46,21 @@ try {
   await p.click("Cancel");
 
   await add(p, chat);
-  check("an app can be added", await p.sees("Stopped · "));
+  check("an app can be added", await p.sees("isn't running"));
   await p.click("Start");
-  check("it runs", await p.sees("Running on port"));
+  check("it runs", await p.sees("1 running"));
   const w = await windowNamed("Chat: lobby");
   check("its window opens", w !== null);
   const pid = pidOf(root(), "dev.example.chat");
   await sleep(700);
   await typeInto(w, "typed by hand");
   shot("chat");
-  await p.click("css:[data-tab=storage]");
+  await p.tab("storage");
   check("its storage shows the object", await p.sees("web.Room") && /Room\s+web\s+1\s+\d+ KB/.test(await p.text()));
 
   // A second app, added while the first runs.
   await add(p, notes);
-  await p.click("css:[data-tab=secrets]");
+  await p.tab("secrets");
   check("a secret starts out unset", await p.sees("Not set"));
   await p.fill("[data-key='secret/AUTHOR']", "Ada");
   await p.click("Save AUTHOR");
@@ -72,7 +72,7 @@ try {
   const n = await windowNamed("Notes");
   await sleep(700);
   await typeInto(n, "signed by the vault");
-  await p.click("css:[data-tab=logs]");
+  await p.tab("logs");
   check("its log arrives live", await p.sees("saving a note of 19 characters"));
   await sleep(400);
   shot("notes");
@@ -81,7 +81,7 @@ try {
   shot("logs");
 
   // Changing the config by clicking.
-  await p.click("css:[data-tab=workers]");
+  await p.tab("workers");
   await p.sees("Durable Object classes");
   shot("workers");
   await p.click("Add binding to unbound");
@@ -100,12 +100,12 @@ try {
   check("the binding is saved", a.workers.unbound.bindings.GREETING?.value === "hello");
   check("renaming a worker keeps its data and what points at it", a.entry === "site" && a.workers.site.objects.Notes.storageKey === "web.Notes");
   check("and the app comes back", await p.until("running", async () => /Running on port[^]*site/.test(await p.text()) && pidOf(root(), "dev.example.notes") !== undefined));
-  await p.click("css:[data-tab=storage]");
+  await p.tab("storage");
   check("with the note it had", await p.until("stored", async () => /Notes\s+site\s+1\s/.test(await p.text())));
   check("the first app never noticed", alive(pid) && pidOf(root(), "dev.example.chat") === pid);
 
   // The file as text, and a change from outside.
-  await p.click("css:[data-tab=file]");
+  await p.tab("file");
   await p.run(() => { const t = document.querySelector("textarea"); t.value = t.value.replace('"Notes"', "Notes"); t.dispatchEvent(new Event("input")); });
   check("broken JSON is explained", await p.sees("app.json, name: expected value at line 4"));
   await p.click("Discard");
@@ -120,6 +120,7 @@ try {
   await p.click("Load the new file");
 
   // A new app, and one that tries to reach the manager.
+  await p.click("Add app");
   await p.click("New app");
   await p.fill("dialog label:first-of-type input", "My First App");
   await p.fill("dialog .pick input", temp);
@@ -129,7 +130,7 @@ try {
   check("and runs as it is", await p.sees("3 running") && (await windowNamed("My First App")) !== null);
   await add(p, probe);
   await p.click("Start");
-  await p.click("css:[data-tab=logs]");
+  await p.tab("logs");
   await p.sees("probe: done");
   const log = (await p.text()).split("\n").filter((l) => l.includes("probe:"));
   check("an app's page can't call the manager", log.some((l) => l.includes("done")) && !log.some((l) => l.includes("GOT IN")), log.join(" | "));
@@ -137,9 +138,10 @@ try {
   // A crash, and closing.
   process.kill(pidOf(root(), "local.my-first-app"), "SIGKILL");
   await p.click("css:[data-app='local.my-first-app']");
-  check("a crash shows, with its reason", await p.sees("Stopped with an error") && await p.sees("signal: 9"));
+  check("a crash shows, with its reason", await p.sees("My First App stopped with an error") && await p.sees("signal: 9"));
   check("and only that app stops", alive(pid) && (await p.sees("3 running")));
   await p.click("css:[data-app='dev.example.probe']");
+  await p.tab();
   await p.click("Stop");
   await p.sees("2 running");
   check("closing the manager stops everything", await p.quit("Cell"));
@@ -147,7 +149,8 @@ try {
   p = await launch(manager, [], env);
   check("the apps that ran start again", await p.sees("2 running", 10000) || (await p.text()));
   await p.click("css:[data-app='dev.example.probe']");
-  check("the one that was stopped doesn't", await p.sees("Stopped · "));
+  check("the one that was stopped doesn't", await p.sees("isn't running"));
+  await p.tab();
   await p.click("Remove");
   await p.click("css:dialog button.main");
   check("removing an app leaves its folder", await p.until("removed", async () => !(await p.text()).includes("Probe")) && existsSync(join(probe, "app.json")));

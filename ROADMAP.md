@@ -76,6 +76,8 @@ Linux. It isn't published to npm yet.
 
 A running app shows in the manager's own window, next to the sidebar, and can move out to a window
 of its own and back. The manager has settings: where apps open, and where data and logs go.
+The app has the whole window beside the sidebar, which folds to a strip of icons. Its workers, windows
+and the rest are behind a settings button.
 
 **Works when** switching between apps and moving one in or out leaves its page and connections as
 they were, a page inside the manager can call none of its commands, and the data can move to another

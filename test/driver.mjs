@@ -40,6 +40,11 @@ export async function launch(binary, args = [], env = {}) {
         try { return await call("POST", `${s}/element/${el}/click`, {}); } catch (e) { if (i > 5) throw new Error(`can't click ${what}: ${e.message}`); await sleep(100); }
       }
     },
+    /** Opens the settings of the app that shows, at one of the tabs there. */
+    async tab(name) {
+      if (await page.run(() => !document.querySelector("#head"))) await page.click("css:[data-setup]");
+      if (name) await page.click(`css:[data-tab=${name}]`);
+    },
     /** Replaces a field's text by typing, and leaves the field. */
     async fill(q, text) {
       const el = await page.css(q);

@@ -14,13 +14,13 @@ let p;
 try {
   p = await launch(manager, [], ownWindows(join(temp, "data")));
   await p.click("Add app"); await p.fill("dialog input", chat); await p.click("Add");
-  await p.sees("Stopped · ");
+  await p.sees("isn't running");
   await p.click("Start");
   const w = await windowNamed("Chat: lobby"), pid = pidOf(C);
   await sleep(700);
   await typeInto(w, "/roll 3d1");
   const stored = join(temp, "data/apps", C, "objects/web.Room");
-  await p.click("css:[data-tab=extensions]");
+  await p.tab("extensions");
   check("an app shows that it has no extensions", await p.sees("None yet."));
 
   await p.click("Install extension"); await p.fill("dialog input", tools); await p.click("Add");

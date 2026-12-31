@@ -1,4 +1,5 @@
 // The marketplace: every source and what it has, or one app with all that it says about itself.
+import * as art from "./art.js";
 import { $, ask, button, folderForm, h, invoke } from "./dom.js";
 
 let shelves = [], kind = "all", query = "", notice = null;
@@ -6,7 +7,6 @@ let shelves = [], kind = "all", query = "", notice = null;
 let at = null;
 /** What an install is under way for. */
 let busy = null;
-const pictures = new Map();
 
 const KINDS = { all: ["All", () => true], apps: ["Apps", (x) => !x.extends], extensions: ["Extensions", (x) => x.extends] };
 const all = () => shelves.flatMap((s) => s.items);
@@ -15,12 +15,7 @@ const all = () => shelves.flatMap((s) => s.items);
 export async function load(show = "all") {
   shelves = await invoke("market");
   [at, notice, kind, query] = [null, null, show, ""];
-  for (const url of pictures.values()) URL.revokeObjectURL(url);
-  pictures.clear();
-  await Promise.all(all().filter((x) => x.icon).map(async (x) => {
-    // One that can't be read is drawn like one that isn't there.
-    try { pictures.set(x.dir, URL.createObjectURL(new Blob([await invoke("icon", { dir: x.dir })], { type: "image/png" }))); } catch (e) { console.warn(e); }
-  }));
+  await art.load(all(), true);
 }
 
 // --- What an app says about itself. The dialog before an install uses this too ---
@@ -39,15 +34,6 @@ export function facts(x, app) {
     h("dt", {}, "Network"), h("dd", {}, { public: "The public internet", all: "The internet and your local network", none: "None" }[x.network]),
     x.secrets.length > 0 && [h("dt", {}, "Asks for"), h("dd", {}, `Secrets: ${list(x.secrets)}`)],
     x.services.length > 0 && [h("dt", {}, "Runs"), h("dd", { class: "bad" }, `${list(x.services)}. A native program can do anything that you can on this computer.`)]);
-}
-
-/** Its own picture, or its first letter on a color that stays the same for it. */
-function art(x) {
-  const url = pictures.get(x.dir);
-  if (url) return h("img", { class: "art", src: url, alt: "" });
-  const letter = h("span", { class: "art", "aria-hidden": true }, [...x.name.trim()][0]?.toUpperCase() ?? "?");
-  letter.style.setProperty("--hue", [...x.id].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 360, 7));
-  return letter;
 }
 
 // --- Drawing. `does` is what the rest of the page can do ---
@@ -88,7 +74,7 @@ function askFirst(x, does) {
 function card(x, does) {
   const here = does.apps().find((a) => a.id === x.id);
   return h("article", { class: "card", "data-item": x.id },
-    art(x),
+    art.draw(x),
     h("div", {}, h("h4", {}, button(x.name, () => { at = x.dir; does.render(); }, { class: "title" })), h("small", {}, what(x, does))),
     h("p", {}, x.description),
     h("footer", {}, h("small", {}, here && h("span", { class: "tick" }, here.dir === x.dir ? "Installed" : "Another copy")), action(x, does, () => askFirst(x, does))));
@@ -145,7 +131,7 @@ function drawOne(x, does) {
   const extensions = all().filter((y) => y.extends?.app === x.id);
   return h("div", { class: "body", id: "market" },
     button("Marketplace", () => { [at, notice] = [null, null]; does.render(); }, { class: "plain back" }),
-    h("div", { class: "hero" }, art(x),
+    h("div", { class: "hero" }, art.draw(x),
       h("div", {}, h("h2", {}, x.name), h("small", {}, what(x, does)), h("p", {}, x.description)),
       h("div", { class: "buttons" }, here && button("Remove", () => does.remove(here), { class: "plain" }), action(x, does, () => install(x, does)))),
     problem(),

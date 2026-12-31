@@ -141,7 +141,7 @@ fn replace(file: &Path, bytes: &[u8]) -> Answer<()> {
     })
 }
 
-/// What an app is to other apps, from its app.json.
+/// What an app is to other apps and to lists of apps, from its app.json.
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Links {
@@ -149,12 +149,14 @@ struct Links {
     extends: Option<Extends>,
     /// What it calls of the app it extends.
     uses: Vec<String>,
+    /// Whether it has a picture of its own.
+    icon: bool,
 }
 
 impl Links {
     fn of(app: App) -> Self {
         let uses = app.uses().into_iter().map(str::to_owned).collect();
-        Self { uses, accepts: app.accepts, extends: app.extends }
+        Self { uses, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
     }
 }
 
@@ -191,8 +193,6 @@ struct Found {
     name: String,
     description: Option<String>,
     version: Option<String>,
-    /// Whether it has a picture of its own.
-    icon: bool,
     /// Whether it opens windows, so that there's something to see.
     windows: bool,
     #[serde(flatten)]
@@ -212,7 +212,6 @@ fn look(dir: PathBuf) -> Answer<Found> {
         dir,
         description: app.description.clone(),
         version: app.version.clone(),
-        icon: app.icon.is_some(),
         windows: !app.windows.is_empty(),
         id: app.id.clone(),
         name: app.name.clone(),
@@ -465,6 +464,18 @@ fn change_settings(place: Place, resume: bool, save_logs: bool, log_megabytes: u
     Ok(())
 }
 
+/// Whether the sidebar is folded to a strip. Apart from the other settings, since those take a while
+/// to read, and the page needs this one before it draws.
+#[tauri::command(async)]
+fn folded(store: State<Store>) -> bool {
+    store.get().folded
+}
+
+#[tauri::command(async)]
+fn fold(folded: bool, store: State<Store>) -> Answer<()> {
+    store.change(|s| s.folded = folded).map(drop)
+}
+
 /// Sends logs somewhere else from now on, or back to the usual folder. The files so far stay.
 #[tauri::command(async)]
 fn move_logs(dir: Option<PathBuf>, store: State<Store>, logs: State<Arc<Mutex<Logs>>>) -> Answer<()> {
@@ -651,7 +662,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             apps, look, add, create, forget, read, check, write, start, stop, open_window, windows, show_window,
             place_window, logs, memory, secrets, set_secret, delete_secret, storage, generated, pick, settings,
-            change_settings, move_storage, move_logs, reveal, market::market, market::icon, market::add_source,
+            change_settings, folded, fold, move_storage, move_logs, reveal, market::market, market::icon, market::add_source,
             market::remove_source
         ])
         .setup(|app| {

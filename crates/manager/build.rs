@@ -6,7 +6,7 @@ fn main() {
     let commands = tauri_build::AppManifest::new().commands(&[
         "apps", "look", "add", "create", "forget", "read", "check", "write", "start", "stop", "open_window",
         "windows", "show_window", "place_window", "logs", "memory", "secrets", "set_secret", "delete_secret",
-        "storage", "generated", "pick", "settings", "change_settings", "move_storage", "move_logs", "reveal",
+        "storage", "generated", "pick", "settings", "change_settings", "folded", "fold", "move_storage", "move_logs", "reveal",
         "market", "icon", "add_source", "remove_source",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands)).expect("build the manager");
