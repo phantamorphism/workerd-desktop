@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use workerd_desktop::Windows;
 use workerd_host::config::FILE;
 use workerd_host::{App, Event, Host, Status, Tools};
 
@@ -30,28 +31,29 @@ fn start(handle: &AppHandle) -> Result<(), String> {
     let programs = tools.workerd.parent().unwrap_or(&resources).to_owned();
     let app = App::load(&dir)?;
     let data = workerd_desktop::data_dir(handle, &app.id).map_err(|e| e.to_string())?;
-    let to = handle.clone();
+    let windows = Windows::new(handle, None);
+    let (to, closing) = (handle.clone(), windows.clone());
     let host = Host::new(tools, &data, move |event| match event {
         Event::Log { line, .. } => eprintln!("{}: {}", line.source, line.text),
         // Failing to start is reported below, by whoever started it.
         Event::Status { id, status: Status::Failed { reason } } if HOST.get().is_some() => {
             // This order, since closing the last window ends the app.
             fail(&to, &format!("The app stopped.\n\n{reason}"));
-            workerd_desktop::close_all(&to, &id);
+            closing.close_all(&id);
         }
         Event::Status { .. } => {}
     })?;
     let host = Arc::new(host);
-    workerd_desktop::attach(handle, &host);
+    windows.attach(&host);
     match published {
         Some(_) => host.start_published(&dir, &programs)?,
         None => host.start(&dir)?,
     };
-    let host = HOST.get_or_init(|| host);
+    let _ = HOST.set(host);
     if !app.windows.values().any(|w| w.open) {
         return Err("app.json, windows: none of them opens with the app".into());
     }
-    workerd_desktop::open_all(handle, host, &app)
+    windows.open_all(&app)
 }
 
 fn fail(handle: &AppHandle, reason: &str) {

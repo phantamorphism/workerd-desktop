@@ -1,6 +1,6 @@
 // Drives a Tauri window through WebKitWebDriver: real clicks and keys, in the app as built.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { gone, sleep, tree } from "./lib.mjs";
 
 const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
@@ -81,6 +81,13 @@ export async function launch(binary, args = [], env = {}) {
     },
   };
   return page;
+}
+
+/** A data folder for a manager whose apps open in windows of their own. */
+export function ownWindows(data) {
+  mkdirSync(data, { recursive: true });
+  writeFileSync(`${data}/settings.json`, '{ "place": "own" }');
+  return { WORKERD_DESKTOP_DATA: data };
 }
 
 const shots = process.env.SHOTS;

@@ -1,10 +1,20 @@
 //! App windows: the system webview on an app that a [`Host`] runs.
+//!
+//! Each one is a webview that sits in a window of its own, or inside the window of a program that
+//! hosts many apps, its [`Home`]. It can move between the two while it's open, and its page goes on
+//! as it was.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
+use tauri::webview::WebviewBuilder;
+use tauri::utils::config::BackgroundThrottlingPolicy;
+use tauri::window::WindowBuilder;
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Webview, WebviewUrl, WindowEvent, Wry};
 use workerd_host::config::{App, Window, is_name, is_path};
 use workerd_host::{Host, WindowCall};
 
@@ -12,7 +22,7 @@ use workerd_host::{Host, WindowCall};
 const MOST_WINDOWS: usize = 32;
 
 /// A window's label. An app's id has no `/` or `:`, so the label says whose window it is.
-pub fn label(id: &str, name: &str) -> String {
+fn label(id: &str, name: &str) -> String {
     format!("{}/{name}", id.replace('.', ":"))
 }
 
@@ -24,114 +34,465 @@ pub fn data_dir(app: &AppHandle, name: &str) -> tauri::Result<PathBuf> {
     }
 }
 
-/// Opens one of an app's windows, or brings it to the front when it's open already.
-pub fn open(handle: &AppHandle, host: &Host, app: &App, name: &str, window: &Window) -> Result<WebviewWindow, String> {
-    let label = label(&app.id, name);
-    if let Some(open) = handle.get_webview_window(&label) {
-        let _ = open.unminimize();
-        open.set_focus().map_err(|e| e.to_string())?;
-        return Ok(open);
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Place {
+    /// In the home's window.
+    Inside,
+    /// In a window of its own.
+    Own,
+}
+
+/// A program that shows apps inside its own window. Its calls come on any thread.
+pub trait Home: Send + Sync + 'static {
+    /// The label of the window that apps show in.
+    fn window(&self) -> &str;
+    /// Where a window that opens with its app goes.
+    fn place(&self, id: &str, name: &str) -> Place;
+    /// An app has other windows now, or one has a new title or place.
+    fn changed(&self, id: &str);
+    /// An app asks for a window that is inside to come to the front.
+    fn wanted(&self, id: &str, name: &str);
+    /// Someone closed the window that an app opened with, so it's back inside.
+    fn returned(&self, id: &str, name: &str);
+}
+
+/// The room that the home keeps for itself around the app, in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct Margins {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+/// An open window, for whoever lists them.
+#[derive(Debug, Clone, Serialize)]
+pub struct Opened {
+    pub name: String,
+    pub title: String,
+    pub place: Place,
+    /// Opened with the app or by the home, and not by a worker for the moment.
+    pub stays: bool,
+}
+
+#[derive(Clone)]
+struct View {
+    id: String,
+    name: String,
+    title: String,
+    size: (f64, f64),
+    /// The label of its own window, when it's in one.
+    own: Option<String>,
+    /// Opened with the app, so closing its own window puts it back inside.
+    returns: bool,
+}
+
+impl View {
+    fn place(&self) -> Place {
+        if self.own.is_some() { Place::Own } else { Place::Inside }
     }
-    let url: tauri::Url = host.window_url(&app.id, &window.path)?.parse().map_err(|e| format!("{e}"))?;
-    let origin = url.origin();
-    let mut builder = WebviewWindowBuilder::new(handle, label, WebviewUrl::External(url))
-        .title(window.title.as_ref().unwrap_or(&app.name))
-        .inner_size(window.width.unwrap_or(900).into(), window.height.unwrap_or(700).into())
-        // The page has no Tauri commands, and it can't leave its own app.
-        .on_navigation(move |to| to.origin() == origin);
-    // Every app has its own cookies and storage. They all live on 127.0.0.1, and cookies don't
-    // tell ports apart, so sharing them would show one app's cookies to another.
-    builder = separate_storage(builder, host, &app.id);
-    builder.build().map_err(|e| e.to_string())
+}
+
+struct State {
+    views: BTreeMap<String, View>,
+    /// The one view inside that can be seen. The others are hidden there, and run on.
+    shown: Option<String>,
+    margins: Margins,
+}
+
+/// The windows of every app that a host runs.
+pub struct Windows {
+    handle: AppHandle,
+    home: Option<Box<dyn Home>>,
+    host: Mutex<Weak<Host>>,
+    // Never held while Tauri is called, which may wait for the main thread.
+    state: Mutex<State>,
+    count: AtomicU64,
+}
+
+fn text(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+impl Windows {
+    pub fn new(handle: &AppHandle, home: Option<Box<dyn Home>>) -> Arc<Self> {
+        let margins = Margins { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 };
+        Arc::new(Self {
+            handle: handle.clone(),
+            home,
+            host: Mutex::default(),
+            state: Mutex::new(State { views: BTreeMap::new(), shown: None, margins }),
+            count: AtomicU64::new(0),
+        })
+    }
+
+    /// Shows the apps of this host, and lets their workers open and control their own windows,
+    /// through a windows binding.
+    pub fn attach(self: &Arc<Self>, host: &Arc<Host>) {
+        *self.host.lock().unwrap() = Arc::downgrade(host);
+        let windows = self.clone();
+        host.on_windows(move |app, call| windows.answer(app, call));
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    fn view(&self, label: &str) -> Option<View> {
+        self.state().views.get(label).cloned()
+    }
+
+    fn webview(&self, label: &str) -> Result<Webview, String> {
+        self.handle.get_webview(label).ok_or_else(|| "the window has closed".into())
+    }
+
+    /// Whatever moves windows runs on the main thread, one thing after the other.
+    fn on_main<T: Send + 'static>(self: &Arc<Self>, f: impl FnOnce(&Arc<Self>) -> Result<T, String> + Send + 'static) -> Result<T, String> {
+        let (tx, rx) = mpsc::channel();
+        let windows = self.clone();
+        self.handle
+            .run_on_main_thread(move || {
+                let _ = tx.send(f(&windows));
+            })
+            .map_err(text)?;
+        rx.recv().map_err(|_| "the program is closing".to_owned())?
+    }
+
+    fn changed(&self, id: &str) {
+        if let Some(home) = &self.home {
+            home.changed(id);
+        }
+    }
+
+    /// Opens one of an app's windows, or brings it to the front when it's open already. Without a
+    /// home, every window is one of its own.
+    pub fn open(self: &Arc<Self>, app: &App, name: &str, window: &Window, place: Place, returns: bool) -> Result<(), String> {
+        let label = label(&app.id, name);
+        if self.view(&label).is_some() {
+            return self.focus(&app.id, name);
+        }
+        let host = self.host.lock().unwrap().upgrade().ok_or("the host is closing")?;
+        let url: tauri::Url = host.window_url(&app.id, &window.path)?.parse().map_err(text)?;
+        let storage = host.state_dir(&app.id).join("webview");
+        let view = View {
+            id: app.id.clone(),
+            name: name.to_owned(),
+            title: window.title.clone().unwrap_or_else(|| app.name.clone()),
+            size: (window.width.unwrap_or(900).into(), window.height.unwrap_or(700).into()),
+            own: None,
+            returns: returns && self.home.is_some(),
+        };
+        let place = if self.home.is_some() { place } else { Place::Own };
+        self.on_main(move |windows| windows.build(label, view, url, storage, place))?;
+        self.changed(&app.id);
+        Ok(())
+    }
+
+    fn build(self: &Arc<Self>, label: String, mut view: View, url: tauri::Url, storage: PathBuf, place: Place) -> Result<(), String> {
+        if self.view(&label).is_some() {
+            return Ok(());
+        }
+        let origin = url.origin();
+        let builder = WebviewBuilder::new(&label, WebviewUrl::External(url))
+            // The page has no Tauri commands, and it can't leave its own app.
+            .on_navigation(move |to| to.origin() == origin)
+            // Like a tab in the background, and never suspended: it may hold a connection.
+            .background_throttling(BackgroundThrottlingPolicy::Throttle);
+        // Every app has its own cookies and storage. They all live on 127.0.0.1, and cookies don't
+        // tell ports apart, so sharing them would show one app's cookies to another.
+        let builder = separate_storage(builder, storage, &view.id);
+        if place == Place::Own {
+            let window = self.own_window(&label, &view)?;
+            view.own = Some(window.label().to_owned());
+            let size = window.inner_size().map_err(text)?;
+            self.state().views.insert(label.clone(), view);
+            return window.add_child(builder.auto_resize(), LogicalPosition::new(0, 0), size).map(drop).map_err(|e| {
+                self.state().views.remove(&label);
+                let _ = window.destroy();
+                e.to_string()
+            });
+        }
+        let room = self.room()?;
+        let window = self.home_window()?;
+        // Past the window's edge until it's hidden, so that it can't flash over another app.
+        let away = LogicalPosition::new(window.inner_size().map_err(text)?.width, 0);
+        let webview = window.add_child(builder.focused(false), away, room.size).map_err(text)?;
+        self.state().views.insert(label, view);
+        webview.hide().map_err(text)?;
+        self.arrange()
+    }
+
+    fn own_window(self: &Arc<Self>, label: &str, view: &View) -> Result<tauri::Window, String> {
+        // A number, because the last one may not have quite gone.
+        let own = format!("{label}:{}", self.count.fetch_add(1, Ordering::Relaxed));
+        let window = WindowBuilder::new(&self.handle, own).title(&view.title).inner_size(view.size.0, view.size.1).build().map_err(text)?;
+        let (windows, label, own) = (self.clone(), label.to_owned(), window.label().to_owned());
+        window.on_window_event(move |event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                if let Some(view) = windows.view(&label).filter(|v| v.returns && v.own.as_ref() == Some(&own)) {
+                    api.prevent_close();
+                    if windows.put_inside(&label).is_ok()
+                        && let Some(home) = &windows.home
+                    {
+                        home.returned(&view.id, &view.name);
+                    }
+                }
+            }
+            WindowEvent::Destroyed => {
+                let gone = {
+                    let mut state = windows.state();
+                    let here = state.views.get(&label).is_some_and(|v| v.own.as_ref() == Some(&own));
+                    if here { state.views.remove(&label) } else { None }
+                };
+                if let Some(view) = gone {
+                    windows.changed(&view.id);
+                }
+            }
+            _ => {}
+        });
+        Ok(window)
+    }
+
+    fn home_window(&self) -> Result<tauri::Window, String> {
+        self.home.as_ref().and_then(|h| self.handle.get_window(h.window())).ok_or_else(|| "there is no window to show apps in".into())
+    }
+
+    /// Where the app inside goes: what the home's margins leave of its window.
+    fn room(&self) -> Result<Rect, String> {
+        let window = self.home_window()?;
+        let size = window.inner_size().map_err(text)?.to_logical::<f64>(window.scale_factor().map_err(text)?);
+        let m = self.state().margins;
+        Ok(Rect {
+            position: LogicalPosition::new(m.left, m.top).into(),
+            size: LogicalSize::new((size.width - m.left - m.right).max(1.0), (size.height - m.top - m.bottom).max(1.0)).into(),
+        })
+    }
+
+    /// Puts what's inside in its place, and shows the one that is to be seen.
+    fn arrange(&self) -> Result<(), String> {
+        let room = self.room()?;
+        let (inside, shown) = {
+            let state = self.state();
+            let inside: Vec<_> = state.views.iter().filter(|(_, v)| v.own.is_none()).map(|(l, _)| l.clone()).collect();
+            (inside, state.shown.clone())
+        };
+        for label in inside {
+            // One that is on its way out needs no place.
+            let Some(webview) = self.handle.get_webview(&label) else { continue };
+            webview.set_bounds(room).map_err(text)?;
+            if shown.as_ref() == Some(&label) { webview.show() } else { webview.hide() }.map_err(text)?;
+        }
+        Ok(())
+    }
+
+    /// Call this when the home's window has a new size.
+    pub fn refit(self: &Arc<Self>) {
+        let _ = self.on_main(|windows| windows.arrange());
+    }
+
+    /// Shows one window inside the home, or none. The others there are hidden and run on.
+    pub fn show(self: &Arc<Self>, which: Option<(&str, &str)>, margins: Margins, focus: bool) -> Result<(), String> {
+        let shown = which.map(|(id, name)| label(id, name));
+        self.on_main(move |windows| {
+            let left = {
+                let mut state = windows.state();
+                state.margins = margins;
+                std::mem::replace(&mut state.shown, shown.clone()) != shown
+            };
+            windows.arrange()?;
+            let inside = shown.filter(|l| windows.view(l).is_some_and(|v| v.own.is_none()));
+            match inside {
+                Some(label) if focus => windows.webview(&label)?.set_focus().map_err(text),
+                None if left => match windows.home.as_ref().and_then(|h| windows.handle.get_webview(h.window())) {
+                    // A hidden page would keep the keyboard.
+                    Some(home) => home.set_focus().map_err(text),
+                    None => Ok(()),
+                },
+                _ => Ok(()),
+            }
+        })
+    }
+
+    /// Moves an open window to another place. Its page doesn't notice.
+    pub fn put(self: &Arc<Self>, id: &str, name: &str, place: Place) -> Result<(), String> {
+        let label = label(id, name);
+        self.on_main(move |windows| match place {
+            Place::Inside => windows.put_inside(&label),
+            Place::Own => windows.put_out(&label),
+        })
+    }
+
+    fn put_out(self: &Arc<Self>, label: &str) -> Result<(), String> {
+        let view = self.view(label).ok_or("the window isn't open")?;
+        if view.own.is_some() {
+            return self.focus(&view.id, &view.name);
+        }
+        let webview = self.webview(label)?;
+        let window = self.own_window(label, &view)?;
+        // Now, since on a Mac a window that gets a webview says that one's size for its own.
+        let size = window.inner_size().map_err(text)?;
+        webview.reparent(&window).map_err(|e| {
+            let _ = window.destroy();
+            e.to_string()
+        })?;
+        {
+            let mut state = self.state();
+            if let Some(view) = state.views.get_mut(label) {
+                view.own = Some(window.label().to_owned());
+            }
+            state.shown.take_if(|s| s == label);
+        }
+        webview.set_bounds(Rect { position: LogicalPosition::new(0, 0).into(), size: size.into() }).map_err(text)?;
+        webview.set_auto_resize(true).map_err(text)?;
+        webview.show().map_err(text)?;
+        window.set_focus().map_err(text)?;
+        webview.set_focus().map_err(text)?;
+        self.changed(&view.id);
+        Ok(())
+    }
+
+    fn put_inside(self: &Arc<Self>, label: &str) -> Result<(), String> {
+        let view = self.view(label).ok_or("the window isn't open")?;
+        let Some(own) = view.own else { return Ok(()) };
+        let webview = self.webview(label)?;
+        webview.set_auto_resize(false).map_err(text)?;
+        webview.hide().map_err(text)?;
+        webview.reparent(&self.home_window()?).map_err(text)?;
+        if let Some(view) = self.state().views.get_mut(label) {
+            view.own = None;
+        }
+        if let Some(window) = self.handle.get_window(&own) {
+            window.destroy().map_err(text)?;
+        }
+        self.arrange()?;
+        self.changed(&view.id);
+        Ok(())
+    }
+
+    /// Brings one of an app's windows to the front, wherever it is.
+    pub fn focus(&self, id: &str, name: &str) -> Result<(), String> {
+        let view = self.view(&label(id, name)).ok_or("the window isn't open")?;
+        let window = match &view.own {
+            Some(own) => self.handle.get_window(own).ok_or("the window has closed")?,
+            None => self.home_window()?,
+        };
+        let _ = window.unminimize();
+        window.set_focus().map_err(text)?;
+        if view.own.is_none()
+            && let Some(home) = &self.home
+        {
+            home.wanted(id, name);
+        }
+        Ok(())
+    }
+
+    fn close(self: &Arc<Self>, label: &str) -> Result<(), String> {
+        let label = label.to_owned();
+        self.on_main(move |windows| {
+            let view = {
+                let mut state = windows.state();
+                state.shown.take_if(|s| *s == label);
+                state.views.remove(&label)
+            };
+            let Some(view) = view else { return Ok(()) };
+            match &view.own {
+                Some(own) => windows.handle.get_window(own).map_or(Ok(()), |w| w.destroy()).map_err(text)?,
+                None => windows.webview(&label)?.close().map_err(text)?,
+            }
+            windows.changed(&view.id);
+            Ok(())
+        })
+    }
+
+    /// Opens the windows that open with the app.
+    pub fn open_all(self: &Arc<Self>, app: &App) -> Result<(), String> {
+        for (name, window) in app.windows.iter().filter(|(_, w)| w.open) {
+            let place = self.home.as_ref().map_or(Place::Own, |h| h.place(&app.id, name));
+            self.open(app, name, window, place, true)?;
+        }
+        Ok(())
+    }
+
+    pub fn close_all(self: &Arc<Self>, id: &str) {
+        let labels: Vec<_> = self.state().views.iter().filter(|(_, v)| v.id == id).map(|(l, _)| l.clone()).collect();
+        for label in labels {
+            let _ = self.close(&label);
+        }
+    }
+
+    /// An app's open windows, by name.
+    pub fn list(&self, id: &str) -> Vec<Opened> {
+        let view = |v: &View| Opened { name: v.name.clone(), title: v.title.clone(), place: v.place(), stays: v.returns };
+        self.state().views.values().filter(|v| v.id == id).map(view).collect()
+    }
+
+    fn has_focus(&self, label: &str, view: &View) -> bool {
+        let window = match &view.own {
+            Some(own) => self.handle.get_window(own),
+            None => self.home_window().ok().filter(|_| self.state().shown.as_deref() == Some(label)),
+        };
+        window.is_some_and(|w| w.is_focused().unwrap_or(false))
+    }
+
+    /// The app comes from the host, which knows who called. Every label below starts with its id, so
+    /// no call can reach another app's windows.
+    fn answer(self: &Arc<Self>, app: &App, call: WindowCall) -> Result<Value, String> {
+        let is_open = |name: &str| self.view(&label(&app.id, name)).is_some();
+        match call {
+            WindowCall::Open { name, path, title, width, height } => {
+                if !is_name(&name) || name.len() > 100 {
+                    return Err("use letters, digits, - and _ in a window's name".into());
+                }
+                if path.as_ref().is_some_and(|p| !is_path(p)) {
+                    return Err("a window's path starts with one /".into());
+                }
+                if !is_open(&name) && self.list(&app.id).len() >= MOST_WINDOWS {
+                    return Err(format!("an app can have {MOST_WINDOWS} windows open"));
+                }
+                let mut window = app.windows.get(&name).cloned().unwrap_or_else(|| Window { path: "/".into(), ..Window::default() });
+                let returns = window.open;
+                window.path = path.unwrap_or(window.path);
+                window.title = title.or(window.title);
+                window.width = width.or(window.width);
+                window.height = height.or(window.height);
+                // An app that asks for one more window gets a window.
+                self.open(app, &name, &window, Place::Own, returns)?;
+                Ok(json!(true))
+            }
+            WindowCall::Close { name } | WindowCall::Focus { name } | WindowCall::SetTitle { name, .. } if !is_open(&name) => Ok(json!(false)),
+            WindowCall::Close { name } => self.close(&label(&app.id, &name)).map(|()| json!(true)),
+            WindowCall::Focus { name } => self.focus(&app.id, &name).map(|()| json!(true)),
+            WindowCall::SetTitle { name, title } => {
+                let own = self.state().views.get_mut(&label(&app.id, &name)).and_then(|v| {
+                    v.title = title.clone();
+                    v.own.clone()
+                });
+                if let Some(window) = own.and_then(|own| self.handle.get_window(&own)) {
+                    window.set_title(&title).map_err(text)?;
+                }
+                self.changed(&app.id);
+                Ok(json!(true))
+            }
+            WindowCall::List {} => {
+                let views: Vec<_> = self.state().views.iter().filter(|(_, v)| v.id == app.id).map(|(l, v)| (l.clone(), v.clone())).collect();
+                Ok(views.iter().map(|(l, v)| json!({ "name": v.name, "title": v.title, "focused": self.has_focus(l, v) })).collect())
+            }
+        }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn separate_storage<'a>(
-    builder: WebviewWindowBuilder<'a, Wry, AppHandle>,
-    host: &Host,
-    id: &str,
-) -> WebviewWindowBuilder<'a, Wry, AppHandle> {
-    builder.data_directory(host.state_dir(id).join("webview"))
+fn separate_storage(builder: WebviewBuilder<Wry>, storage: PathBuf, _: &str) -> WebviewBuilder<Wry> {
+    builder.data_directory(storage)
 }
 
 /// macOS 14 and later. Before that, the apps in one manager share their web storage.
 #[cfg(target_os = "macos")]
-fn separate_storage<'a>(
-    builder: WebviewWindowBuilder<'a, Wry, AppHandle>,
-    _: &Host,
-    id: &str,
-) -> WebviewWindowBuilder<'a, Wry, AppHandle> {
+fn separate_storage(builder: WebviewBuilder<Wry>, _: PathBuf, id: &str) -> WebviewBuilder<Wry> {
     // FNV-1a, 128 bits: the same id gives the same store, on every run and version.
     let hash = id.bytes().fold(0x6c62272e07bb014262b821756295c58d_u128, |h, b| {
         (h ^ u128::from(b)).wrapping_mul(0x0000000001000000000000000000013b)
     });
     builder.profile_identifier(hash.to_be_bytes())
-}
-
-/// Lets workers open and control their own app's windows, through a windows binding.
-pub fn attach(handle: &AppHandle, host: &Arc<Host>) {
-    let (handle, to) = (handle.clone(), Arc::downgrade(host));
-    host.on_windows(move |app, call| {
-        let host = to.upgrade().ok_or("the host is closing")?;
-        answer(&handle, &host, app, call)
-    });
-}
-
-/// The app comes from the host, which knows who called. Every label below starts with its id, so no
-/// call can reach another app's windows.
-fn answer(handle: &AppHandle, host: &Host, app: &App, call: WindowCall) -> Result<Value, String> {
-    let prefix = label(&app.id, "");
-    let find = |name: &str| handle.get_webview_window(&label(&app.id, name));
-    let done = |r: tauri::Result<()>| r.map(|()| json!(true)).map_err(|e| e.to_string());
-    match call {
-        WindowCall::Open { name, path, title, width, height } => {
-            if !is_name(&name) || name.len() > 100 {
-                return Err("use letters, digits, - and _ in a window's name".into());
-            }
-            if path.as_ref().is_some_and(|p| !is_path(p)) {
-                return Err("a window's path starts with one /".into());
-            }
-            let count = handle.webview_windows().keys().filter(|l| l.starts_with(&prefix)).count();
-            if find(&name).is_none() && count >= MOST_WINDOWS {
-                return Err(format!("an app can have {MOST_WINDOWS} windows open"));
-            }
-            let mut window = app.windows.get(&name).cloned().unwrap_or_else(|| Window { path: "/".into(), ..Window::default() });
-            window.path = path.unwrap_or(window.path);
-            window.title = title.or(window.title);
-            window.width = width.or(window.width);
-            window.height = height.or(window.height);
-            open(handle, host, app, &name, &window).map(|_| json!(true))
-        }
-        WindowCall::Close { name } => find(&name).map_or(Ok(json!(false)), |w| done(w.close())),
-        WindowCall::Focus { name } => find(&name).map_or(Ok(json!(false)), |w| {
-            let _ = w.unminimize();
-            done(w.set_focus())
-        }),
-        WindowCall::SetTitle { name, title } => find(&name).map_or(Ok(json!(false)), |w| done(w.set_title(&title))),
-        WindowCall::List {} => {
-            let mut all: Vec<_> = handle.webview_windows().into_iter().filter_map(|(l, w)| Some((l.strip_prefix(&prefix)?.to_owned(), w))).collect();
-            all.sort_by(|a, b| a.0.cmp(&b.0));
-            Ok(all
-                .into_iter()
-                .map(|(name, w)| json!({ "name": name, "title": w.title().unwrap_or_default(), "focused": w.is_focused().unwrap_or(false) }))
-                .collect())
-        }
-    }
-}
-
-/// Opens the windows that open with the app.
-pub fn open_all(handle: &AppHandle, host: &Host, app: &App) -> Result<(), String> {
-    for (name, window) in app.windows.iter().filter(|(_, w)| w.open) {
-        open(handle, host, app, name, window)?;
-    }
-    Ok(())
-}
-
-pub fn close_all(handle: &AppHandle, id: &str) {
-    let prefix = label(id, "");
-    for (label, window) in handle.webview_windows() {
-        if label.starts_with(&prefix) {
-            let _ = window.destroy();
-        }
-    }
 }

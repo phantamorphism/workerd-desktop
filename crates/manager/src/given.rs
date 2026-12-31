@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, EventTarget, Manager};
 use tauri_plugin_dialog::DialogExt;
-use workerd_host::{App, Host, Status};
+use workerd_desktop::Windows;
+use workerd_host::{App, Status};
 
-use crate::{Answer, Entry, Registry, add, folder, run};
+use crate::{Answer, Entry, Hosting, MAIN, Registry, add, folder, run};
 
 const SOCKET: &str = "manager.sock";
 
@@ -29,10 +30,9 @@ pub fn listed(handle: &AppHandle, dir: &Path) -> Answer<Entry> {
 /// Selects the app and runs it, or brings its windows to the front if it runs already.
 fn show(handle: &AppHandle, dir: &Path) -> Answer<()> {
     let entry = listed(handle, dir)?;
-    handle.emit_to("main", "given", &entry.id).map_err(|e| e.to_string())?;
-    let host = handle.state::<Arc<Host>>();
-    if let Status::Running { .. } = host.status(&entry.id) {
-        return workerd_desktop::open_all(handle, &host, &App::load(&entry.dir)?);
+    handle.emit_to(EventTarget::webview(MAIN), "given", &entry.id).map_err(|e| e.to_string())?;
+    if let Status::Running { .. } = handle.state::<Hosting>().get().status(&entry.id) {
+        return handle.state::<Arc<Windows>>().open_all(&App::load(&entry.dir)?);
     }
     run(handle, &entry)?;
     handle.state::<Registry>().set_on(&entry.id, true)
@@ -83,7 +83,7 @@ fn answer(handle: &AppHandle, mut stream: UnixStream) -> std::io::Result<()> {
     let mut line = String::new();
     BufReader::new(&stream).read_line(&mut line)?;
     let dir: Option<PathBuf> = serde_json::from_str(&line)?;
-    if let Some(main) = handle.get_webview_window("main") {
+    if let Some(main) = handle.get_window(MAIN) {
         let _ = main.unminimize();
         let _ = main.set_focus();
     }

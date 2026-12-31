@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { cpSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, shot, windowNamed, x } from "./driver.mjs";
+import { launch, ownWindows, shot, windowNamed, x } from "./driver.mjs";
 import { check, finish, gone, sleep, temp, tree } from "./lib.mjs";
 
 const env = { WORKERD_DESKTOP_DATA: join(temp, "data") }, manager = resolve("target/debug/manager");
@@ -21,21 +21,26 @@ writeFileSync(hello, `const name: string = "one file";\nexport default { fetch: 
 cpSync("examples/chat", copy, { recursive: true });
 
 let p;
+/** The manager shows this app's page inside it. */
+const inside = (name) => p.until(name, () => p.run((name) => document.querySelector("main h2")?.textContent === name && [...document.querySelectorAll("#head button")].some((b) => b.textContent === "Open in new window") && document.querySelector("#stage")?.childElementCount === 0, name), 15000);
 try {
   p = await launch(manager, [resolve("examples/chat")], env);
-  check("the manager opens with the app running", await p.sees("Running on port", 15000) && (await windowNamed("Chat: lobby")) !== null);
+  check("the manager opens with the app running", await p.sees("Running on port", 15000) && await inside("Chat") && windows("Chat: lobby") === 0);
   shot("open-new");
 
   let c = cli("examples/notes");
   check("an app given later goes to the same manager", (await c.code) === 0 && await p.sees("2 running") && managers() === 1, c.log.trim().split("\n").at(-1));
-  check("in its own window", (await windowNamed("Notes")) !== null);
-  check("and the manager shows it", await p.until("selected", async () => (await p.run(() => document.querySelector("main h2, main h1")?.textContent ?? "")).includes("Notes")) || (await p.text()));
+  check("which shows it", await inside("Notes") || (await p.text()));
   shot("open-second");
   c = cli("examples/notes");
-  check("given again, it stays as it is", (await c.code) === 0 && windows("Notes") === 1 && await p.sees("2 running"), c.log.trim().split("\n").at(-1));
+  check("given again, it stays as it is", (await c.code) === 0 && await inside("Notes") && await p.sees("2 running"), c.log.trim().split("\n").at(-1));
+  await p.click("Open in new window");
+  await windowNamed("Notes");
+  c = cli("examples/notes");
+  check("also in a window of its own", (await c.code) === 0 && windows("Notes") === 1 && x("getactivewindow") === (await windowNamed("Notes")), c.log.trim().split("\n").at(-1));
 
   c = cli(hello);
-  check("a single file runs", (await c.code) === 0 && await p.sees("3 running") && (await windowNamed("hello")) !== null, c.log.trim().split("\n").at(-1));
+  check("a single file runs", (await c.code) === 0 && await p.sees("3 running") && await inside("hello"), c.log.trim().split("\n").at(-1));
   await sleep(700);
   shot("open-file");
   c = cli(copy);
@@ -54,6 +59,7 @@ try {
   const code = await c.code;
   check("closing it ends the command, and leaves nothing", code === 0 && all.length >= 3 && await gone(all), `code ${code}, ${all.length} processes`);
 
+  Object.assign(env, ownWindows(join(temp, "own")));
   for (const args of [[hello, "--standalone"], [hello]]) {
     c = cli(...args);
     check(`${args.length > 1 ? "a file runs by itself" : "or in a new manager"}`, (await windowNamed("hello", 20000)) !== null, "");

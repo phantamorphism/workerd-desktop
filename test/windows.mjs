@@ -1,7 +1,7 @@
 // Milestone 4: workers open and control their own app's windows. Run it with test/ui.sh.
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, shot, typeInto, windowNamed, x } from "./driver.mjs";
+import { launch, ownWindows, shot, typeInto, windowNamed, x } from "./driver.mjs";
 import { check, finish, sleep, temp } from "./lib.mjs";
 
 // An app that runs whatever window calls it's sent, on a port that this test can reach.
@@ -27,7 +27,7 @@ const shown = (name) => windowNamed(name, 300).then((w) => w !== null);
 
 let p;
 try {
-  p = await launch(resolve("target/debug/manager"), [], { WORKERD_DESKTOP_DATA: join(temp, "data") });
+  p = await launch(resolve("target/debug/manager"), [], ownWindows(join(temp, "data")));
   const one = app(1, 8931), two = app(2, 8932);
   for (const { dir } of [one, two]) { await add(p, dir); await p.click("Start"); await p.sees("Running on port"); }
   check("windows marked to open do, and the others don't", (await windowNamed("App 1")) && !(await shown("Settings 1")));

@@ -3,7 +3,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { shot, windowNamed, x } from "./driver.mjs";
+import { ownWindows, shot, windowNamed, x } from "./driver.mjs";
 import { check, finish, gone, sleep, temp, tree } from "./lib.mjs";
 
 const home = join(temp, "home"), project = join(temp, "project");
@@ -17,7 +17,7 @@ const packed = readdirSync("dist/npm").filter((f) => f.endsWith(".tgz")).map((f)
 execFileSync("npm", ["install", "--no-audit", "--no-fund", "--loglevel", "error", ...packed], { cwd: project, stdio: "inherit" });
 
 for (const [args, title, manager] of [[["."], "Npm", true], [["hello.ts"], "hello", true], [[".", "--standalone"], "Npm", false]]) {
-  const p = spawn("npx", ["--no-install", "workerd-desktop", ...args], { cwd: project, env: { ...process.env, HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
+  const p = spawn("npx", ["--no-install", "workerd-desktop", ...args], { cwd: project, env: { ...process.env, ...ownWindows(join(home, "data")), HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
   p.log = "";
   p.stderr.on("data", (d) => (p.log += d));
   const code = new Promise((r) => p.on("exit", r));

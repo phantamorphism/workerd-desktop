@@ -9,7 +9,7 @@ workflows with one app format:
 - **Single app:** publish one app as its own desktop app.
 - **General purpose:** a running app that you deploy things into and install extensions in.
 
-**Where it stands:** all seven are done on Linux. The manager has opened on a Mac, and nothing else
+**Where it stands:** all eight are done on Linux. The manager has opened on a Mac, and nothing else
 has been tried there. Nothing has been deployed to a real Cloudflare account, only to `wrangler dev`.
 
 Each milestone is done when its "works when" line is true and a test in this repo shows it.
@@ -71,6 +71,22 @@ npm brings the programs ready-made, so another project's README can say `npx wor
 **Works when** the packages, installed in an empty project, run a folder, a file and a standalone app,
 a second command goes to the manager that's open, and nothing is left running afterwards. Done on
 Linux. It isn't published to npm yet.
+
+## 8. Apps inside the manager, and its settings
+
+A running app shows in the manager's own window, next to the sidebar, and can move out to a window
+of its own and back. The manager has settings: where apps open, and where data and logs go.
+
+**Works when** switching between apps and moving one in or out leaves its page and connections as
+they were, a page inside the manager can call none of its commands, and the data can move to another
+folder and still be there.
+
+## Next
+
+- **A place to get apps and extensions** in the manager, starting with the ones in `examples`, with
+  room for more sources. A page like this one is an entry in `PAGES` in `crates/manager/ui/main.js`.
+- **Plugins for the manager** that bring services which any app can bind to, such as an object store
+  or a mounted folder.
 
 ## Later
 

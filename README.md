@@ -36,6 +36,20 @@ npx github:phantamorphism/workerd-desktop .      # npm 12 also wants --allow-git
   the file and open the folder.
 - **Standalone data is separate.** An app has one set of data in the manager, and another by itself.
 
+## The manager
+
+- **Apps run inside it.** Pick one in the sidebar to see it. The others go on as they were, with
+  their pages and connections.
+- **Open in new window** moves an app's window out of the manager without loading its page again. Closing that
+  window, or **Bring back inside**, puts it back. The app runs either way.
+- **Windows that a worker opens** get a window of their own.
+- **Settings** says where apps open, where their data and logs go, and which workerd runs them. It
+  can move the data to another folder: the apps stop for that, and start again.
+- **Logs** are saved in one file for each app, in `~/Library/Logs/workerd-manager` on a Mac and
+  `~/.local/share/workerd-manager/logs` on Linux.
+
+Closing the manager stops its apps. Those that ran start again with it, unless Settings says not to.
+
 ## An app
 
 ```json
@@ -180,9 +194,11 @@ manager or shell (Tauri) -- supervisor -- workerd, app 1 -- its native services
 - **The supervisor** is the same program run a second time. If the window's process dies, its stdin
   closes and it stops everything, so nothing is left behind.
 - **Data** is in `~/Library/Application Support/workerd-manager/apps/<id>` on a Mac and
-  `~/.local/share/workerd-manager/apps/<id>` on Linux. An app run on its own has its own folder there.
+  `~/.local/share/workerd-manager/apps/<id>` on Linux, unless the manager's settings name another folder. An app run on its own has its own folder there.
 - **An app's port** only answers its own windows. Each launch has a new session that the windows
   carry in a cookie, and every app has its own cookie store.
+- **An app inside the manager** is a webview of its own over the manager's page, not a frame in it.
+  Tauri's commands are allowed for the manager's page by name, so an app can call none of them.
 
 ## Use it as a library
 
@@ -197,6 +213,9 @@ let id = host.start("examples/notes".as_ref())?;   // others keep running
 let url = host.window_url(&id, "/")?;
 host.stop(&id);
 ```
+
+`workerd_desktop::Windows` shows a host's apps in windows. Give it a `Home` to show them inside a
+window of yours, as `crates/manager` does.
 
 ## In this repo
 
@@ -224,6 +243,7 @@ npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler 
 - An extension and its app call each other with `fetch`. WebSockets and RPC don't cross between them.
 - Anything that an extension's workers can reach themselves, such as the internet, is up to its own
   `app.json`. The manager shows it before installing.
+- Several webviews in one window is a feature that Tauri still calls unstable, so its API may change.
 - Changing a worker's code needs a restart of that app.
 - Before macOS 14, the apps in one manager share their web storage.
 - Windows, the operating system, isn't supported yet.
