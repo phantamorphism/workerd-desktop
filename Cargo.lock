@@ -425,6 +425,7 @@ name = "cell-desktop"
 version = "0.1.0"
 dependencies = [
  "cell-host",
+ "objc2-app-kit",
  "serde",
  "serde_json",
  "tauri",
