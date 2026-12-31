@@ -56,9 +56,10 @@ export function choose(key, value, options, set, { label, ...props }) {
     const b = at.getBoundingClientRect(), { offsetWidth: w, offsetHeight: tall } = list;
     const under = b.bottom + BESIDE, over = b.top - BESIDE - tall, last = innerHeight - EDGE - tall;
     list.style.left = `${Math.max(EDGE, Math.min(b.left, innerWidth - EDGE - w))}px`;
-    list.style.top = `${under <= last ? under : over >= EDGE ? over : Math.max(EDGE, last)}px`;
+    list.style.top = `${Math.max(EDGE, under <= last ? under : over < EDGE ? last : Math.min(over, last))}px`;
   };
   const show = () => {
+    typed = "";
     // Safari doesn't focus a button that's clicked, and closing gives the focus back to what had it.
     at.focus({ preventScroll: true });
     list.showPopover();

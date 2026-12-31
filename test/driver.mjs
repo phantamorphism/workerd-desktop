@@ -66,7 +66,7 @@ export async function launch(binary, args = [], env = {}) {
     /** Chooses the kind of a binding, by its name in the list. */
     async kind(binding, name) {
       await page.click(`css:.choose[data-key='${binding}/kind']`);
-      const el = await find("xpath", `//*[@role="option"][b=${lit(name)}]`);
+      const el = await find("xpath", `//*[@data-for="${binding}/kind"]/*[b=${lit(name)}]`);
       await call("POST", `${s}/element/${el}/click`, {});
       await sleep(80);
     },

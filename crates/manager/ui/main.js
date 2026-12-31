@@ -168,15 +168,15 @@ const head = (cls, ...names) => h("div", { class: `row ${cls} head` }, names.map
 
 /** The kinds of binding, each with what it is for someone who sees it for the first time. */
 const KINDS = {
-  object: { name: "Durable Object", says: "A class whose objects remember things, each with its own storage, such as one for each chat room. Points to a class in this app." },
-  worker: { name: "Worker", says: "Another worker of this app, which this one can send requests to." },
-  service: { name: "Service", says: "A program that runs on your computer beside the app. Add it in the Services tab first." },
-  bucket: { name: "Bucket", says: "A place to keep files, such as pictures. Type a name for it, like photos, and Cell makes it." },
-  secret: { name: "Secret", says: "A password or key that stays out of app.json. Type a name for it here, and its value in the Secrets tab." },
-  windows: { name: "App windows", says: "Lets the worker open, close and rename this app's windows." },
-  extensions: { name: "Extensions", says: "What extensions add to this app. Points to a place for them, from the Extensions tab." },
-  offered: { name: "From the app it extends", says: "Only for an extension: something that the app it extends lets it use. Type the name which that app gave it." },
-  value: { name: "Value", says: "A fixed setting, such as a number or some text. Type it here." },
+  object: { name: "Durable Object", says: "Something with saved data of its own, such as a chat room." },
+  worker: { name: "Worker", says: "Another worker of this app, to send requests to." },
+  service: { name: "Service", says: "A program that runs beside the app, from the Services tab." },
+  bucket: { name: "Bucket", says: "A place for files. Type a name, like photos, and Cell makes it." },
+  secret: { name: "Secret", says: "A password or key. Type its name here, and its value under Secrets." },
+  windows: { name: "App windows", says: "Lets the worker open, close and retitle this app's windows." },
+  extensions: { name: "Extensions", says: "What extensions add to this app, at a point from the Extensions tab." },
+  offered: { name: "From the app it extends", says: "For an extension: something that its app lets it use, by name." },
+  value: { name: "Value", says: "A fixed setting, such as a number or some text." },
 };
 
 function bindingRow(app, worker, name, b) {
@@ -394,7 +394,9 @@ function letGo() {
   release = setTimeout(() => { const waiting = held ?? []; held = null; for (const draw of waiting) draw(); });
 }
 addEventListener("pointerdown", () => { held ??= new Set(); clearTimeout(release); release = setTimeout(letGo, 1500); }, true);
-for (const e of ["pointerup", "pointercancel", "change"]) addEventListener(e, letGo, true);
+for (const e of ["pointerup", "pointercancel"]) addEventListener(e, letGo, true);
+// A <select> may keep the release to itself. A text field changes when the press leaves it, and the button is still down then.
+addEventListener("change", (e) => e.target.matches("select") && letGo(), true);
 const waits = (draw) => { held?.add(draw); return held !== null; };
 
 /** Each extension under the app it extends, where that one is here. */
