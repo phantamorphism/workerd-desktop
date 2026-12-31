@@ -56,13 +56,21 @@ try {
   await typeInto(w, "typed by hand");
   shot("chat");
   await p.tab("storage");
-  check("its storage shows the object", await p.sees("web.Room") && /Room\s+web\s+1\s+\d+ KB/.test(await p.text()));
+  check("its storage shows the object", await p.sees("web.Room") && /Room\s+web\s+1\s+\d+\sKB/.test(await p.text()));
 
   check("a long name there stays whole", await p.run(() => {
     const name = document.querySelector("td code");
     name.textContent = "CollaborativeDocumentWithHistory";
     name.closest("tr").querySelector(".path code").textContent = "/a/folder/with/a/long/name".repeat(6);
     return name.getClientRects().length === 1;
+  }));
+  // Also in a box that is far too narrow for it.
+  check("a size stays on one line", await p.run(() => {
+    const cell = document.querySelectorAll("td.num")[1], range = document.createRange();
+    const lines = () => { range.selectNodeContents(cell); return new Set([...range.getClientRects()].map((r) => r.top)).size; };
+    const inTable = lines();
+    cell.style.cssText = "display:block;width:10px";
+    return inTable === 1 && lines() === 1 && /^\d+\sKB$/.test(cell.textContent);
   }));
   shot("storage");
 

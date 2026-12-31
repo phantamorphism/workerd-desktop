@@ -24,7 +24,8 @@ export const button = (label, onclick, props = {}) => h("button", { type: "butto
 /** A button with only a drawing on it. Its name shows when the mouse rests there. */
 export const glyph = (icon, label, onclick, props = {}) => h("button", { type: "button", class: "glyph", title: label, "aria-label": label, onclick, ...props }, h("i", { class: `icon ${icon}` }));
 export const field = (label, input) => h("label", {}, h("span", {}, label), input);
-export const bytes = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(1)} GB`;
+/** The space doesn't break, so that a number and its unit stay on one line. */
+export const bytes = (n) => n < 1024 ? `${n}\u00a0B` : n < 1048576 ? `${Math.round(n / 1024)}\u00a0KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)}\u00a0MB` : `${(n / 1073741824).toFixed(1)}\u00a0GB`;
 
 // --- Dialogs ---
 
