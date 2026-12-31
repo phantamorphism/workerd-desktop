@@ -7,7 +7,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-use crate::config::{Access, App, Binding, Network};
+use crate::config::{Access, Added, App, Binding, Bucket, Gives, Network};
 
 /// Where the environment carries a secret to workerd.
 pub fn secret_variable(name: &str) -> String {
@@ -90,9 +90,21 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path) -> Result<PathBu
     fs::write(out.join(".windows.js"), include_str!("../../../packages/sdk/windows.desktop.js")).map_err(io)?;
     fs::write(out.join(".extensions.js"), include_str!("../../../packages/sdk/extensions.desktop.js")).map_err(io)?;
     fs::write(out.join(".offered.js"), include_str!("../../../packages/sdk/offered.js")).map_err(io)?;
+    fs::write(out.join(".added.js"), include_str!("../../../packages/sdk/added.js")).map_err(io)?;
     let file = out.join(CONFIG);
     fs::write(&file, config(app)).map_err(io)?;
     Ok(file)
+}
+
+/// Where something that an extension adds is: `<extension>/<kind>/<name>`.
+fn at(a: &Added) -> String {
+    format!("{}/{}", a.from, a.name)
+}
+
+/// The service in an extension that a kind kept in one of its buckets goes to. Workers have no dot in
+/// their names.
+pub(crate) fn bucket_call(bucket: &str) -> String {
+    format!("bucket.{bucket}")
 }
 
 fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
@@ -104,9 +116,14 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
         Binding::Worker(target) => format!("service = {}", quote(&format!("worker/{target}"))),
         Binding::Service(target) => format!("service = {}", quote(&format!("service/{target}"))),
         Binding::Bucket(bucket) => {
-            let props = quote(&serde_json::json!({ "bucket": bucket }).to_string());
-            format!("r2Bucket = (name = {}, props = (json = {props}))", quote(&format!("host/bucket/{bucket}")))
+            let (name, r2) = match bucket {
+                Bucket::Own(name) => (name, format!("host/bucket/{name}")),
+                Bucket::Added(a) => (&a.name, format!("host/bucket/{}", at(a))),
+            };
+            let props = quote(&serde_json::json!({ "bucket": name }).to_string());
+            format!("r2Bucket = (name = {}, props = (json = {props}))", quote(&r2))
         }
+        Binding::Added(a) => format!("service = {}", quote(&format!("host/added/{}", at(a)))),
         Binding::Extensions(point) => {
             format!("service = (name = {}, entrypoint = \"Extensions\")", quote(&format!("host/extensions/{point}")))
         }
@@ -168,7 +185,12 @@ fn config(app: &App) -> String {
         gate.push(text("OPEN", "yes"));
     }
     gate.extend(app.callable().iter().map(|w| service(&format!("call/{w}"), &format!("worker/{w}"))));
+    gate.extend(app.kinds.values().filter_map(|k| k.bucket.as_ref()).map(|b| service(&format!("call/{}", bucket_call(b)), &format!("host/files/{b}"))));
     host("gate", ".gate.js", gate);
+    let added = app.added();
+    for a in added.iter().map(|(a, _)| a).collect::<std::collections::BTreeSet<_>>() {
+        host(&format!("host/added/{}", at(a)), ".added.js", vec![service("HOST", "host"), text("AT", &at(a))]);
+    }
     if app.uses_windows() {
         host("host/windows", ".windows.js", vec![service("HOST", "host")]);
     }
@@ -184,19 +206,21 @@ fn config(app: &App) -> String {
     for name in app.services.keys() {
         writeln!(s, "    (name = {}, external = (http = ())),", quote(&format!("service/{name}"))).unwrap();
     }
-    // workerd's own R2, which keeps the files in a folder. Each bucket has one, so each has a folder.
-    for bucket in app.buckets() {
+    // workerd's own R2, over whatever keeps the files: a folder, one for each bucket, or an extension.
+    let own = app.buckets().into_iter().map(|b| (b.to_owned(), format!("host/files/{b}")));
+    let others = added.iter().filter(|(_, gives)| *gives == Gives::Bucket).map(|(a, _)| (at(a), format!("host/added/{}", at(a))));
+    for (bucket, files) in own.chain(others) {
         writeln!(
             s,
             "    (name = {}, worker = (\n      modules = [(name = \"r2.js\", bundled = \"/workerd/r2.js\")],\n      \
-             compatibilityDate = \"2026-12-01\",\n      bindings = [{}],\n    )),\n    \
-             (name = {}, bucket = (path = {}, localDisk = \"buckets\")),",
+             compatibilityDate = \"2026-12-01\",\n      bindings = [{}],\n    )),",
             quote(&format!("host/bucket/{bucket}")),
-            service("BLOBS", &format!("host/files/{bucket}")),
-            quote(&format!("host/files/{bucket}")),
-            quote(bucket),
+            service("BLOBS", &files),
         )
         .unwrap();
+    }
+    for bucket in app.buckets() {
+        writeln!(s, "    (name = {}, bucket = (path = {}, localDisk = \"buckets\")),", quote(&format!("host/files/{bucket}")), quote(bucket)).unwrap();
     }
     if !app.buckets().is_empty() {
         s += "    (name = \"buckets\", disk = (writable = true)),\n";

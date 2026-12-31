@@ -59,6 +59,13 @@
       "description": "Names the app's data and secrets, so it never changes once people use the app.",
       "type": "string"
     },
+    "kinds": {
+      "description": "Makes this an extension of Cell itself: kinds of binding that any app can choose while this runs.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Kind"
+      }
+    },
     "name": {
       "type": "string"
     },
@@ -127,6 +134,25 @@
         }
       ]
     },
+    "Added": {
+      "description": "Something of a kind that an extension adds.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "description": "The extension's id and its kind, like `dev.example.store/bucket`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Which one. Apps that give the same name share it.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "name"
+      ]
+    },
     "Addition": {
       "description": "One thing that an extension adds.",
       "type": "object",
@@ -191,16 +217,29 @@
           ]
         },
         {
-          "description": "A bucket for files, by its name in this app. A worker sees what an R2 binding gives it.",
+          "description": "A bucket for files. A worker sees what an R2 binding gives it.",
           "type": "object",
           "properties": {
             "bucket": {
-              "type": "string"
+              "$ref": "#/$defs/Bucket"
             }
           },
           "additionalProperties": false,
           "required": [
             "bucket"
+          ]
+        },
+        {
+          "description": "Something else that an extension of Cell adds, to `fetch()`.",
+          "type": "object",
+          "properties": {
+            "added": {
+              "$ref": "#/$defs/Added"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "added"
           ]
         },
         {
@@ -268,6 +307,18 @@
         }
       ]
     },
+    "Bucket": {
+      "anyOf": [
+        {
+          "description": "This app's own, by its name.",
+          "type": "string"
+        },
+        {
+          "description": "One that an extension keeps, which other apps can use too.",
+          "$ref": "#/$defs/Added"
+        }
+      ]
+    },
     "Extends": {
       "type": "object",
       "properties": {
@@ -285,6 +336,58 @@
       "additionalProperties": false,
       "required": [
         "app"
+      ]
+    },
+    "Gives": {
+      "description": "What the worker with the binding sees.",
+      "oneOf": [
+        {
+          "description": "An R2 bucket. The extension's worker answers for the objects in it, over the HTTP that workerd\ndescribes at `ClusterBucket` in workerd.capnp, at `/<name>/<key>`.",
+          "type": "string",
+          "const": "bucket"
+        },
+        {
+          "description": "Something to `fetch()`. The extension's worker gets the request at `/<name>/...`.",
+          "type": "string",
+          "const": "fetch"
+        }
+      ]
+    },
+    "Kind": {
+      "description": "A kind of binding that an extension adds to Cell. Every app that gives the same name gets the same thing.",
+      "type": "object",
+      "properties": {
+        "about": {
+          "description": "What it is, in a sentence, for whoever chooses from the list.",
+          "type": "string"
+        },
+        "bucket": {
+          "description": "In place of a worker, for a kind that gives a bucket: a bucket of this extension that holds them all.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gives": {
+          "$ref": "#/$defs/Gives"
+        },
+        "name": {
+          "description": "What the list of kinds calls it.",
+          "type": "string"
+        },
+        "worker": {
+          "description": "The worker of this extension that answers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "about",
+        "gives"
       ]
     },
     "Network": {

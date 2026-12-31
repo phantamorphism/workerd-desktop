@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::build;
-use crate::config::{Access, App, Binding, FILE, Network, Worker};
+use crate::config::{Access, App, Binding, Bucket, FILE, Network, Worker};
 
 #[derive(Debug, Serialize)]
 pub struct Project {
@@ -34,6 +34,14 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     let app = App::load(dir)?;
     if let Some(e) = &app.extends {
         return Err(format!("{} is an extension of {}. Apps are deployed without extensions", app.name, e.app));
+    }
+    if !app.kinds.is_empty() {
+        return Err(format!("{} is an extension of Cell. Apps are deployed without extensions", app.name));
+    }
+    for (name, w) in &app.workers {
+        if let Some((key, _)) = w.bindings.iter().find(|(_, b)| matches!(b, Binding::Added(_))) {
+            return Err(format!("{FILE}, workers.{name}.bindings.{key}: what an extension of Cell adds isn't there, except buckets"));
+        }
     }
     let io = |e: std::io::Error| format!("{}: {e}", out.display());
     fs::create_dir_all(out).map_err(io)?;
@@ -97,8 +105,8 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
         }
     }
     let used: BTreeSet<String> = scripts.values().flat_map(|s| s.config["r2_buckets"].as_array().into_iter().flatten()).filter_map(|b| b["bucket_name"].as_str().map(str::to_owned)).collect();
-    if let Some(long) = used.iter().find(|n| n.len() > 63) {
-        return Err(format!("{long} is too long for a bucket's name. Use a shorter id in {FILE}, or a shorter name for the bucket"));
+    if let Some(name) = used.iter().find(|n| !(3..=63).contains(&n.len())) {
+        return Err(format!("R2 has no bucket called {name}: names there have 3 to 63 letters. Change the bucket's name in {FILE}, or the app's id"));
     }
     let (configs, circle) = order(&scripts);
     if circle {
@@ -107,9 +115,13 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     Ok(Project { configs: configs.iter().map(|n| format!("{n}.jsonc")).collect(), entry: base, secrets, buckets: used.into_iter().collect(), notes })
 }
 
-/// Buckets belong to the whole account there, so the app's id is in the name.
-fn bucket_name(app: &App, bucket: &str) -> String {
-    format!("{}-{bucket}", app.id.replace('.', "-"))
+/// Buckets belong to the whole account there, so the app's id is in the name of its own. One that apps
+/// share here has the same name for all of them there.
+fn bucket_name(app: &App, bucket: &Bucket) -> String {
+    match bucket {
+        Bucket::Own(name) => format!("{}-{name}", app.id.replace('.', "-")),
+        Bucket::Added(a) => a.name.clone(),
+    }
 }
 
 fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn(&str) -> String, host: &str) -> Script {
@@ -139,7 +151,7 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
             Binding::Bucket(bucket) => buckets.push(json!({ "binding": key, "bucket_name": bucket_name(app, bucket) })),
             Binding::Windows(_) => service(host.to_owned(), Some("Windows")),
             Binding::Extensions(_) => service(host.to_owned(), Some("Extensions")),
-            Binding::Offered(_) => unreachable!("only extensions have these"),
+            Binding::Offered(_) | Binding::Added(_) => unreachable!("refused before"),
             // The same name in env, so the code reads it the same way.
             Binding::Secret(_) => secrets.push(key.clone()),
             Binding::Value(v) => drop(vars.insert(key.clone(), v.clone())),

@@ -266,6 +266,42 @@ try {
   check("files survive a restart", (await read("kept")).equals(big));
   check("and are in the app's own folder", existsSync(join(temp, "buckets", B, "buckets/files/blobs")));
 
+  // The same questions to buckets that an extension keeps, and two apps with one of them.
+  const S = "examples/shared-bucket", from = "dev.example.shared-bucket/bucket", one10 = "dev.example.shares1", two10 = "dev.example.shares2";
+  const shares = (id, change = () => {}) => { const dir = join(temp, id); cpSync("test/bucket", dir, { recursive: true }); const a = JSON.parse(readFileSync(join(dir, "app.json")));
+    a.id = id; for (const [k, name] of [["FILES", "photos"], ["OTHER", "other"]]) a.workers.web.bindings[k].bucket = { from, name }; change(a); writeFileSync(join(dir, "app.json"), JSON.stringify(a)); return dir; };
+  await h.start(shares(one10));
+  const first = await at10(one10), putTo = (at, name, body) => fetch(`${at}/${name}`, { method: "PUT", body });
+  check("an app starts without the extension that it uses", (await putTo(first, "early", "x")).status === 500 && JSON.stringify(await h.ask(`logs ${one10}`)).includes("comes from the extension dev.example.shared-bucket, which isn't running"));
+  r = await h.start(S);
+  check("an extension of Cell starts", r.status?.state === "running", r.error);
+  const there = await buckets(first);
+  check("a bucket from an extension does what R2 does, with no restart", there.length === 0, there.join("\n"));
+  await h.start(shares(two10));
+  const second = await at10(two10);
+  await putTo(first, "from one", big);
+  check("two apps with the same bucket share the files", Buffer.from(await (await fetch(`${second}/from%20one`)).arrayBuffer()).equals(big));
+  check("an app's own bucket isn't among them", (await fetch(`${o}/from%20one`)).status === 404);
+  await h.start(shares("dev.example.shares3", (a) => { a.workers.web.bindings.FILES.bucket.name = "mine"; }));
+  check("a bucket with another name is another one", (await fetch(`${await at10("dev.example.shares3")}/from%20one`)).status === 404);
+  const direct = (await h.ask(`url dev.example.shared-bucket /`)).url;
+  check("nobody gets at them past the apps", (await fetch(`${new URL(direct).origin}/.host/call/bucket.shared/photos/from%20one`, { headers: { "host-session": "guess" } })).status === 403);
+  process.kill((await h.ask("status dev.example.shared-bucket")).status.pid, "SIGKILL");
+  await sleep(300);
+  const down = await fetch(`${second}/from%20one`);
+  const [, back] = await Promise.all([h.start(S), sleep(5).then(() => fetch(`${second}/from%20one`))]);
+  check("when it stops they fail, and they wait while it starts", down.status === 500 && back.status === 200, `${down.status} ${back.status}`);
+
+  // A kind that isn't a bucket, and apps that say something else than the extension does.
+  await h.start(small("greeter", { app: { kinds: { hello: { name: "Greeting", about: "Says hello.", gives: "fetch", worker: "w" } } } }, `export default { fetch: async (req) => new Response([req.method, new URL(req.url).pathname + new URL(req.url).search, req.headers.get("x-called-by"), await req.text()].join(" ")) }`));
+  const asks = async (name, bindings) => { await h.start(small(name, { w: { bindings }, app: { access: "local" } }, `export default { async fetch(req, env) { const r = await env.G.fetch("http://g/a%2Fb//c?d=e", { method: "POST", body: "hi", headers: { "x-called-by": "someone-else" } }); return new Response(r.status + " " + await r.text()); } }`)); return (await fetch(await at10(`dev.example.${name}`))).text(); };
+  const said = await asks("greeted", { G: { added: { from: "dev.example.greeter/hello", name: "en" } } });
+  check("a kind can be something to call", said === "200 POST /en/a%2Fb//c?d=e dev.example.greeted hi", said);
+  const other = await asks("mistaken", { G: { added: { from, name: "photos" } } });
+  check("a bucket isn't handed out as something to call", other.startsWith("503 Shared bucket in"), other);
+  const unknown = await asks("unknown", { G: { added: { from: "dev.example.greeter/bye", name: "en" } } });
+  check("a kind that the extension doesn't add is explained", unknown === '503 greeter doesn\'t add the kind "bye"', unknown);
+
   await h.start("examples/files");
   w = await h.window("dev.example.files");
   const F = "/files/caf%C3%A9%20%231.txt";

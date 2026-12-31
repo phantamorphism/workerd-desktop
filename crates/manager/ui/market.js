@@ -8,7 +8,9 @@ let at = null;
 /** What an install is under way for. */
 let busy = null;
 
-const KINDS = { all: ["All", () => true], apps: ["Apps", (x) => !x.extends], extensions: ["Extensions", (x) => x.extends] };
+/** Of an app, or of Cell itself. */
+export const isExtension = (x) => !!x.extends || x.kinds.length > 0;
+const KINDS = { all: ["All", () => true], apps: ["Apps", (x) => !isExtension(x)], extensions: ["Extensions", isExtension] };
 const all = () => shelves.flatMap((s) => s.items);
 
 /** Reads every source again, and starts at the top of the list. */
@@ -29,6 +31,8 @@ export function facts(x, app) {
   for (const a of x.extends?.adds ?? []) (adds[a.to] ??= []).push(called(a));
   const refused = (p) => app && !app.accepts.includes(p) ? ` (${app.name} doesn't accept this)` : "";
   return h("dl", { class: "facts" },
+    x.kinds.map((k) => [h("dt", {}, "Adds to Cell"), h("dd", {}, `${k.name}, a kind of binding that any app can use. ${k.about}`)]),
+    x.shares.length > 0 && [h("dt", {}, "Shares"), h("dd", {}, `${list(x.shares.map((s) => s.name))}, with every app that uses the same name in ${list([...new Set(x.shares.map((s) => all().flatMap((y) => y.kinds).find((k) => k.from === s.from)?.name ?? s.from))])}`)],
     Object.entries(adds).map(([p, l]) => [h("dt", {}, `Adds ${p}`), h("dd", {}, list(l) + refused(p))]),
     x.extends && [h("dt", {}, "Can call"), h("dd", {}, x.uses.length ? `${list(x.uses)} from ${app?.name ?? x.extends.app}` : "Nothing in the app")],
     h("dt", {}, "Network"), h("dd", {}, { public: "The public internet", all: "The internet and your local network", none: "None" }[x.network]),
@@ -40,7 +44,7 @@ export function facts(x, app) {
 
 /** The app that this one extends, installed or here to install. */
 const host = (x, does) => x.extends && (does.apps().find((a) => a.id === x.extends.app) ?? all().find((y) => y.id === x.extends.app));
-const what = (x, does) => x.extends ? `Extension for ${host(x, does)?.name ?? x.extends.app}` : "App";
+const what = (x, does) => x.extends ? `Extension for ${host(x, does)?.name ?? x.extends.app}` : x.kinds.length ? "Extension for Cell" : "App";
 
 function action(x, does, install) {
   const here = does.apps().find((a) => a.id === x.id);
@@ -48,8 +52,12 @@ function action(x, does, install) {
   return button(busy === x.dir ? "Installing" : "Install", install, { class: "main", disabled: busy !== null, "aria-label": `Install ${x.name}` });
 }
 
-/** An extension brings the app it extends along, when that isn't installed but is in the marketplace. */
-const along = (x, does) => x.extends && !does.apps().some((a) => a.id === x.extends.app) ? all().find((y) => y.id === x.extends.app) : null;
+/** What it needs comes along, when that isn't installed but is in the marketplace: the app that an
+ * extension extends, or the extension that keeps what an app shares. */
+const along = (x, does) => {
+  const missing = [x.extends?.app, ...x.shares.map((s) => s.from.split("/")[0])].filter((id) => id && !does.apps().some((a) => a.id === id));
+  return all().find((y) => missing.includes(y.id));
+};
 
 async function install(x, does) {
   const other = along(x, does);
@@ -63,7 +71,7 @@ async function install(x, does) {
 function askFirst(x, does) {
   const other = along(x, does), app = host(x, does);
   ask({
-    title: `Install ${x.name}${app ? ` in ${app.name}` : ""}?`,
+    title: `Install ${x.name}${app ? ` in ${app.name}` : x.kinds.length ? " in Cell" : ""}?`,
     say: other ? `${other.name} isn't installed yet, so you get both.` : x.extends && !app ? `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.` : null,
     more: [facts(x, app), other && [h("h3", {}, other.name), facts(other)]],
     yes: other ? "Install both" : "Install",
@@ -137,7 +145,7 @@ function drawOne(x, does) {
     problem(),
     other && !here && h("p", { class: "about" }, `${other.name} isn't installed yet, so you get both.`),
     here && here.dir !== x.dir && h("p", { class: "about" }, `The one you have installed is in ${here.dir}.`),
-    h("section", {}, h("h3", {}, x.extends ? "What it adds and can reach" : "What it can reach"), facts(x, host(x, does)),
+    h("section", {}, h("h3", {}, isExtension(x) ? "What it adds and can reach" : "What it can reach"), facts(x, host(x, does)),
       other && !here && [h("h4", {}, other.name), facts(other)]),
     extensions.length > 0 && h("section", {}, h("h3", {}, `Extensions for ${x.name}`), h("div", { class: "cards" }, extensions.map((y) => card(y, does)))),
     h("section", {}, h("h3", {}, "About"), h("dl", { class: "facts" },
