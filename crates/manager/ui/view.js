@@ -62,9 +62,10 @@ export function sync(app, doc) {
   const w = at && app?.status.state === "running" && !$("dialog").open ? selected(app.id, doc?.app) : null;
   const which = w?.place === "inside" ? [app.id, w.name] : null;
   const margins = at ? { left: at.left, top: at.top, right: innerWidth - at.right, bottom: innerHeight - at.bottom } : { left: 0, top: 0, right: 0, bottom: 0 };
-  const next = JSON.stringify([which, which && margins, which && focus]);
+  // The page's size too: with it the title bar can come or go, and that moves the app.
+  const next = JSON.stringify([which, which && [margins, innerWidth, innerHeight]]);
   if (next === last && !(which && focus)) return;
-  last = JSON.stringify([which, which && margins, false]);
+  last = next;
   invoke("show_window", { which, margins, focus: Boolean(which && focus) }).catch(() => { last = ""; });
   if (which) focus = false;
 }

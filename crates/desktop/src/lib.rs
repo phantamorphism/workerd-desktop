@@ -262,11 +262,8 @@ impl Windows {
     fn room(&self) -> Result<Rect, String> {
         let window = self.home_window()?;
         let size = window.inner_size().map_err(text)?.to_logical::<f64>(window.scale_factor().map_err(text)?);
-        let m = self.state().margins;
-        Ok(Rect {
-            position: LogicalPosition::new(m.left, m.top).into(),
-            size: LogicalSize::new((size.width - m.left - m.right).max(1.0), (size.height - m.top - m.bottom).max(1.0)).into(),
-        })
+        let (position, size) = fit(size, self.state().margins, under_title_bar(&window)?);
+        Ok(Rect { position: position.into(), size: size.into() })
     }
 
     /// Puts what's inside in its place, and shows the one that is to be seen.
@@ -482,6 +479,35 @@ impl Windows {
     }
 }
 
+/// The margins count from the top of the home's page, which starts `above` lower than the window.
+fn fit(window: LogicalSize<f64>, m: Margins, above: f64) -> (LogicalPosition<f64>, LogicalSize<f64>) {
+    let top = above + m.top;
+    (LogicalPosition::new(m.left, top), LogicalSize::new((window.width - m.left - m.right).max(1.0), (window.height - top - m.bottom).max(1.0)))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn under_title_bar(_: &tauri::Window) -> Result<f64, String> {
+    Ok(0.0)
+}
+
+/// How much of the window's content lies under its title bar. Tauri lets the content reach up there,
+/// and WebKit starts the page below it, going by the same layout rectangle. A webview's own place
+/// counts from the very top. In full screen there is no title bar, and this is 0.
+#[cfg(target_os = "macos")]
+fn under_title_bar(window: &tauri::Window) -> Result<f64, String> {
+    let window = window.ns_window().map_err(text)?.cast::<objc2_app_kit::NSWindow>();
+    // SAFETY: the window is open, and everything here that asks runs on the main thread.
+    let window = unsafe { window.as_ref() }.ok_or("the window has closed")?;
+    // WebKit leaves the page at the top when the title bar is see-through.
+    if window.titlebarAppearsTransparent() {
+        return Ok(0.0);
+    }
+    let content = window.contentView().ok_or("the window is empty")?.frame();
+    let clear = window.contentLayoutRect();
+    // Both count from the bottom of the window.
+    Ok((content.origin.y + content.size.height - clear.origin.y - clear.size.height).max(0.0))
+}
+
 #[cfg(not(target_os = "macos"))]
 fn separate_storage(builder: WebviewBuilder<Wry>, storage: PathBuf, _: &str) -> WebviewBuilder<Wry> {
     builder.data_directory(storage)
@@ -495,4 +521,17 @@ fn separate_storage(builder: WebviewBuilder<Wry>, _: PathBuf, id: &str) -> Webvi
         (h ^ u128::from(b)).wrapping_mul(0x0000000001000000000000000000013b)
     });
     builder.profile_identifier(hash.to_be_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_inside_starts_below_the_title_bar_and_ends_where_the_page_does() {
+        let (window, m) = (LogicalSize::new(1080.0, 752.0), Margins { left: 216.0, top: 106.0, right: 0.0, bottom: 10.0 });
+        assert_eq!(fit(window, m, 32.0), (LogicalPosition::new(216.0, 138.0), LogicalSize::new(864.0, 604.0)));
+        assert_eq!(fit(window, m, 0.0), (LogicalPosition::new(216.0, 106.0), LogicalSize::new(864.0, 636.0)));
+        assert_eq!(fit(LogicalSize::new(10.0, 10.0), m, 32.0).1, LogicalSize::new(1.0, 1.0));
+    }
 }
