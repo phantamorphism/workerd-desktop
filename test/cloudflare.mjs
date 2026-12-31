@@ -4,12 +4,12 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { check, finish, sleep, temp } from "./lib.mjs";
+import { buckets, check, finish, sleep, temp } from "./lib.mjs";
 
 const wrangler = process.env.WRANGLER ? [process.env.WRANGLER] : ["npx", "--yes", "wrangler@4.177.0"];
 const env = { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" };
-const make = (name) => {
-  const said = execFileSync("node", ["scripts/cloudflare.mjs", `examples/${name}`]).toString();
+const make = (name, dir = `examples/${name}`) => {
+  const said = execFileSync("node", ["scripts/cloudflare.mjs", dir]).toString();
   return { out: `dist/cloudflare/${name}`, said, configs: [...said.matchAll(/wrangler deploy -c (\S+)/g)].map((m) => m[1]) };
 };
 const deploys = (p) => p.configs.map((c) => spawnSync(wrangler[0], [...wrangler.slice(1), "deploy", "--dry-run", "-c", c], { cwd: p.out, env }))
@@ -39,6 +39,14 @@ try {
   const refused = spawnSync("node", ["scripts/cloudflare.mjs", "examples/chat-tools"]);
   check("an extension isn't deployed on its own", refused.status === 1 && /is an extension of/.test(refused.stderr));
   check("both apps pass a dry run", deploys(notes) && deploys(chat));
+
+  const bucket = make("bucket", "test/bucket"), files = make("files");
+  check("it says which buckets to make first", files.said.includes("npx wrangler r2 bucket create dev-example-files-files ") && files.said.indexOf("bucket create") < files.said.indexOf("wrangler deploy"));
+  check("apps with buckets pass a dry run", deploys(bucket) && deploys(files));
+  const b = await dev(bucket, 8851, "dev-example-bucket.jsonc");
+  stops.push(b.stop);
+  const wrong = await buckets(b.origin);
+  check("the same code gets the same answers from buckets there", wrong.length === 0, wrong.join("\n"));
 
   const n = await dev(notes, 8831, "dev-example-notes.jsonc");
   stops.push(n.stop);

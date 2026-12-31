@@ -1,10 +1,11 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 
 const require = createRequire(import.meta.url);
 export const workerd = require("workerd").default;
@@ -35,6 +36,13 @@ export const tree = (root) => {
   (function add(pid) { for (const p of all) if (p.parent === pid) { out.push(p); add(p.pid); } })(root);
   return out;
 };
+
+/** What test/bucket says about its buckets, and whether that's what R2 does. */
+export async function buckets(origin) {
+  const r = await fetch(`${origin}/ask`), said = await r.text();
+  const got = r.ok ? JSON.parse(said) : { failed: said }, right = JSON.parse(readFileSync("test/bucket/expected.json"));
+  return Object.keys({ ...right, ...got }).filter((k) => !isDeepStrictEqual(got[k], right[k])).map((k) => `${k} is ${JSON.stringify(got[k])}`);
+}
 
 /** A host with no windows, driven over its stdin. */
 export async function host(state = join(temp, "state")) {

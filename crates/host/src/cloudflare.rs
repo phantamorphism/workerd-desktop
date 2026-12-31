@@ -19,6 +19,8 @@ pub struct Project {
     pub entry: String,
     /// The secrets that each config needs.
     pub secrets: BTreeMap<String, Vec<String>>,
+    /// The R2 buckets to make before the first deploy.
+    pub buckets: Vec<String>,
     /// What's different there.
     pub notes: Vec<String>,
 }
@@ -94,15 +96,25 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
             secrets.insert(format!("{name}.jsonc"), names.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect());
         }
     }
+    let used: BTreeSet<String> = scripts.values().flat_map(|s| s.config["r2_buckets"].as_array().into_iter().flatten()).filter_map(|b| b["bucket_name"].as_str().map(str::to_owned)).collect();
+    if let Some(long) = used.iter().find(|n| n.len() > 63) {
+        return Err(format!("{long} is too long for a bucket's name. Use a shorter id in {FILE}, or a shorter name for the bucket"));
+    }
     let (configs, circle) = order(&scripts);
     if circle {
         notes.push("Some workers call each other in a circle. The first deploy of one of them fails until the other exists: deploy it once without that binding.".into());
     }
-    Ok(Project { configs: configs.iter().map(|n| format!("{n}.jsonc")).collect(), entry: base, secrets, notes })
+    Ok(Project { configs: configs.iter().map(|n| format!("{n}.jsonc")).collect(), entry: base, secrets, buckets: used.into_iter().collect(), notes })
+}
+
+/// Buckets belong to the whole account there, so the app's id is in the name.
+fn bucket_name(app: &App, bucket: &str) -> String {
+    format!("{}-{bucket}", app.id.replace('.', "-"))
 }
 
 fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn(&str) -> String, host: &str) -> Script {
     let (mut objects, mut services, mut vars, mut secrets) = (Vec::new(), Vec::new(), serde_json::Map::new(), Vec::new());
+    let mut buckets = Vec::new();
     let mut needs = BTreeSet::new();
     for (key, b) in &w.bindings {
         let mut service = |to: String, entrypoint: Option<&str>| {
@@ -124,6 +136,7 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
                 objects.push(o);
             }
             Binding::Worker(target) | Binding::Service(target) => service(script(target), None),
+            Binding::Bucket(bucket) => buckets.push(json!({ "binding": key, "bucket_name": bucket_name(app, bucket) })),
             Binding::Windows(_) => service(host.to_owned(), Some("Windows")),
             Binding::Extensions(_) => service(host.to_owned(), Some("Extensions")),
             Binding::Offered(_) => unreachable!("only extensions have these"),
@@ -146,6 +159,7 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
     set("durable_objects", json!({ "bindings": objects }), objects.is_empty());
     let exports: BTreeMap<_, _> = w.objects.keys().map(|c| (c, json!({ "type": "durable-object", "storage": "sqlite" }))).collect();
     set("exports", json!(exports), exports.is_empty());
+    set("r2_buckets", json!(buckets), buckets.is_empty());
     set("services", json!(services), services.is_empty());
     // Also when there are none: without the list, `wrangler dev` gives every Worker all of .dev.vars.
     set("secrets", json!({ "required": secrets }), false);

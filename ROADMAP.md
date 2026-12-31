@@ -9,8 +9,8 @@ workflows with one app format:
 - **Single app:** publish one app as its own desktop app.
 - **General purpose:** a running app that you deploy things into and install extensions in.
 
-**Where it stands:** all nine are done on Linux. The manager has opened on a Mac, and nothing else
-has been tried there. Nothing has been deployed to a real Cloudflare account, only to `wrangler dev`.
+**Where it stands:** all ten are done on Linux. The manager runs on a Mac with apps in it, and publishing
+an app hasn't been tried there. Nothing has been deployed to a real Cloudflare account, only to `wrangler dev`.
 
 Each milestone is done when its "works when" line is true and a test in this repo shows it.
 
@@ -91,13 +91,24 @@ first source is `examples`, and the others are folders.
 **Works when**, by clicking only, you can find an app and an extension, see what each can reach, install
 and open them, and add a source that is still there the next time.
 
+## 10. A service any app can bind to: buckets
+
+An app names a bucket in `app.json`, and its worker gets an R2 bucket. workerd's own R2 answers, with the
+files in the app's folder of data, so a published app has it as well.
+
+**Works when** the same worker gets the same answers from its buckets on the desktop and under
+`wrangler dev`, a worker without the binding and another app reach none of it, files survive a restart
+and a crash halfway through a write, and the manager can add a bucket and shows what's in it.
+
 ## Next
 
 - **Sources that aren't on this computer,** such as a Git repository or a list on the web. Each kind is a
   variant of `Source` in `crates/manager/src/market.rs`. What it brings has to be downloaded, checked
   and updated, which a folder doesn't need.
-- **Plugins for the manager** that bring services which any app can bind to, such as an object store
-  or a mounted folder.
+- **Plugins for the manager** that you install, and that bring more services which any app can bind to: a
+  mounted folder, or MinIO in place of the folder that buckets are in now. Where a bucket's files go is
+  one service in the workerd config, `host/files/<bucket>` in `crates/host/src/build.rs`, so
+  another store would take its place there.
 
 ## Later
 

@@ -191,6 +191,19 @@
           ]
         },
         {
+          "description": "A bucket for files, by its name in this app. A worker sees what an R2 binding gives it.",
+          "type": "object",
+          "properties": {
+            "bucket": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "bucket"
+          ]
+        },
+        {
           "description": "A secret, by the name it is stored under.",
           "type": "object",
           "properties": {

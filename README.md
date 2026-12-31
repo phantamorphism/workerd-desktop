@@ -92,7 +92,7 @@ it can reach before it's in.
 
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
   `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports.
-- **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `secret`,
+- **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `bucket`, `secret`,
   `windows`, `extensions`, `offered` and `value`. A worker can reach nothing it isn't bound to, apart from the public internet, which
   `"network": "none"` turns off.
 - **Secrets:** app.json holds their names. The values are in the system's keychain.
@@ -104,6 +104,23 @@ it can reach before it's in.
   computer, and `port` fixes the port.
 
 `app.schema.json` describes every field. Point `$schema` at it for completion in an editor.
+
+## Files in a bucket
+
+A binding `{ "bucket": "photos" }` gives a worker an R2 bucket, with the same calls and answers as on
+Cloudflare. It comes with Cell, so there is nothing to install or to start.
+
+```ts
+await env.PHOTOS.put("2026/cat.jpg", req.body, { httpMetadata: { contentType: "image/jpeg" } }); // an R2Bucket
+const cat = await env.PHOTOS.get("2026/cat.jpg", { range: req.headers });
+```
+
+- **The files are in a folder on your disk,** `buckets/<name>` in the app's own data. Its **Storage** tab
+  says where, and how much is in it. The files there have codes for names, so open them through the app.
+- **A bucket belongs to its app.** Another app's bucket with the same name is another bucket.
+- **A new bucket** needs only its name in `app.json`: it's made, empty, when the app starts.
+
+To see it, install Files from the marketplace, or run `examples/files`.
 
 ## App windows from a worker
 
@@ -183,6 +200,8 @@ and with the same bundled code, and prints the commands to try and deploy them. 
 - **Native services** don't run there. A service's `cloudflare` names a worker that takes its place,
   like `examples/notes/src/vault.cloudflare.ts`.
 - **Secrets** are Worker secrets with the same names in `env`.
+- **Buckets** are R2 buckets, with the app's id before their name. Make them before the first deploy: the
+  commands to do that are printed too.
 - **Windows and extensions** aren't there: `open()` answers `false` and `list()` is empty.
 - **Anyone with the address can open it.** On the desktop only the app's own windows can. Put sign-in
   in front, for example with Cloudflare Access.
@@ -244,7 +263,7 @@ window of yours, as `crates/manager` does.
 | `crates/shell` | Runs one app as a program of its own |
 | `crates/manager` | The manager and its UI |
 | `packages/sdk` | The npm package: the command, and the types that workers import |
-| `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, and an extension of Chat |
+| `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, an extension of Chat, and Files, in a bucket |
 
 ```sh
 npm test                 # the library, against real workerd processes
@@ -258,6 +277,8 @@ npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler 
 
 - workerd isn't a hardened sandbox, and neither is this. Run only apps you trust.
 - workerd marks its on-disk storage as experimental, so its version is pinned in `package.json`.
+- Buckets use workerd's own R2, which is experimental as well. A file's name can't have `.` or `..`
+  between slashes there, and one part of an upload in parts can be 64 MB at most.
 - An extension and its app call each other with `fetch`. WebSockets and RPC don't cross between them.
 - Anything that an extension's workers can reach themselves, such as the internet, is up to its own
   `app.json`. The manager shows it before installing.

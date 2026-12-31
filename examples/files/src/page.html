@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Files</title>
+<style>
+  :root { color-scheme: light dark; font: 15px/1.5 system-ui, sans-serif; --line: color-mix(in srgb, currentColor 15%, transparent) }
+  body { margin: 0; padding: 1.25rem }
+  header { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem }
+  h1 { flex: 1; margin: 0; font-size: 1.15rem }
+  button, label { font: inherit; padding: .35rem .8rem }
+  label { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: .4rem; cursor: pointer }
+  label:focus-within { outline: 2px solid Highlight }
+  input { position: absolute; inset: 0; opacity: 0 }
+  ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: 1rem; margin: 0; padding: 0; list-style: none }
+  li { border: 1px solid var(--line); border-radius: .5rem; overflow: hidden }
+  .open { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer }
+  .face { display: grid; place-items: center; height: 7rem; background: color-mix(in srgb, currentColor 7%, transparent); font-size: 1.1rem; opacity: .8 }
+  .face img { width: 100%; height: 7rem; object-fit: cover }
+  .name { display: block; padding: .5rem .7rem 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  .more { display: flex; align-items: center; justify-content: space-between; padding: 0 .3rem .3rem .7rem }
+  small { opacity: .7 } .more button { border: 0; background: none; color: inherit; font-size: .85rem; cursor: pointer }
+</style>
+<header><h1>Files</h1><small id="say" role="status"></small><label>Add files<input id="add" type="file" multiple></label></header>
+<ul id="list"></ul>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const at = (name) => `/files/${encodeURIComponent(name)}`;
+  const size = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+  const el = (tag, props, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e; };
+  const send = async (url, options) => {
+    const r = await fetch(url, options);
+    if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+    return r;
+  };
+  const guard = (p) => p.catch((e) => { $("say").textContent = e.message; });
+
+  function draw(f) {
+    const face = f.type.startsWith("image/") ? el("img", { src: at(f.name), alt: "", loading: "lazy" }) : f.name.split(".").at(-1).slice(0, 6).toUpperCase();
+    return el("li", {},
+      el("button", { className: "open", title: f.name, onclick: () => guard(show(f.name)) }, el("span", { className: "face" }, face), el("span", { className: "name" }, f.name)),
+      el("div", { className: "more" }, el("small", {}, size(f.size)), el("button", { ariaLabel: `Delete ${f.name}`, onclick: () => guard(send(at(f.name), { method: "DELETE" }).then(load)) }, "Delete")));
+  }
+  async function load() {
+    const files = [];
+    for (let cursor = ""; cursor !== null;) {
+      const page = await (await send(`/files?${cursor && new URLSearchParams({ cursor })}`)).json();
+      files.push(...page.files);
+      cursor = page.cursor;
+    }
+    $("list").replaceChildren(...files.map(draw));
+    $("say").textContent = files.length ? `${files.length === 1 ? "1 file" : `${files.length} files`}, ${size(files.reduce((n, f) => n + f.size, 0))}` : "Nothing here yet";
+  }
+  async function show(name) {
+    const { opened } = await (await send(at(name), { method: "POST" })).json();
+    if (!opened) location.href = at(name);
+  }
+  $("add").onchange = () => guard((async () => {
+    for (const file of $("add").files) {
+      $("say").textContent = `Adding ${file.name}`;
+      await send(at(file.name), { method: "PUT", body: file, headers: { "content-type": file.type || "application/octet-stream" } });
+    }
+    $("add").value = "";
+    await load();
+  })());
+  guard(load());
+</script>

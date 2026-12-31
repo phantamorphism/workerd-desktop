@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { check, finish, gone, host, sleep, temp, tree, alive } from "./lib.mjs";
+import { buckets, check, finish, gone, host, sleep, temp, tree, alive } from "./lib.mjs";
 
 // The notes example, without the secret, so that no keychain is needed here.
 const app = (name, from, change = () => {}) => {
@@ -230,6 +230,51 @@ try {
   const at = Date.now(), times = [];
   for await (const c of (await fetch(front)).body) times.push([Buffer.from(c).toString(), Date.now() - at]);
   check("a stream arrives as it's written", times.length === 3 && times[2][1] - times[0][1] > 400, JSON.stringify(times));
+  await h.quit();
+
+  console.log("\n# 10. Buckets");
+  h = await host(join(temp, "buckets"));
+  const B = "dev.example.bucket", at10 = async (id) => new URL((await h.ask(`url ${id} /`)).url).origin;
+  r = await h.start("test/bucket");
+  check("an app with buckets starts", r.status?.state === "running", r.error);
+  let o = await at10(B);
+  const wrong = await buckets(o);
+  check("they do what R2 does", wrong.length === 0, wrong.join("\n"));
+  const none = await (await fetch(`${o}/unbound`)).json();
+  check("a worker without the binding reaches none", none.bindings.length === 0 && none.reached.length === 0, JSON.stringify(none));
+  const put = async (name, body) => (await fetch(`${o}/${name}`, { method: "PUT", body })).json(), read = async (name) => Buffer.from(await (await fetch(`${o}/${name}`)).arrayBuffer());
+  await put("kept", big);
+  check("20 MB goes in and out", (await read("kept")).equals(big));
+  const spare = join(temp, "spare");
+  cpSync("test/bucket", spare, { recursive: true });
+  writeFileSync(join(spare, "app.json"), readFileSync("test/bucket/app.json", "utf8").replace(B, "dev.example.spare"));
+  await h.start(spare);
+  check("another app's bucket of that name is its own", (await fetch(`${await at10("dev.example.spare")}/kept`)).status === 404);
+  // Cut off halfway through writing over a file.
+  const slow = connect(new URL(o).port, "127.0.0.1", () => { slow.write(`PUT /kept HTTP/1.1\r\nHost: x\r\nContent-Length: ${big.length}\r\n\r\n`); slow.write(Buffer.alloc(9 << 20, "z")); });
+  slow.on("error", () => {});
+  await sleep(500);
+  process.kill((await h.ask(`status ${B}`)).status.pid, "SIGKILL");
+  await sleep(300);
+  await h.start("test/bucket");
+  o = await at10(B);
+  check("a crash in the middle of a write leaves the file as it was", (await read("kept")).equals(big));
+  await h.quit();
+  h = await host(join(temp, "buckets"));
+  await h.start("test/bucket");
+  o = await at10(B);
+  check("files survive a restart", (await read("kept")).equals(big));
+  check("and are in the app's own folder", existsSync(join(temp, "buckets", B, "buckets/files/blobs")));
+
+  await h.start("examples/files");
+  w = await h.window("dev.example.files");
+  const F = "/files/caf%C3%A9%20%231.txt";
+  check("the Files example takes one", (await w.get(F, { method: "PUT", body: "0123456789", headers: { "content-type": "text/plain" } })).status === 201);
+  const [listed] = (await w.json("/files")).files;
+  check("lists it", listed.name === "café #1.txt" && listed.size === 10 && listed.type === "text/plain", JSON.stringify(listed));
+  const whole = await w.get(F), piece = await w.get(F, { headers: { range: "bytes=2-4" } }), old = await w.get(F, { headers: { "if-none-match": whole.headers.get("etag") } });
+  check("and gives it back, whole or in part", (await whole.text()) === "0123456789" && piece.status === 206 && piece.headers.get("content-range") === "bytes 2-4/10" && (await piece.text()) === "234" && old.status === 304, `${piece.status} ${piece.headers.get("content-range")} ${old.status}`);
+  check("until it's deleted", (await w.get(F, { method: "DELETE" })).status === 204 && (await w.get(F)).status === 404);
   await h.quit();
 } catch (e) {
   check("the test ran to its end", false, e.stack);

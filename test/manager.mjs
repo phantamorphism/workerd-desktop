@@ -56,7 +56,7 @@ try {
   await typeInto(w, "typed by hand");
   shot("chat");
   await p.tab("storage");
-  check("its storage shows the object", await p.sees("web.Room") && /Room\s+web\s+1\s+\d+\sKB/.test(await p.text()));
+  check("its storage shows the object", await p.sees("web.Room") && /Room\s+Class in web\s+1\sobject\s+\d+\sKB/.test(await p.text()));
 
   check("a long name there stays whole", await p.run(() => {
     const name = document.querySelector("td code");
@@ -118,7 +118,7 @@ try {
   check("renaming a worker keeps its data and what points at it", a.entry === "site" && a.workers.site.objects.Notes.storageKey === "web.Notes");
   check("and the app comes back", await p.until("running", async () => /Running on port[^]*site/.test(await p.text()) && pidOf(root(), "dev.example.notes") !== undefined));
   await p.tab("storage");
-  check("with the note it had", await p.until("stored", async () => /Notes\s+site\s+1\s/.test(await p.text())));
+  check("with the note it had", await p.until("stored", async () => /Notes\s+Class in site\s+1\s/.test(await p.text())));
   check("the first app never noticed", alive(pid) && pidOf(root(), "dev.example.chat") === pid);
 
   // The file as text, and a change from outside.

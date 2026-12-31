@@ -1,0 +1,21 @@
+{
+  "$schema": "../../app.schema.json",
+  "id": "dev.example.files",
+  "name": "Files",
+  "description": "Keeps pictures and other files in a bucket on this computer.",
+  "icon": "icon.png",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "src/web.ts",
+      "bindings": {
+        "FILES": { "bucket": "files" },
+        "WINDOWS": { "windows": true }
+      },
+      "network": "none"
+    }
+  },
+  "windows": {
+    "main": { "title": "Files", "width": 760, "height": 600 }
+  }
+}

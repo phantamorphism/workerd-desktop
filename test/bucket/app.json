@@ -1,0 +1,19 @@
+{
+  "id": "dev.example.bucket",
+  "name": "Bucket",
+  "entry": "web",
+  "compatibilityDate": "2026-12-01",
+  "access": "local",
+  "workers": {
+    "web": {
+      "main": "src/web.js",
+      "bindings": {
+        "FILES": { "bucket": "files" },
+        "OTHER": { "bucket": "other" },
+        "UNBOUND": { "worker": "unbound" }
+      }
+    },
+    "unbound": { "main": "src/unbound.js", "network": "all" }
+  },
+  "windows": { "main": {} }
+}
