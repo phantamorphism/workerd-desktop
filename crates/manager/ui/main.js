@@ -1,4 +1,5 @@
 import * as art from "./art.js";
+import { choose, opened, reopen } from "./choose.js";
 import * as cfg from "./config.js";
 import { $, ask, button, bytes, closeDialog, field, folderForm, glyph, h, invoke, listen } from "./dom.js";
 import * as market from "./market.js";
@@ -165,7 +166,18 @@ function pick(key, value, options, set, props = {}) {
 const removeButton = (what, change) => button("Remove", () => edit(change), { class: "plain", "aria-label": `Remove ${what}` });
 const head = (cls, ...names) => h("div", { class: `row ${cls} head` }, names.map((n) => h("span", {}, n)));
 
-const KINDS = { object: "Durable Object", worker: "Worker", service: "Service", bucket: "Bucket", secret: "Secret", windows: "App windows", extensions: "Extensions", offered: "From the app it extends", value: "Value" };
+/** The kinds of binding, each with what it is for someone who sees it for the first time. */
+const KINDS = {
+  object: { name: "Durable Object", says: "Something with saved data of its own, such as a chat room." },
+  worker: { name: "Worker", says: "Another worker of this app, to send requests to." },
+  service: { name: "Service", says: "A program that runs beside the app, from the Services tab." },
+  bucket: { name: "Bucket", says: "A place for files. Type a name, like photos, and Cell makes it." },
+  secret: { name: "Secret", says: "A password or key. Type its name here, and its value under Secrets." },
+  windows: { name: "App windows", says: "Lets the worker open, close and retitle this app's windows." },
+  extensions: { name: "Extensions", says: "What extensions add to this app, at a point from the Extensions tab." },
+  offered: { name: "From the app it extends", says: "For an extension: something that its app lets it use, by name." },
+  value: { name: "Value", says: "A fixed setting, such as a number or some text." },
+};
 
 function bindingRow(app, worker, name, b) {
   const kind = Object.keys(b)[0], at = `${worker}/b/${name}`;
@@ -186,7 +198,7 @@ function bindingRow(app, worker, name, b) {
   const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", secret: name, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (!cfg.renameKey(a.workers[worker].bindings, name, v)) el.value = name; }, { class: "mono", "aria-label": `Name of binding ${name}` }),
-    pick(`${at}/kind`, kind, Object.entries(KINDS), (a, k) => { a.workers[worker].bindings[name] = { [k]: first[k] }; }, { "aria-label": `Kind of ${name}` }),
+    choose(`${at}/kind`, kind, Object.entries(KINDS).map(([value, k]) => ({ value, ...k })), (k) => edit((a) => { a.workers[worker].bindings[name] = { [k]: first[k] }; }), { label: `Kind of ${name}` }),
     to ? to() : h("span", { class: "mono" }, JSON.stringify(b[kind])),
     removeButton(name, (a) => { delete a.workers[worker].bindings[name]; }));
 }
@@ -382,7 +394,9 @@ function letGo() {
   release = setTimeout(() => { const waiting = held ?? []; held = null; for (const draw of waiting) draw(); });
 }
 addEventListener("pointerdown", () => { held ??= new Set(); clearTimeout(release); release = setTimeout(letGo, 1500); }, true);
-for (const e of ["pointerup", "pointercancel", "change"]) addEventListener(e, letGo, true);
+for (const e of ["pointerup", "pointercancel"]) addEventListener(e, letGo, true);
+// A <select> may keep the release to itself. A text field changes when the press leaves it, and the button is still down then.
+addEventListener("change", (e) => e.target.matches("select") && letGo(), true);
 const waits = (draw) => { held?.add(draw); return held !== null; };
 
 /** Each extension under the app it extends, where that one is here. */
@@ -509,11 +523,12 @@ function renderSave() {
 function render() {
   if (waits(render)) return;
   const active = document.activeElement, key = active?.dataset?.key, scroll = document.querySelector(".body")?.scrollTop;
-  const caret = key && active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null;
+  const caret = key && active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null, list = opened();
   renderSide();
   renderMain();
   const body = document.querySelector(".body");
   if (body && scroll) body.scrollTop = scroll;
+  if (list) reopen(list);
   const again = key && document.querySelector(`[data-key="${CSS.escape(key)}"]`);
   if (again) {
     again.focus({ preventScroll: true });
@@ -629,7 +644,7 @@ setInterval(async () => {
 // Someone may have edited the file elsewhere.
 window.addEventListener("focus", async () => {
   const id = current, doc = open.get(id);
-  if (!doc || dirty(doc) || document.activeElement?.matches("input, textarea, select")) return;
+  if (!doc || dirty(doc) || document.activeElement?.matches("input, textarea, select, [role=option]")) return;
   if ((await invoke("read", { id }).catch(() => doc.base)) !== doc.base) { await load(id); render(); }
 });
 

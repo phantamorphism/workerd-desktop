@@ -42,13 +42,13 @@ try {
 
   // The binding, in the app's settings.
   await p.tab("workers");
-  check("the binding is in the form", await p.run(() => document.querySelector("[data-key='web/b/FILES/kind']").selectedOptions[0].textContent) === "Bucket");
+  check("the binding is in the form", await p.run(() => document.querySelector("[data-key='web/b/FILES/kind']").textContent) === "Bucket");
   shot("files-binding");
   await p.fill("[data-key='web/b/FILES/to']", "My Files");
   check("a name that a bucket can't have is explained", await p.sees("workers.web.bindings.FILES: use lower-case letters"));
   await p.fill("[data-key='web/b/FILES/to']", "files");
   await p.click("Add binding to web");
-  await p.choose("[data-key='web/b/NEW/kind']", "Bucket");
+  await p.kind("web/b/NEW", "Bucket");
   await p.fill("[data-key='web/b/NEW/to']", "drafts");
   await p.until("ready", async () => p.run(() => document.querySelector(".save .main")?.disabled === false));
   await p.click("Save and restart");
