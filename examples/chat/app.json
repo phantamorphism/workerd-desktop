@@ -1,0 +1,17 @@
+{
+  "$schema": "../../app.schema.json",
+  "id": "dev.example.chat",
+  "name": "Chat",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "src/web.ts",
+      "objects": { "Room": {} },
+      "bindings": { "ROOMS": { "object": "Room" } },
+      "network": "none"
+    }
+  },
+  "windows": {
+    "main": { "title": "Chat", "width": 460, "height": 560 }
+  }
+}

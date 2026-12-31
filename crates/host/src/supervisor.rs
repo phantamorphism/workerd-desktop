@@ -1,0 +1,341 @@
+//! Owns every workerd and native service. It runs as its own process, so that all of them stop even
+//! when the app that started it crashes or is killed: its stdin closes, and that means stop.
+//!
+//! Commands come in on stdin and events go out on stdout, one JSON object per line.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+const DRAIN: Duration = Duration::from_secs(3);
+const SERVICE_START: Duration = Duration::from_secs(10);
+/// The descriptor that workerd reports its port on. High, so it's clear of what Rust uses.
+const CONTROL_FD: i32 = 100;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Order {
+    Start(Box<Spec>),
+    Stop { id: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Spec {
+    pub id: String,
+    pub workerd: PathBuf,
+    /// A workerd config, as text or encoded (`.bin`).
+    pub config: PathBuf,
+    pub port: u16,
+    /// The app's own folder of data. Holds the lock and the Durable Objects.
+    pub state: PathBuf,
+    /// A private folder for Unix sockets, removed when the app stops.
+    pub sockets: PathBuf,
+    pub cwd: PathBuf,
+    pub services: BTreeMap<String, Vec<String>>,
+    pub has_objects: bool,
+    pub env: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Report {
+    Started { id: String, pid: u32 },
+    Listening { id: String, port: u16 },
+    Log { id: String, source: String, line: String },
+    /// The app is down. `reason` is set when nobody asked for it.
+    Stopped { id: String, reason: Option<String> },
+}
+
+fn report(r: &Report) {
+    let mut line = serde_json::to_string(r).expect("a report is plain data");
+    line.push('\n');
+    // Nobody left to tell means that stdin is about to close as well.
+    let _ = io::stdout().lock().write_all(line.as_bytes());
+}
+
+pub(crate) fn socket_path(sockets: &Path, service: &str) -> PathBuf {
+    sockets.join(format!("{service}.sock"))
+}
+
+/// Never leaves the process behind, whichever way its owner returns.
+struct Guard(Child);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct RemoveDir(PathBuf);
+
+impl Drop for RemoveDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn exited_within(child: &mut Child, limit: Duration) -> bool {
+    let end = Instant::now() + limit;
+    loop {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn try_lock(file: &File) -> io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Locks an app's data. workerd holds the same lock, as its stdin. There is one supervisor per
+/// state folder, so if the lock is taken, its holder is a workerd whose supervisor was killed: its
+/// process id is in the file, and it's stopped before the data is opened again.
+fn lock(state: &Path) -> io::Result<File> {
+    fs::create_dir_all(state)?;
+    let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(state.join("lock"))?;
+    if !try_lock(&file)? {
+        let mut left = String::new();
+        file.read_to_string(&mut left)?;
+        let (pid, sockets) = left.split_once('\n').unwrap_or_default();
+        if let Ok(pid) = pid.parse::<i32>()
+            && pid > 1
+        {
+            // SAFETY: plain system call. The lock being held means that this process still exists.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            let _ = fs::remove_dir_all(sockets);
+        }
+        let end = Instant::now() + DRAIN;
+        while !try_lock(&file)? {
+            if Instant::now() > end {
+                return Err(io::Error::other("another process is using this app's data"));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    Ok(file)
+}
+
+fn write_holder(mut file: &File, pid: u32, sockets: &Path) -> io::Result<()> {
+    file.set_len(0)?;
+    file.rewind()?;
+    write!(file, "{pid}\n{}", sockets.display())
+}
+
+fn forward(id: &str, source: &str, from: impl Read + Send + 'static, last: Option<Arc<Mutex<Vec<String>>>>) -> thread::JoinHandle<()> {
+    let (id, source) = (id.to_owned(), source.to_owned());
+    thread::spawn(move || {
+        let mut from = BufReader::new(from);
+        let mut bytes = Vec::new();
+        while matches!(from.read_until(b'\n', &mut bytes), Ok(n) if n > 0) {
+            let line = String::from_utf8_lossy(&bytes).trim_end().to_owned();
+            bytes.clear();
+            if let Some(last) = &last {
+                let mut last = last.lock().unwrap();
+                if last.len() == 8 {
+                    last.remove(0);
+                }
+                last.push(line.clone());
+            }
+            report(&Report::Log { id: id.clone(), source: source.clone(), line });
+        }
+    })
+}
+
+/// Starts a native service and waits until it says that its socket is open.
+fn start_service(spec: &Spec, name: &str, command: &[String]) -> Result<(Guard, ChildStdin), String> {
+    let fail = |e: String| format!("service {name}: {e}");
+    let program = Path::new(&command[0]);
+    // "./vault" is in the app's folder; a bare name is looked up as usual.
+    let program = if program.components().count() > 1 { spec.cwd.join(program) } else { program.to_owned() };
+    let mut child = Guard(
+        Command::new(&program)
+            .args(&command[1..])
+            .arg(socket_path(&spec.sockets, name))
+            .current_dir(&spec.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| fail(format!("{}: {e}", program.display())))?,
+    );
+    forward(&spec.id, name, child.0.stderr.take().unwrap(), None);
+    let mut out = BufReader::new(child.0.stdout.take().unwrap());
+    let (tx, rx) = mpsc::channel();
+    let (id, source) = (spec.id.clone(), name.to_owned());
+    thread::spawn(move || {
+        let mut first = String::new();
+        let _ = out.read_line(&mut first);
+        let _ = tx.send(first);
+        let _ = forward(&id, &source, out, None).join();
+    });
+    match rx.recv_timeout(SERVICE_START) {
+        Ok(line) if line.trim() == "ready" => {}
+        Ok(_) => return Err(fail("it stopped, or its first line wasn't \"ready\"".into())),
+        Err(_) => return Err(fail("it didn't say \"ready\" in time".into())),
+    }
+    let stdin = child.0.stdin.take().unwrap();
+    Ok((child, stdin))
+}
+
+enum Change {
+    Stop,
+    WorkerdGone,
+}
+
+/// Runs one app until it's told to stop or workerd ends. An error is why it isn't running any more.
+fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result<(), String> {
+    let _sockets = RemoveDir(spec.sockets.clone());
+    let lock = lock(&spec.state).map_err(|e| e.to_string())?;
+    let mut services = Vec::new();
+    for (name, command) in &spec.services {
+        services.push(start_service(spec, name, command)?);
+    }
+
+    let mut cmd = Command::new(&spec.workerd);
+    cmd.arg("serve");
+    if spec.config.extension().is_some_and(|e| e == "bin") {
+        cmd.arg("-b");
+    }
+    cmd.arg(&spec.config).arg("--control-fd").arg(CONTROL_FD.to_string());
+    cmd.arg("--socket-addr").arg(format!("main=127.0.0.1:{}", spec.port));
+    if spec.has_objects {
+        let objects = spec.state.join("objects");
+        fs::create_dir_all(&objects).map_err(|e| e.to_string())?;
+        cmd.arg("--directory-path").arg(format!("objects={}", objects.display()));
+    }
+    for name in spec.services.keys() {
+        cmd.arg("--external-addr").arg(format!("service/{name}=unix:{}", socket_path(&spec.sockets, name).display()));
+    }
+    let (control, control_write) = io::pipe().map_err(|e| e.to_string())?;
+    let fd = control_write.as_raw_fd();
+    // SAFETY: dup2 is safe to call between fork and exec, and fd stays open until after spawn.
+    unsafe {
+        cmd.pre_exec(move || if libc::dup2(fd, CONTROL_FD) < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
+    }
+    let mut workerd = Guard(
+        cmd.current_dir(&spec.state)
+            // Nothing from the user's shell reaches the workers, proxy settings included.
+            .env_clear()
+            .envs(&spec.env)
+            .stdin(Stdio::from(lock.try_clone().map_err(|e| e.to_string())?))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{}: {e}", spec.workerd.display()))?,
+    );
+    drop(control_write);
+    let pid = workerd.0.id();
+    write_holder(&lock, pid, &spec.sockets).map_err(|e| e.to_string())?;
+    drop(lock);
+    for (_, stdin) in &mut services {
+        // A service answers this process and no other.
+        let _ = writeln!(stdin, "{pid}");
+    }
+    report(&Report::Started { id: spec.id.clone(), pid });
+
+    let last = Arc::new(Mutex::new(Vec::new()));
+    let out = forward(&spec.id, "worker", workerd.0.stdout.take().unwrap(), None);
+    let err = forward(&spec.id, "workerd", workerd.0.stderr.take().unwrap(), Some(last.clone()));
+    let (id, gone) = (spec.id.clone(), stop.clone());
+    thread::spawn(move || {
+        for line in BufReader::new(control).lines().map_while(io::Result::ok) {
+            let event = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_default();
+            if event["event"] == "listen"
+                && let Some(port) = event["port"].as_u64()
+            {
+                report(&Report::Listening { id: id.clone(), port: port as u16 });
+            }
+        }
+        // workerd held the other end, so it has ended.
+        let _ = gone.send(Change::WorkerdGone);
+    });
+
+    let result = match changes.recv() {
+        Ok(Change::WorkerdGone) => {
+            let status = workerd.0.wait().map_err(|e| e.to_string())?;
+            let _ = err.join();
+            let why = last.lock().unwrap().join("\n");
+            Err(if why.is_empty() { format!("workerd stopped ({status})") } else { why })
+        }
+        _ => {
+            // SAFETY: the child hasn't been waited on, so the id is still its own.
+            unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+            if !exited_within(&mut workerd.0, DRAIN) {
+                // Connections are still open. The data is safe: SQLite has it from each write on.
+                let _ = workerd.0.kill();
+            }
+            let _ = err.join();
+            Ok(())
+        }
+    };
+    let _ = out.join();
+    for (service, stdin) in &mut services {
+        let _ = stdin.flush();
+        // SAFETY: as above.
+        unsafe { libc::kill(service.0.id() as i32, libc::SIGTERM) };
+        exited_within(&mut service.0, DRAIN);
+    }
+    result
+}
+
+/// The supervisor's whole life. `state` is the folder that this supervisor is the only one for.
+pub(crate) fn supervise(state: &Path) -> io::Result<()> {
+    fs::create_dir_all(state)?;
+    let only = File::create(state.join("supervisor.lock"))?;
+    if !try_lock(&only)? {
+        return Err(io::Error::other("already running"));
+    }
+    println!("ready");
+
+    type Running = HashMap<String, (Sender<Change>, thread::JoinHandle<()>)>;
+    let mut running: Running = HashMap::new();
+    for line in io::stdin().lines() {
+        match serde_json::from_str(&line?).map_err(io::Error::other)? {
+            Order::Start(spec) => {
+                // The host waits for Stopped before it starts an app again, so this is short.
+                if let Some((_, thread)) = running.remove(&spec.id) {
+                    let _ = thread.join();
+                }
+                let (tx, rx) = mpsc::channel();
+                let (id, stop) = (spec.id.clone(), tx.clone());
+                let thread = thread::spawn(move || {
+                    let reason = run(&spec, &stop, &rx).err();
+                    report(&Report::Stopped { id: spec.id.clone(), reason });
+                });
+                running.insert(id, (tx, thread));
+            }
+            Order::Stop { id } => {
+                if let Some((tx, _)) = running.get(&id) {
+                    let _ = tx.send(Change::Stop);
+                }
+            }
+        }
+    }
+    for (tx, _) in running.values() {
+        let _ = tx.send(Change::Stop);
+    }
+    for (_, thread) in running.into_values() {
+        let _ = thread.join();
+    }
+    Ok(())
+}

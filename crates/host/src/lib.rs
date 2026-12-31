@@ -1,0 +1,418 @@
+//! Runs apps made of Workers and Durable Objects on workerd, one process per app.
+//!
+//! ```no_run
+//! // First thing in main: the host starts this same program again as its supervisor.
+//! workerd_host::init();
+//!
+//! let tools = workerd_host::Tools::beside_this_program();
+//! let host = workerd_host::Host::new(tools, "state".as_ref(), |event| println!("{event:?}"))?;
+//! let id = host.start("examples/notes".as_ref())?;
+//! println!("{}", host.window_url(&id, "/")?);
+//! # Ok::<(), String>(())
+//! ```
+
+mod build;
+pub mod config;
+pub mod secrets;
+mod supervisor;
+
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use std::{env, thread};
+
+use serde::Serialize;
+
+pub use config::App;
+use supervisor::{Order, Report, Spec};
+
+const SUPERVISE: &str = "--workerd-host-supervise";
+const START: Duration = Duration::from_secs(30);
+const LOG_LINES: usize = 2000;
+
+/// Call this first in `main`. In the supervisor process it doesn't return.
+pub fn init() {
+    let mut args = env::args_os().skip(1);
+    if args.next().as_deref() != Some(OsStr::new(SUPERVISE)) {
+        return;
+    }
+    let state = PathBuf::from(args.next().expect("a state folder"));
+    if let Err(e) = supervisor::supervise(&state) {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+    std::process::exit(0);
+}
+
+/// The programs that the host starts.
+#[derive(Debug, Clone)]
+pub struct Tools {
+    pub workerd: PathBuf,
+    pub esbuild: PathBuf,
+}
+
+impl Tools {
+    /// Where Tauri puts bundled programs, in development and in a finished app.
+    pub fn beside_this_program() -> Self {
+        let exe = env::current_exe().expect("own path");
+        let dir = exe.parent().expect("own folder");
+        Self { workerd: dir.join("workerd"), esbuild: dir.join("esbuild") }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "state")]
+pub enum Status {
+    Stopped,
+    Starting,
+    Running { pid: u32, port: u16 },
+    Stopping,
+    Failed { reason: String },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LogLine {
+    /// Counts up for as long as the host lives, so a reader can tell what it has already seen.
+    pub n: u64,
+    /// `worker` for the app's own console, `workerd`, `host`, or a service's name.
+    pub source: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum Event {
+    Status { id: String, status: Status },
+    Log { id: String, line: LogLine },
+}
+
+#[derive(Default)]
+struct Running {
+    status: Option<Status>,
+    pid: u32,
+    token: String,
+    /// What opens this launch's windows. None when the app answers any local process.
+    session: Option<String>,
+    logs: VecDeque<LogLine>,
+    lines: u64,
+}
+
+struct Inner {
+    apps: Mutex<HashMap<String, Running>>,
+    changed: Condvar,
+    orders: Mutex<Option<ChildStdin>>,
+    on_event: Box<dyn Fn(Event) + Send + Sync>,
+}
+
+/// Runs apps side by side. Dropping it stops them all.
+pub struct Host {
+    inner: Arc<Inner>,
+    supervisor: Mutex<Child>,
+    tools: Tools,
+    state: PathBuf,
+}
+
+fn random_hex() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|e| e.to_string())?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The last port if it's free, so that the app's web origin and what it keeps there stay the same.
+fn choose_port(state: &Path, fixed: Option<u16>) -> Result<u16, String> {
+    let free = |port| TcpListener::bind(("127.0.0.1", port)).is_ok();
+    if let Some(port) = fixed {
+        return if free(port) { Ok(port) } else { Err(format!("port {port} is in use")) };
+    }
+    let last = fs::read_to_string(state.join("port")).ok().and_then(|p| p.trim().parse().ok());
+    Ok(last.filter(|&p| p != 0 && free(p)).unwrap_or(0))
+}
+
+fn get(port: u16, path: &str) -> std::io::Result<(u16, String)> {
+    let mut s = TcpStream::connect(("127.0.0.1", port))?;
+    s.set_read_timeout(Some(Duration::from_secs(10)))?;
+    write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")?;
+    let mut answer = String::new();
+    s.read_to_string(&mut answer)?;
+    let status = answer.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    Ok((status, answer.split_once("\r\n\r\n").map_or("", |(_, body)| body).to_owned()))
+}
+
+impl Inner {
+    fn apps(&self) -> MutexGuard<'_, HashMap<String, Running>> {
+        self.apps.lock().unwrap()
+    }
+
+    fn set(&self, id: &str, status: Status) {
+        self.apps().entry(id.to_owned()).or_default().status = Some(status.clone());
+        self.changed.notify_all();
+        (self.on_event)(Event::Status { id: id.to_owned(), status });
+    }
+
+    fn log(&self, id: &str, source: &str, text: String) {
+        let line = {
+            let mut apps = self.apps();
+            let app = apps.entry(id.to_owned()).or_default();
+            app.lines += 1;
+            let line = LogLine { n: app.lines, source: source.to_owned(), text };
+            if app.logs.len() == LOG_LINES {
+                app.logs.pop_front();
+            }
+            app.logs.push_back(line.clone());
+            line
+        };
+        (self.on_event)(Event::Log { id: id.to_owned(), line });
+    }
+
+    fn order(&self, order: &Order) -> Result<(), String> {
+        let mut line = serde_json::to_string(order).map_err(|e| e.to_string())?;
+        line.push('\n');
+        let mut orders = self.orders.lock().unwrap();
+        let to = orders.as_mut().ok_or("the host is closing")?;
+        to.write_all(line.as_bytes()).map_err(|e| format!("the supervisor has gone: {e}"))
+    }
+
+    fn listening(&self, id: &str, port: u16) {
+        let (pid, token) = {
+            let mut apps = self.apps();
+            let app = apps.entry(id.to_owned()).or_default();
+            (app.pid, std::mem::take(&mut app.token))
+        };
+        if !token.is_empty() {
+            match get(port, &format!("/.host/session?token={token}")) {
+                Ok((200, session)) => self.apps().get_mut(id).unwrap().session = Some(session),
+                other => {
+                    let _ = self.order(&Order::Stop { id: id.to_owned() });
+                    return self.log(id, "host", format!("the app's gate didn't answer: {other:?}"));
+                }
+            }
+        }
+        // It may have been told to stop meanwhile.
+        if self.apps()[id].status == Some(Status::Starting) {
+            self.set(id, Status::Running { pid, port });
+        }
+    }
+
+    fn report(self: &Arc<Self>, report: Report, state: &Path) {
+        match report {
+            Report::Started { id, pid } => self.apps().entry(id).or_default().pid = pid,
+            Report::Listening { id, port } => {
+                let _ = fs::write(state.join(&id).join("port"), port.to_string());
+                let inner = self.clone();
+                thread::spawn(move || inner.listening(&id, port));
+            }
+            Report::Log { id, source, line } => self.log(&id, &source, line),
+            Report::Stopped { id, reason } => {
+                self.apps().entry(id.clone()).or_default().session = None;
+                self.set(&id, reason.map_or(Status::Stopped, |reason| Status::Failed { reason }));
+            }
+        }
+    }
+}
+
+impl Host {
+    /// `state` holds every app's data. Only one host at a time can use it.
+    pub fn new(tools: Tools, state: &Path, on_event: impl Fn(Event) + Send + Sync + 'static) -> Result<Self, String> {
+        fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
+        let state = state.canonicalize().map_err(|e| e.to_string())?;
+        let mut supervisor = Command::new(env::current_exe().map_err(|e| e.to_string())?)
+            .arg(SUPERVISE)
+            .arg(&state)
+            // Ctrl-C in a terminal reaches only the app. The supervisor then sees its stdin close.
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let mut reports = BufReader::new(supervisor.stdout.take().unwrap());
+        let mut first = String::new();
+        reports.read_line(&mut first).map_err(|e| e.to_string())?;
+        if first.trim() != "ready" {
+            let _ = supervisor.wait();
+            return Err(format!("another copy is already running with the data in {}", state.display()));
+        }
+        let inner = Arc::new(Inner {
+            apps: Mutex::default(),
+            changed: Condvar::new(),
+            orders: Mutex::new(supervisor.stdin.take()),
+            on_event: Box::new(on_event),
+        });
+        let (to, at) = (inner.clone(), state.clone());
+        thread::spawn(move || {
+            for line in reports.lines().map_while(Result::ok) {
+                if let Ok(report) = serde_json::from_str(&line) {
+                    to.report(report, &at);
+                }
+            }
+        });
+        Ok(Self { inner, supervisor: Mutex::new(supervisor), tools, state })
+    }
+
+    /// Builds the app in `dir`, starts it and waits until it answers. Gives back its id.
+    pub fn start(&self, dir: &Path) -> Result<String, String> {
+        let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+        let app = App::load(&dir)?;
+        let id = app.id.clone();
+        {
+            let mut apps = self.inner.apps();
+            let running = apps.entry(id.clone()).or_default();
+            if matches!(running.status, Some(Status::Starting | Status::Running { .. } | Status::Stopping)) {
+                return Err(format!("{id} is already running"));
+            }
+            running.status = Some(Status::Starting);
+        }
+        self.inner.set(&id, Status::Starting);
+        let spec = self.prepare(&app, &dir).and_then(|spec| self.inner.order(&Order::Start(Box::new(spec))));
+        if let Err(reason) = spec {
+            self.inner.log(&id, "host", reason.clone());
+            self.inner.set(&id, Status::Failed { reason: reason.clone() });
+            return Err(reason);
+        }
+        match self.wait(&id, START, |s| *s != Status::Starting) {
+            Some(Status::Running { .. }) => Ok(id),
+            Some(Status::Failed { reason }) => Err(reason),
+            Some(_) => Err("it was stopped while starting".into()),
+            None => {
+                self.stop(&id);
+                Err("it didn't start in time".into())
+            }
+        }
+    }
+
+    fn prepare(&self, app: &App, dir: &Path) -> Result<Spec, String> {
+        let state = self.state.join(&app.id);
+        let config = build::build(app, dir, &state.join("build"), &self.tools.esbuild)?;
+        let token = random_hex()?;
+        // macOS caps a socket's path at 104 bytes, so this is short and in the temporary folder.
+        let sockets = env::temp_dir().join(format!("wd-{}", &token[..12]));
+        fs::DirBuilder::new().mode(0o700).create(&sockets).map_err(|e| e.to_string())?;
+        let mut vars = std::collections::BTreeMap::new();
+        for name in app.secrets() {
+            match secrets::get(&app.id, &name)? {
+                Some(value) => drop(vars.insert(build::secret_variable(&name), value)),
+                None => self.inner.log(&app.id, "host", format!("the secret {name} isn't set, so workers get null for it")),
+            }
+        }
+        let token = if app.access == config::Access::Windows { token } else { String::new() };
+        if !token.is_empty() {
+            vars.insert("HOST_TOKEN".into(), token.clone());
+        }
+        self.inner.apps().get_mut(&app.id).unwrap().token = token;
+        Ok(Spec {
+            id: app.id.clone(),
+            workerd: self.tools.workerd.clone(),
+            config,
+            port: choose_port(&state, app.port)?,
+            state,
+            sockets,
+            cwd: dir.to_owned(),
+            services: app.services.iter().map(|(name, s)| (name.clone(), s.command.clone())).collect(),
+            has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
+            env: vars,
+        })
+    }
+
+    fn wait(&self, id: &str, limit: Duration, done: impl Fn(&Status) -> bool) -> Option<Status> {
+        let end = Instant::now() + limit;
+        let mut apps = self.inner.apps();
+        loop {
+            let status = apps.get(id).and_then(|a| a.status.clone()).unwrap_or(Status::Stopped);
+            if done(&status) {
+                return Some(status);
+            }
+            let left = end.checked_duration_since(Instant::now())?;
+            apps = self.inner.changed.wait_timeout(apps, left).unwrap().0;
+        }
+    }
+
+    /// Stops an app and waits for it. The other apps go on as they were.
+    pub fn stop(&self, id: &str) {
+        if !matches!(self.status(id), Status::Starting | Status::Running { .. } | Status::Stopping) {
+            return;
+        }
+        self.inner.set(id, Status::Stopping);
+        if self.inner.order(&Order::Stop { id: id.to_owned() }).is_ok() {
+            self.wait(id, START, |s| matches!(s, Status::Stopped | Status::Failed { .. }));
+        }
+    }
+
+    pub fn status(&self, id: &str) -> Status {
+        self.inner.apps().get(id).and_then(|a| a.status.clone()).unwrap_or(Status::Stopped)
+    }
+
+    pub fn logs(&self, id: &str) -> Vec<LogLine> {
+        self.inner.apps().get(id).map(|a| a.logs.iter().cloned().collect()).unwrap_or_default()
+    }
+
+    /// The address that opens a window on `path`. It holds the session, so give it to a webview only.
+    pub fn window_url(&self, id: &str, path: &str) -> Result<String, String> {
+        let Status::Running { port, .. } = self.status(id) else {
+            return Err(format!("{id} isn't running"));
+        };
+        Ok(match &self.inner.apps()[id].session {
+            Some(session) => format!("http://127.0.0.1:{port}/.host/open?session={session}&to={}", encode(path)),
+            None => format!("http://127.0.0.1:{port}{path}"),
+        })
+    }
+
+    /// An app's own folder of data. Its Durable Objects are in `objects`.
+    pub fn state_dir(&self, id: &str) -> PathBuf {
+        self.state.join(id)
+    }
+
+    /// The memory of each running app's workerd, in bytes, as the system counts it. Pages of the
+    /// workerd program itself are shared between them but counted for each.
+    pub fn memory(&self) -> HashMap<String, u64> {
+        let pids: HashMap<String, String> = self
+            .inner
+            .apps()
+            .iter()
+            .filter_map(|(id, a)| match a.status {
+                Some(Status::Running { pid, .. }) => Some((pid.to_string(), id.clone())),
+                _ => None,
+            })
+            .collect();
+        if pids.is_empty() {
+            return HashMap::new();
+        }
+        let list = pids.keys().cloned().collect::<Vec<_>>().join(",");
+        let Ok(out) = Command::new("ps").args(["-o", "pid=,rss=", "-p", &list]).output() else {
+            return HashMap::new();
+        };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                let (pid, rss) = l.trim().split_once(char::is_whitespace)?;
+                Some((pids.get(pid)?.clone(), rss.trim().parse::<u64>().ok()? * 1024))
+            })
+            .collect()
+    }
+
+    /// Stops everything and waits for it.
+    pub fn close(&self) {
+        drop(self.inner.orders.lock().unwrap().take());
+        let _ = self.supervisor.lock().unwrap().wait();
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}

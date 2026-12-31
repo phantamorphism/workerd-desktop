@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/host", "examples/notes/vault"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+
+[workspace.dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = "2.13"
+tauri-build = "2.8"
+workerd-host = { path = "crates/host" }
+workerd-desktop = { path = "crates/desktop" }
+
+# Tauri builds in about a third of the time without its debug info.
+[profile.dev.package."*"]
+debug = false

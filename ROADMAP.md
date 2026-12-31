@@ -1,0 +1,69 @@
+# Roadmap
+
+An alternative to Electron: an app is a set of Workers and Durable Objects with its own windows. It
+runs on workerd and the system webview, and the same worker code deploys to Cloudflare.
+
+The parts are the SDK (a library), the shell that wraps an app, and the manager's UI. They serve two
+workflows with one app format:
+
+- **Single app:** publish one app as its own desktop app.
+- **General purpose:** a running app that you deploy things into and install extensions in.
+
+Each milestone is done when its "works when" line is true and a test in this repo shows it.
+
+## 1. Core library and app config
+
+An app is a folder with an `app.json`: its workers, bindings, storage, secrets, native services and
+windows. The library reads it, generates the workerd config, and starts and stops workerd.
+
+**Works when** `npm start examples/notes` opens the example in its own window, its data survives a
+restart, a mistake in `app.json` gives an error that names the field, and nothing is left running
+after a quit or a crash.
+
+## 2. Several deployments at once
+
+One workerd process per app, side by side, with apps added, restarted and removed while others run.
+
+**Works when** an open WebSocket and the data of one app are untouched while another is added,
+restarted and killed, and the memory of each process is measured.
+
+## 3. Manager app
+
+A desktop app built on the same library: open or create an app, edit its workers, bindings, storage,
+secrets and windows, start and stop it, and read its logs. It writes plain `app.json`.
+
+**Works when**, by clicking only, you can open an app, change a binding, set a secret, run it, and
+add a second app while the first keeps running.
+
+## 4. Windows SDK for workers
+
+"Windows" as in app windows. A worker gets a binding that opens, closes, focuses, retitles and lists
+its own app's windows. The same call on Cloudflare returns "not available" instead of failing.
+
+**Works when** a worker opens a second window from a request, an app can't touch another app's
+windows, and the same code runs under `wrangler dev` with the calls turned into no-ops.
+
+## 5. Extensions
+
+An extension is another app folder that says which app it extends, what it adds and what it may
+reach. It installs into a running app and runs in its own workerd process.
+
+**Works when** an extension installed into a running app shows up in it without a restart, can only
+call what the app offers it, and crashing or removing it leaves the app working.
+
+## 6. Publish a single app, and Cloudflare
+
+`npm run package <app>` makes a desktop app with its own name and icon. `npm run cloudflare <app>`
+generates the Wrangler configs from the same `app.json`. On a Mac the result is one signed `.app`
+rather than one bare file, because everything in it has to be signed.
+
+**Works when** a packaged example runs from its bundle with no repo around it, and the generated
+configs pass `wrangler deploy --dry-run` and run under `wrangler dev`.
+
+## Later
+
+- npm packages in workers (bundling), and reload on save
+- Window events to workers, menus, tray, file dialogs and notifications
+- Updates, storage migrations, signing and notarizing
+- A hardened sandbox for apps you don't trust
+- Windows, the operating system

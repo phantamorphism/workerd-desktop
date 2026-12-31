@@ -1,0 +1,320 @@
+//! `app.json`: what an app is made of.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const FILE: &str = "app.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct App {
+    #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    /// Names the app's data and secrets, so it never changes once people use the app.
+    pub id: String,
+    pub name: String,
+    /// The worker that answers the app's windows. Not needed when there is only one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    pub compatibility_date: String,
+    pub workers: BTreeMap<String, Worker>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub windows: BTreeMap<String, Window>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub services: BTreeMap<String, Service>,
+    /// A fixed port. Without one, the app gets a free port and keeps it between runs if it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub access: Access,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Access {
+    /// Only the app's own windows.
+    #[default]
+    Windows,
+    /// Anything running on this computer.
+    Local,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Worker {
+    pub main: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compatibility_flags: Vec<String>,
+    /// Durable Object classes that this worker exports. Each has its own SQLite storage.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub objects: BTreeMap<String, Object>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bindings: BTreeMap<String, Binding>,
+    #[serde(default)]
+    pub network: Network,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Object {
+    /// What the stored data is filed under. Set it before renaming a worker or a class, to the old
+    /// `<worker>.<Class>`, or the renamed class starts empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_key: Option<String>,
+}
+
+/// What a worker's `fetch()` may reach.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Network {
+    #[default]
+    Public,
+    /// The public internet, this computer and the local network.
+    All,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Binding {
+    /// A Durable Object class: `Class`, or `worker.Class` for another worker's.
+    Object(String),
+    /// Another worker of this app.
+    Worker(String),
+    /// A native service of this app.
+    Service(String),
+    /// A secret, by the name it is stored under.
+    Secret(String),
+    /// A plain value. Text arrives as a string, anything else as parsed JSON.
+    Value(Value),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Window {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default = "root", skip_serializing_if = "is_root")]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Whether it opens with the app.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub open: bool,
+}
+
+/// A native program that runs beside workerd and answers HTTP on a Unix socket.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Service {
+    /// The program and its arguments. The socket's path is added at the end.
+    pub command: Vec<String>,
+}
+
+fn root() -> String { "/".into() }
+fn is_root(s: &String) -> bool { s == "/" }
+fn yes() -> bool { true }
+fn is_yes(b: &bool) -> bool { *b }
+
+fn is_name(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+fn is_identifier(s: &str) -> bool {
+    !s.starts_with(|c: char| c.is_ascii_digit())
+        && !s.is_empty()
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+pub fn is_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 100
+        && s.split('.').all(|p| {
+            !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
+}
+
+impl App {
+    pub fn load(dir: &Path) -> Result<Self, String> {
+        let file = dir.join(FILE);
+        let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        Self::parse(&text)
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut input = serde_json::Deserializer::from_str(text);
+        let app: Self = serde_path_to_error::deserialize(&mut input).map_err(|e| {
+            let at = e.path().to_string();
+            if at == "." { format!("{FILE}: {}", e.inner()) } else { format!("{FILE}, {at}: {}", e.inner()) }
+        })?;
+        input.end().map_err(|e| format!("{FILE}: {e}"))?;
+        app.check().map_err(|(at, why)| format!("{FILE}, {at}: {why}"))?;
+        Ok(app)
+    }
+
+    /// The worker that answers the app's windows.
+    pub fn entry(&self) -> &str {
+        self.entry.as_ref().or_else(|| self.workers.keys().next()).map_or("", String::as_str)
+    }
+
+    /// The names of every secret that a worker asks for.
+    pub fn secrets(&self) -> Vec<String> {
+        let mut names: Vec<_> = self
+            .workers
+            .values()
+            .flat_map(|w| w.bindings.values())
+            .filter_map(|b| match b {
+                Binding::Secret(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Splits an object binding into its worker and class.
+    pub fn object<'a>(&'a self, from: &'a str, target: &'a str) -> Option<(&'a str, &'a str)> {
+        let (worker, class) = target.split_once('.').unwrap_or((from, target));
+        self.workers.get(worker)?.objects.contains_key(class).then_some((worker, class))
+    }
+
+    fn check(&self) -> Result<(), (String, String)> {
+        let err = |at: String, why: String| Err((at, why));
+        if !is_id(&self.id) {
+            return err("id".into(), "use lower-case letters, digits, dots and dashes, like dev.example.notes".into());
+        }
+        let date = self.compatibility_date.as_bytes();
+        if date.len() != 10 || !date.iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() }) {
+            return err("compatibilityDate".into(), "use a date like 2026-12-01".into());
+        }
+        if self.workers.is_empty() {
+            return err("workers".into(), "an app needs at least one worker".into());
+        }
+        match &self.entry {
+            None if self.workers.len() > 1 => {
+                return err("entry".into(), "say which worker answers the windows".into());
+            }
+            Some(e) if !self.workers.contains_key(e) => return err("entry".into(), format!("there is no worker \"{e}\"")),
+            _ => {}
+        }
+        for (name, w) in &self.workers {
+            let at = format!("workers.{name}");
+            if !is_name(name) {
+                return err(at, "use letters, digits, - and _ in a worker's name".into());
+            }
+            if w.main.is_empty() {
+                return err(format!("{at}.main"), "name the worker's script".into());
+            }
+            if let Some(class) = w.objects.keys().find(|c| !is_identifier(c)) {
+                return err(format!("{at}.objects.{class}"), "this isn't a class name".into());
+            }
+            for (key, b) in &w.bindings {
+                let at = format!("{at}.bindings.{key}");
+                if !is_identifier(key) {
+                    return err(at, "use letters, digits and _ in a binding's name".into());
+                }
+                match b {
+                    Binding::Object(t) if self.object(name, t).is_none() => {
+                        return err(at, format!("no worker lists the object \"{t}\""));
+                    }
+                    Binding::Worker(t) if !self.workers.contains_key(t) => {
+                        return err(at, format!("there is no worker \"{t}\""));
+                    }
+                    Binding::Service(t) if !self.services.contains_key(t) => {
+                        return err(at, format!("there is no service \"{t}\""));
+                    }
+                    Binding::Secret(t) if !is_identifier(t) => {
+                        return err(at, "use letters, digits and _ in a secret's name".into());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut keys = std::collections::HashMap::new();
+        for (name, w) in &self.workers {
+            for class in w.objects.keys() {
+                let at = format!("workers.{name}.objects.{class}");
+                let key = self.storage_key(name, class);
+                if !key.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) || key.starts_with('.') {
+                    return err(at, "use letters, digits, dots, - and _ in storageKey".into());
+                }
+                if let Some(other) = keys.insert(key, at.clone()) {
+                    return err(at, format!("it has the same storage as {other}"));
+                }
+            }
+        }
+        for (name, s) in &self.services {
+            let at = format!("services.{name}");
+            if !is_name(name) {
+                return err(at, "use letters, digits, - and _ in a service's name".into());
+            }
+            if s.command.first().is_none_or(String::is_empty) {
+                return err(format!("{at}.command"), "name the program to start".into());
+            }
+        }
+        for (name, w) in &self.windows {
+            let at = format!("windows.{name}");
+            if !is_name(name) {
+                return err(at, "use letters, digits, - and _ in a window's name".into());
+            }
+            if !w.path.starts_with('/') || w.path.starts_with("//") {
+                return err(format!("{at}.path"), "start the path with one /".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn storage_key(&self, worker: &str, class: &str) -> String {
+        self.workers[worker].objects[class].storage_key.clone().unwrap_or_else(|| format!("{worker}.{class}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(patch: &str) -> Result<App, String> {
+        let mut app: Value = serde_json::from_str(
+            r#"{"id":"dev.example.a","name":"A","compatibilityDate":"2026-12-01","workers":{"web":{"main":"web.js","objects":{"Notes":{}},"bindings":{}}}}"#,
+        )
+        .unwrap();
+        fn merge(into: &mut Value, from: Value) {
+            match (into, from) {
+                (Value::Object(a), Value::Object(b)) => b.into_iter().for_each(|(k, v)| merge(a.entry(k).or_insert(Value::Null), v)),
+                (a, b) => *a = b,
+            }
+        }
+        merge(&mut app, serde_json::from_str(patch).unwrap());
+        App::parse(&app.to_string())
+    }
+
+    #[test]
+    fn a_mistake_names_its_field() {
+        for (patch, expected) in [
+            (r#"{"wrokers":{}}"#, "unknown field `wrokers`"),
+            (r#"{"id":"My App"}"#, "app.json, id:"),
+            (r#"{"workers":{"web":{"mian":"x"}}}"#, "app.json, workers.web.mian: unknown field"),
+            (r#"{"workers":{"web":{"bindings":{"N":{"object":"Nope"}}}}}"#, "app.json, workers.web.bindings.N: no worker lists the object \"Nope\""),
+            (r#"{"workers":{"web":{"bindings":{"N":{"worker":"api"}}}}}"#, "there is no worker \"api\""),
+            (r#"{"workers":{"api":{"main":"b.js"}}}"#, "app.json, entry:"),
+            (r#"{"workers":{"web":{"network":"some"}}}"#, "app.json, workers.web.network: unknown variant"),
+            (r#"{"windows":{"main":{"path":"//evil.example"}}}"#, "app.json, windows.main.path:"),
+            (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"web.Notes"}}}}}"#, "same storage as"),
+            (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"../x"}}}}}"#, "in storageKey"),
+        ] {
+            let e = with(patch).unwrap_err();
+            assert!(e.contains(expected), "{patch}\n  gave {e}\n  not  {expected}");
+        }
+    }
+
+    #[test]
+    fn objects_of_another_worker_can_be_bound() {
+        let app = with(r#"{"entry":"web","workers":{"api":{"main":"b.js","bindings":{"N":{"object":"web.Notes"}}}}}"#).unwrap();
+        assert_eq!(app.object("api", "web.Notes"), Some(("web", "Notes")));
+        assert_eq!(app.object("api", "Notes"), None);
+    }
+}

@@ -1,0 +1,26 @@
+{
+  "$schema": "../../app.schema.json",
+  "id": "dev.example.notes",
+  "name": "Notes",
+  "entry": "web",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "src/web.ts",
+      "objects": { "Notes": {} },
+      "bindings": {
+        "NOTES": { "object": "Notes" },
+        "VAULT": { "service": "vault" },
+        "UNBOUND": { "worker": "unbound" },
+        "AUTHOR": { "secret": "AUTHOR" }
+      }
+    },
+    "unbound": { "main": "src/unbound.ts" }
+  },
+  "services": {
+    "vault": { "command": ["../../target/debug/notes-vault"] }
+  },
+  "windows": {
+    "main": { "title": "Notes", "width": 720, "height": 620 }
+  }
+}
