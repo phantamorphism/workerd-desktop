@@ -1,10 +1,10 @@
 // Milestone 3: the manager, by clicking only. Run it with test/ui.sh.
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, shot, typeInto, windowNamed, x } from "./driver.mjs";
+import { launch, ownWindows, shot, typeInto, windowNamed, x } from "./driver.mjs";
 import { alive, check, finish, sleep, temp, tree } from "./lib.mjs";
 
-const env = { WORKERD_DESKTOP_DATA: join(temp, "data") };
+const env = ownWindows(join(temp, "data"));
 const manager = resolve("target/debug/manager");
 const copy = (name) => { const dir = join(temp, name); cpSync(`examples/${name}`, dir, { recursive: true }); return dir; };
 const json = (dir) => JSON.parse(readFileSync(join(dir, "app.json")));

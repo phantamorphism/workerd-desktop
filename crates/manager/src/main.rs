@@ -2,20 +2,30 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod logs;
+mod settings;
 mod template;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::process::Command;
+use std::sync::{Arc, Mutex, RwLock};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
+use workerd_desktop::{Home, Margins, Opened, Place, Windows};
 use workerd_host::config::{Extends, FILE, Network};
 use workerd_host::{App, Event, Host, LogLine, Status, Tools, secrets};
 
+use logs::Logs;
+use settings::{Settings, Store};
+
 type Answer<T> = Result<T, String>;
+
+/// The label of the manager's window, and of its own page in it.
+const MAIN: &str = "main";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {
@@ -25,6 +35,9 @@ struct Entry {
     name: String,
     /// Whether it was running when the manager last closed. If so, it starts again with it.
     on: bool,
+    /// Windows that someone moved, and where to. The others go where the settings say.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    places: BTreeMap<String, Place>,
 }
 
 /// The apps that the manager knows, kept in one file.
@@ -61,11 +74,58 @@ impl Registry {
         self.all().into_iter().find(|e| e.id == id).ok_or_else(|| format!("{id} isn't in the list"))
     }
 
-    fn set_on(&self, id: &str, on: bool) -> Answer<()> {
+    fn edit(&self, id: &str, f: impl Fn(&mut Entry)) -> Answer<()> {
         self.change(|all| {
-            all.iter_mut().filter(|e| e.id == id).for_each(|e| e.on = on);
+            all.iter_mut().filter(|e| e.id == id).for_each(f);
             Ok(())
         })
+    }
+
+    fn set_on(&self, id: &str, on: bool) -> Answer<()> {
+        self.edit(id, |e| e.on = on)
+    }
+}
+
+/// The host that runs the apps. Another one takes its place when the storage moves.
+struct Hosting(RwLock<Arc<Host>>);
+
+impl Hosting {
+    fn get(&self) -> Arc<Host> {
+        self.0.read().unwrap().clone()
+    }
+}
+
+/// Apps show inside the manager's window.
+struct Inside(AppHandle);
+
+impl Inside {
+    fn tell(&self, event: &str, what: impl Serialize + Clone) {
+        let _ = self.0.emit_to(EventTarget::webview(MAIN), event, what);
+    }
+}
+
+impl Home for Inside {
+    fn window(&self) -> &str {
+        MAIN
+    }
+
+    fn place(&self, id: &str, name: &str) -> Place {
+        let moved = self.0.state::<Registry>().find(id).ok().and_then(|e| e.places.get(name).copied());
+        moved.unwrap_or_else(|| self.0.state::<Store>().get().place)
+    }
+
+    fn changed(&self, id: &str) {
+        self.tell("windows", id);
+    }
+
+    fn wanted(&self, id: &str, name: &str) {
+        self.tell("wanted", (id, name));
+    }
+
+    fn returned(&self, id: &str, name: &str) {
+        let _ = self.0.state::<Registry>().edit(id, |e| {
+            e.places.remove(name);
+        });
     }
 }
 
@@ -105,9 +165,9 @@ struct Listed {
 }
 
 #[tauri::command(async)]
-fn apps(registry: State<Registry>, host: State<Arc<Host>>) -> Vec<Listed> {
+fn apps(registry: State<Registry>, host: State<Hosting>) -> Vec<Listed> {
     let list = |entry: Entry| Listed {
-        status: host.status(&entry.id),
+        status: host.get().status(&entry.id),
         links: App::load(&entry.dir).map(Links::of).unwrap_or_default(),
         entry,
     };
@@ -159,7 +219,7 @@ fn add(dir: PathBuf, registry: State<Registry>) -> Answer<String> {
                 format!("{} has the same id, {}. Two apps with one id would share their data.", same.dir.display(), app.id)
             });
         }
-        all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false });
+        all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new() });
         Ok(app.id)
     })
 }
@@ -172,9 +232,9 @@ fn create(dir: PathBuf, name: String, registry: State<Registry>) -> Answer<Strin
 
 /// Takes an app off the list. Its folder and its data stay.
 #[tauri::command(async)]
-fn forget(id: String, app: AppHandle, registry: State<Registry>, host: State<Arc<Host>>) -> Answer<()> {
-    workerd_desktop::close_all(&app, &id);
-    host.stop(&id);
+fn forget(id: String, windows: State<Arc<Windows>>, registry: State<Registry>, host: State<Hosting>) -> Answer<()> {
+    windows.close_all(&id);
+    host.get().stop(&id);
     registry.change(|all| {
         all.retain(|e| e.id != id);
         Ok(())
@@ -217,13 +277,13 @@ fn write(id: String, base: String, text: String, registry: State<Registry>) -> A
 }
 
 fn run(handle: &AppHandle, entry: &Entry) -> Answer<()> {
-    let host = handle.state::<Arc<Host>>();
+    let host = handle.state::<Hosting>().get();
     let id = host.start(&entry.dir)?;
     if id != entry.id {
         host.stop(&id);
         return Err(format!("{FILE}, id: it was {} when the app was added, and names its data", entry.id));
     }
-    workerd_desktop::open_all(handle, &host, &App::load(&entry.dir)?)
+    handle.state::<Arc<Windows>>().open_all(&App::load(&entry.dir)?)
 }
 
 #[tauri::command(async)]
@@ -233,27 +293,52 @@ fn start(id: String, app: AppHandle, registry: State<Registry>) -> Answer<()> {
 }
 
 #[tauri::command(async)]
-fn stop(id: String, app: AppHandle, registry: State<Registry>, host: State<Arc<Host>>) -> Answer<()> {
-    workerd_desktop::close_all(&app, &id);
-    host.stop(&id);
+fn stop(id: String, windows: State<Arc<Windows>>, registry: State<Registry>, host: State<Hosting>) -> Answer<()> {
+    windows.close_all(&id);
+    host.get().stop(&id);
     registry.set_on(&id, false)
 }
 
+/// Brings a window to the front, or opens one that app.json lists.
 #[tauri::command(async)]
-fn open_window(id: String, name: String, app: AppHandle, registry: State<Registry>, host: State<Arc<Host>>) -> Answer<()> {
+fn open_window(id: String, name: String, app: AppHandle, registry: State<Registry>, windows: State<Arc<Windows>>) -> Answer<()> {
+    if windows.list(&id).iter().any(|w| w.name == name) {
+        return windows.focus(&id, &name);
+    }
     let spec = App::load(&registry.find(&id)?.dir)?;
     let window = spec.windows.get(&name).ok_or_else(|| format!("there is no window \"{name}\""))?;
-    workerd_desktop::open(&app, &host, &spec, &name, window).map(drop)
+    windows.open(&spec, &name, window, Inside(app).place(&id, &name), true)
+}
+
+/// Each app's open windows.
+#[tauri::command(async)]
+fn windows(registry: State<Registry>, windows: State<Arc<Windows>>) -> HashMap<String, Vec<Opened>> {
+    registry.all().into_iter().map(|e| (e.id.clone(), windows.list(&e.id))).collect()
+}
+
+/// Shows one window inside the manager, in what these margins leave, or none.
+#[tauri::command(async)]
+fn show_window(which: Option<(String, String)>, margins: Margins, focus: bool, windows: State<Arc<Windows>>) -> Answer<()> {
+    windows.show(which.as_ref().map(|(id, name)| (id.as_str(), name.as_str())), margins, focus)
+}
+
+/// Moves an open window into the manager or out of it. It opens there from then on.
+#[tauri::command(async)]
+fn place_window(id: String, name: String, place: Place, registry: State<Registry>, windows: State<Arc<Windows>>) -> Answer<()> {
+    windows.put(&id, &name, place)?;
+    registry.edit(&id, |e| {
+        e.places.insert(name.clone(), place);
+    })
 }
 
 #[tauri::command(async)]
-fn logs(id: String, host: State<Arc<Host>>) -> Vec<LogLine> {
-    host.logs(&id)
+fn logs(id: String, host: State<Hosting>) -> Vec<LogLine> {
+    host.get().logs(&id)
 }
 
 #[tauri::command(async)]
-fn memory(host: State<Arc<Host>>) -> HashMap<String, u64> {
-    host.memory()
+fn memory(host: State<Hosting>) -> HashMap<String, u64> {
+    host.get().memory()
 }
 
 /// Which of these secrets have a value. The values themselves never go to the page.
@@ -286,9 +371,9 @@ struct Stored {
 
 /// What each Durable Object class has on disk.
 #[tauri::command(async)]
-fn storage(id: String, registry: State<Registry>, host: State<Arc<Host>>) -> Answer<Vec<Stored>> {
+fn storage(id: String, registry: State<Registry>, host: State<Hosting>) -> Answer<Vec<Stored>> {
     let app = App::load(&registry.find(&id)?.dir)?;
-    let root = host.state_dir(&id).join("objects");
+    let root = host.get().state_dir(&id).join("objects");
     let mut all = Vec::new();
     for (worker, w) in &app.workers {
         for class in w.objects.keys() {
@@ -307,52 +392,218 @@ fn storage(id: String, registry: State<Registry>, host: State<Arc<Host>>) -> Ans
 
 /// The workerd config that the app last started with.
 #[tauri::command(async)]
-fn generated(id: String, registry: State<Registry>, host: State<Arc<Host>>) -> Answer<Option<String>> {
+fn generated(id: String, registry: State<Registry>, host: State<Hosting>) -> Answer<Option<String>> {
     registry.find(&id)?;
-    Ok(fs::read_to_string(host.state_dir(&id).join("build/workerd.capnp")).ok())
+    Ok(fs::read_to_string(host.get().state_dir(&id).join("build/workerd.capnp")).ok())
+}
+
+/// Asks for a folder, or for an app by its app.json.
+#[tauri::command(async)]
+fn pick(app_file: bool, app: AppHandle) -> Option<PathBuf> {
+    let ask = app.dialog().file();
+    let picked = if app_file { ask.set_title("Choose an app.json").add_filter(FILE, &["json"]).blocking_pick_file() } else { ask.blocking_pick_folder() };
+    picked?.into_path().ok()
+}
+
+/// The settings, and what they come to on this computer.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Shown {
+    settings: Settings,
+    storage: PathBuf,
+    storage_bytes: u64,
+    storage_moved: bool,
+    logs: PathBuf,
+    logs_bytes: u64,
+    logs_moved: bool,
+    workerd: PathBuf,
+    workerd_version: String,
 }
 
 #[tauri::command(async)]
-fn pick_folder(app: AppHandle) -> Option<PathBuf> {
-    app.dialog().file().blocking_pick_folder()?.into_path().ok()
+fn settings(store: State<Store>) -> Shown {
+    let (storage, logs, workerd) = (store.storage(), store.logs(), Tools::beside_this_program().workerd);
+    let version = Command::new(&workerd).arg("--version").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+    Shown {
+        settings: store.get(),
+        storage_bytes: settings::size(&storage),
+        storage_moved: storage != store.usual_storage(),
+        logs_bytes: settings::size(&logs),
+        logs_moved: logs != store.usual_logs(),
+        storage,
+        logs,
+        workerd,
+        workerd_version: version.unwrap_or_default(),
+    }
+}
+
+fn follow(store: &Store, logs: &Mutex<Logs>) {
+    let now = store.get();
+    Logs::set(logs, now.save_logs.then(|| store.logs()), now.log_megabytes);
+}
+
+#[tauri::command(async)]
+fn change_settings(place: Place, resume: bool, save_logs: bool, log_megabytes: u32, store: State<Store>, logs: State<Arc<Mutex<Logs>>>) -> Answer<()> {
+    store.change(|s| (s.place, s.resume, s.save_logs, s.log_megabytes) = (place, resume, save_logs, log_megabytes))?;
+    follow(&store, &logs);
+    Ok(())
+}
+
+/// Sends logs somewhere else from now on, or back to the usual folder. The files so far stay.
+#[tauri::command(async)]
+fn move_logs(dir: Option<PathBuf>, store: State<Store>, logs: State<Arc<Mutex<Logs>>>) -> Answer<()> {
+    if let Some(dir) = &dir {
+        if !dir.is_absolute() {
+            return Err("give the whole path of the folder".into());
+        }
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    store.change(|s| s.logs = dir)?;
+    follow(&store, &logs);
+    Ok(())
+}
+
+/// Moves every app's data to another folder, or back to the usual one. Every app stops for it, and
+/// those that ran start again. Gives back where the old copy is, if one had to stay.
+#[tauri::command(async)]
+fn move_storage(dir: Option<PathBuf>, app: AppHandle, registry: State<Registry>, store: State<Store>, windows: State<Arc<Windows>>, hosting: State<Hosting>) -> Answer<Option<PathBuf>> {
+    let to = match dir {
+        Some(dir) => settings::room_in(&dir, "workerd-manager")?,
+        None => store.usual_storage().to_owned(),
+    };
+    let from = store.storage();
+    if to == from {
+        return Ok(None);
+    }
+    let up = |e: &Entry| matches!(hosting.get().status(&e.id), Status::Running { .. } | Status::Starting);
+    let ran: Vec<_> = registry.all().into_iter().filter(up).collect();
+    // Before the lock, since closing a window waits for the main thread and that may want the host.
+    for entry in &ran {
+        windows.close_all(&entry.id);
+    }
+    let moved = {
+        let mut host = hosting.0.write().unwrap();
+        host.close();
+        let moved = settings::move_folder(&from, &to).and_then(|aside| match store.change(|s| s.storage = Some(to.clone())) {
+            Ok(_) => Ok(aside),
+            Err(e) => {
+                // The settings still name the old folder, so it has to be there.
+                let _ = fs::rename(aside.as_ref().unwrap_or(&to), &from);
+                Err(e)
+            }
+        });
+        *host = new_host(&app, &store.storage()).map_err(|e| format!("{e}. Open the manager again to go on."))?;
+        windows.attach(&host);
+        moved
+    };
+    for entry in ran {
+        // One that doesn't start says so on its own page.
+        let _ = run(&app, &entry);
+    }
+    moved
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Shows {
+    Storage,
+    Logs,
+    /// One app's log.
+    Log(String),
+}
+
+/// Shows a folder or a file of the manager's in the Finder, or whatever shows files here.
+#[tauri::command(async)]
+fn reveal(what: Shows, registry: State<Registry>, store: State<Store>) -> Answer<()> {
+    let at = match what {
+        Shows::Storage => store.storage(),
+        Shows::Logs => store.logs(),
+        Shows::Log(id) => logs::file(&store.logs(), &registry.find(&id)?.id),
+    };
+    if !at.exists() {
+        return Err(format!("{} isn't there yet", at.display()));
+    }
+    let mut show = Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+    if at.is_dir() {
+        show.arg(&at);
+    } else if cfg!(target_os = "macos") {
+        show.arg("-R").arg(&at);
+    } else {
+        show.arg(at.parent().unwrap_or(&at));
+    }
+    match show.status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("can't show {}: {status}", at.display())),
+        Err(e) => Err(format!("can't show {}: {e}", at.display())),
+    }
+}
+
+fn new_host(handle: &AppHandle, storage: &Path) -> Answer<Arc<Host>> {
+    let to = handle.clone();
+    let host = Host::new(Tools::beside_this_program(), storage, move |event| {
+        let page = EventTarget::webview(MAIN);
+        let _ = match event {
+            Event::Status { id, status } => {
+                if matches!(status, Status::Failed { .. }) {
+                    to.state::<Arc<Windows>>().close_all(&id);
+                }
+                to.emit_to(page, "status", (id, status))
+            }
+            Event::Log { id, line } => {
+                to.state::<Arc<Mutex<Logs>>>().lock().unwrap().write(&id, &line);
+                to.emit_to(page, "log", (id, line))
+            }
+        };
+    })?;
+    Ok(Arc::new(host))
+}
+
+/// Where a Mac keeps logs, and Console.app finds them. Elsewhere they go beside the data.
+fn usual_logs(handle: &AppHandle, data: &Path) -> tauri::Result<PathBuf> {
+    if cfg!(target_os = "macos") && std::env::var_os("WORKERD_DESKTOP_DATA").is_none() {
+        return Ok(handle.path().home_dir()?.join("Library/Logs/workerd-manager"));
+    }
+    Ok(data.join("logs"))
 }
 
 fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let data = workerd_desktop::data_dir(&handle, "workerd-manager")?;
-    let to = handle.clone();
-    let host = Host::new(Tools::beside_this_program(), &data.join("apps"), move |event| {
-        let _ = match event {
-            Event::Status { id, status } => {
-                if matches!(status, Status::Failed { .. }) {
-                    workerd_desktop::close_all(&to, &id);
-                }
-                to.emit_to("main", "status", (id, status))
-            }
-            Event::Log { id, line } => to.emit_to("main", "log", (id, line)),
-        };
-    })?;
-    let host = Arc::new(host);
-    workerd_desktop::attach(&handle, &host);
-    app.manage(host);
+    let store = Store::load(data.join("settings.json"), data.join("apps"), usual_logs(&handle, &data)?)?;
+    let (storage, resume) = (store.storage(), store.get().resume);
+    // An unplugged disk must not look like a lot of apps with no data.
+    if store.get().storage.is_some() && !storage.exists() {
+        return Err(format!("The apps' data is in {}, which isn't there. Connect that disk and try again.", storage.display()).into());
+    }
+    let logs = Arc::new(Mutex::new(Logs::default()));
+    follow(&store, &logs);
+    let windows = Windows::new(&handle, Some(Box::new(Inside(handle.clone()))));
+    app.manage(store);
+    app.manage(logs);
+    app.manage(windows.clone());
+    let host = new_host(&handle, &storage)?;
+    windows.attach(&host);
+    app.manage(Hosting(RwLock::new(host)));
     app.manage(Registry::load(data.join("apps.json"))?);
 
-    let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    let main = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("Workerd Manager")
         .inner_size(1080.0, 720.0)
         .min_inner_size(760.0, 480.0)
         .build()?;
     // The manager is what keeps the apps running, so closing it closes them.
     let quit = handle.clone();
-    main.on_window_event(move |event| {
-        if let WindowEvent::Destroyed = event {
-            quit.exit(0);
-        }
+    main.on_window_event(move |event| match event {
+        WindowEvent::Destroyed => quit.exit(0),
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => windows.refit(),
+        _ => {}
     });
 
-    for entry in app.state::<Registry>().all().into_iter().filter(|e| e.on) {
-        let handle = handle.clone();
-        std::thread::spawn(move || run(&handle, &entry));
+    if resume {
+        for entry in app.state::<Registry>().all().into_iter().filter(|e| e.on) {
+            let handle = handle.clone();
+            std::thread::spawn(move || run(&handle, &entry));
+        }
     }
     Ok(())
 }
@@ -362,8 +613,9 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            apps, look, add, create, forget, read, check, write, start, stop, open_window, logs, memory, secrets, set_secret,
-            delete_secret, storage, generated, pick_folder
+            apps, look, add, create, forget, read, check, write, start, stop, open_window, windows, show_window,
+            place_window, logs, memory, secrets, set_secret, delete_secret, storage, generated, pick, settings,
+            change_settings, move_storage, move_logs, reveal
         ])
         .setup(|app| {
             if let Err(e) = setup(app) {
@@ -377,7 +629,7 @@ fn main() {
         .expect("start Tauri");
     app.run(|app, event| {
         if let RunEvent::Exit = event {
-            app.state::<Arc<Host>>().close();
+            app.state::<Hosting>().get().close();
         }
     });
 }

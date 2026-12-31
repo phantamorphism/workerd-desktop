@@ -11,8 +11,10 @@ rust-version = "1.92"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = "2.13"
+# "unstable" is what puts several webviews in one window: the apps inside the manager.
+tauri = { version = "2.13", features = ["unstable"] }
 tauri-build = "2.8"
+time = { version = "0.3", features = ["formatting"] }
 workerd-host = { path = "crates/host" }
 workerd-desktop = { path = "crates/desktop" }
 

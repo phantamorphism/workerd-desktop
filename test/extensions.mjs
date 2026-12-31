@@ -1,7 +1,7 @@
 // Milestone 5: extensions in the manager, by clicking only. Run it with test/ui.sh.
 import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { launch, shot, typeInto, windowNamed, x } from "./driver.mjs";
+import { launch, ownWindows, shot, typeInto, windowNamed, x } from "./driver.mjs";
 import { alive, check, finish, sleep, temp, tree } from "./lib.mjs";
 
 const manager = resolve("target/debug/manager");
@@ -12,7 +12,7 @@ const C = "dev.example.chat", T = "dev.example.chat-tools";
 
 let p;
 try {
-  p = await launch(manager, [], { WORKERD_DESKTOP_DATA: join(temp, "data") });
+  p = await launch(manager, [], ownWindows(join(temp, "data")));
   await p.click("Add app"); await p.fill("dialog input", chat); await p.click("Add");
   await p.sees("Stopped · ");
   await p.click("Start");

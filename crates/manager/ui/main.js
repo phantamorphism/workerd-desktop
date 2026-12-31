@@ -1,25 +1,13 @@
 import * as cfg from "./config.js";
+import { $, ask, button, bytes, field, folderForm, h, invoke, listen } from "./dom.js";
+import * as settings from "./settings.js";
+import * as view from "./view.js";
 
-const { invoke } = window.__TAURI__.core;
-const { listen } = window.__TAURI__.event;
-const $ = (id) => document.getElementById(id);
-
-/** Makes an element. Text always goes in as text. */
-function h(tag, props = {}, ...children) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(props ?? {})) {
-    if (k.startsWith("aria-")) { el.setAttribute(k, String(v)); continue; }
-    if (v == null || v === false) continue;
-    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else if (k === "value") el.value = v;
-    else el.setAttribute(k, v === true ? "" : v);
-  }
-  el.append(...children.flat(Infinity).filter((c) => c != null && c !== false));
-  return el;
-}
-
-const TABS = { workers: "Workers", windows: "Windows", services: "Services", extensions: "Extensions", secrets: "Secrets", storage: "Storage", logs: "Logs", file: "app.json" };
-let apps = [], memory = {}, current = null, tab = "workers";
+const TABS = { app: "App", workers: "Workers", windows: "Windows", services: "Services", extensions: "Extensions", secrets: "Secrets", storage: "Storage", logs: "Logs", file: "app.json" };
+let apps = [], memory = {}, current = null, tab = "app";
+/** What isn't about one app has the whole of the main part. Each has load() and draw(). */
+const PAGES = { settings: { title: "Settings", ...settings } };
+let page = null;
 /** One open app: the file as read, the version being edited, and what's wrong with it. */
 const open = new Map();
 
@@ -46,9 +34,26 @@ async function load(id) {
 }
 
 async function select(id) {
-  current = id;
+  [current, page] = [id, null];
   if (id && !open.has(id)) await load(id);
   await refreshTab();
+  render();
+}
+
+/** From the sidebar: the running app itself, if it has a page to show. */
+async function visit(id, name) {
+  if (name) view.choose(id, name);
+  if (!open.has(id)) await load(id);
+  const has = view.known(id, open.get(id).app).length > 0;
+  if (has) tab = "app";
+  else if (tab === "app") tab = "workers";
+  view.wantFocus();
+  await select(id);
+}
+
+async function turnTo(name) {
+  await PAGES[name].load();
+  page = name;
   render();
 }
 
@@ -79,7 +84,19 @@ async function act(id, what) {
     return false;
   } finally { apps = await invoke("apps"); renderStatus(); }
 }
-const start = (id) => act(id, () => invoke("start", { id }));
+const start = (id) => act(id, async () => {
+  await invoke("start", { id });
+  await view.load();
+});
+/** Starts an app that someone wants to see. */
+const launch = async (id) => {
+  const up = await start(id);
+  if (up && id === current && view.windowsOf(id).some((w) => w.place === "inside")) {
+    tab = "app";
+    view.wantFocus();
+    render();
+  }
+};
 const stop = (id) => act(id, () => invoke("stop", { id }));
 const restart = async (id) => (await stop(id)) && start(id);
 
@@ -102,7 +119,6 @@ async function save(id, again) {
 
 // --- Pieces of the page ---
 
-function field(label, input) { return h("label", {}, h("span", {}, label), input); }
 function input(key, value, set, props = {}) {
   return h("input", { "data-key": key, value: value ?? "", spellcheck: "false", autocomplete: "off", onchange: (e) => edit((a) => set(a, e.target.value.trim(), e.target)), ...props });
 }
@@ -113,7 +129,6 @@ function pick(key, value, options, set, props = {}) {
   el.value = value ?? "";
   return el;
 }
-const button = (label, onclick, props = {}) => h("button", { type: "button", onclick, ...props }, label);
 const removeButton = (what, change) => button("Remove", () => edit(change), { class: "plain", "aria-label": `Remove ${what}` });
 const head = (cls, ...names) => h("div", { class: `row ${cls} head` }, names.map((n) => h("span", {}, n)));
 
@@ -288,14 +303,14 @@ const views = {
   },
 };
 
-const bytes = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 const logLine = (l) => h("div", { class: l.source === "host" ? "host" : "" }, h("b", {}, l.source), h("span", {}, l.text));
 
 function logsView(id) {
   const box = h("div", { class: "log", id: "log" }, open.get(id).logs.map(logLine));
   if (!open.get(id).logs.length) box.append(h("p", { class: "dim" }, "Nothing yet. What the workers print with console.log shows here."));
   queueMicrotask(() => { box.scrollTop = box.scrollHeight; });
-  return h("div", { class: "body fill" }, box);
+  const show = () => act(id, () => invoke("reveal", { what: { log: id } }));
+  return h("div", { class: "body fill" }, h("div", { class: "bar" }, h("p", { class: "dim" }, "Since the manager opened. Settings says where logs are saved."), button("Show file", show)), box);
 }
 
 function fileView(id) {
@@ -344,16 +359,18 @@ function renderSide() {
   const total = Object.values(memory).reduce((a, b) => a + b, 0), up = apps.filter((a) => a.status.state === "running").length;
   $("side").replaceChildren(
     h("h1", {}, "Apps"),
-    h("nav", {}, nested().map((a) => h("button", { type: "button", class: hosted(a) ? "extension" : null, "aria-current": a.id === current, "data-app": a.id, title: a.status.state, onclick: () => select(a.id) },
-      h("i", { class: `dot ${a.status.state}` }), h("span", {}, a.name), h("small", {}, a.status.state === "running" && memory[a.id] ? bytes(memory[a.id]) : "")))),
+    h("nav", {}, nested().map((a) => h("button", { type: "button", class: hosted(a) ? "extension" : null, "aria-current": !page && a.id === current, "data-app": a.id, title: a.status.state, onclick: () => visit(a.id) },
+      h("i", { class: `dot ${a.status.state}` }), h("span", {}, a.name, view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && h("i", { class: "out", title: "In its own window" })), h("small", {}, a.status.state === "running" && memory[a.id] ? bytes(memory[a.id]) : "")))),
     h("footer", {},
-      up > 0 && h("small", {}, `${up} running, ${bytes(total)}`),
-      button("Add app", addDialog), button("New app", newDialog)));
+      up > 0 && h("small", {}, `${up} running${total ? `, ${bytes(total)}` : ""}`),
+      h("div", {}, button("Add app", addDialog), button("New app", newDialog)),
+      Object.entries(PAGES).map(([k, p]) => button(p.title, () => turnTo(k), { class: "page", "aria-current": page === k, "data-page": k }))));
 }
 
 const LABEL = { stopped: "Stopped", starting: "Starting", stopping: "Stopping", failed: "Stopped with an error" };
 
 function renderMain() {
+  if (page) return $("main").replaceChildren(PAGES[page].draw());
   const app = apps.find((a) => a.id === current), doc = open.get(current);
   if (!app || !doc) {
     return $("main").replaceChildren(h("div", { class: "empty" },
@@ -362,10 +379,16 @@ function renderMain() {
       h("div", {}, button("Add app", addDialog, { class: "main" }), button("New app", newDialog))));
   }
   const id = app.id;
-  const body = tab === "logs" ? logsView(id) : tab === "file" || doc.broken ? fileView(id) : h("div", { class: "body" }, views[tab](doc.app, id).filter(Boolean));
+  const body = tab === "app" ? view.draw(app, doc, { start: launch, act, render: watch }) : tab === "logs" ? logsView(id) : tab === "file" || doc.broken ? fileView(id) : h("div", { class: "body" }, views[tab](doc.app, id).filter(Boolean));
   $("main").replaceChildren(h("header", { id: "head" }), h("div", { id: "problem" }), body, h("div", { id: "save" }));
   renderHead();
   renderSave();
+}
+
+/** Draws what a click in the App tab asked for, and gives that app the keyboard. */
+function watch() {
+  view.wantFocus();
+  render();
 }
 
 function renderHead() {
@@ -373,21 +396,22 @@ function renderHead() {
   if (!at || !app || !doc) return;
   const id = app.id, s = app.status;
   const problem = doc.notice ?? (s.state === "failed" ? s.reason : null);
-  const windows = Object.entries(doc.app?.windows ?? {});
+  const w = running(id) ? view.selected(id, doc.app) : null;
   at.replaceChildren(
     h("div", { class: "top" },
       h("div", {}, h("h2", {}, app.name), h("small", { title: app.dir }, (s.state === "running" ? `Running on port ${s.port}` : LABEL[s.state]) + ` · ${app.dir}`)),
-      running(id) && windows.map(([n, w]) => button(windows.length > 1 ? `Open ${w.title || n}` : "Open window", () => act(id, () => invoke("open_window", { id, name: n })))),
+      w?.place === "inside" && button("Open in new window", () => act(id, () => invoke("place_window", { id, name: w.name, place: "own" }))),
+      w?.place === "own" && button("Bring back inside", async () => { await act(id, () => invoke("place_window", { id, name: w.name, place: "inside" })); await visit(id, w.name); }),
       running(id) && button("Restart", () => restart(id)),
       running(id) || s.state === "stopping"
         ? button("Stop", () => stop(id), { disabled: busy(id) })
-        : button("Start", () => start(id), { class: "main", disabled: busy(id) }),
+        : button("Start", () => launch(id), { class: "main", disabled: busy(id) }),
       button("Remove", () => ask({
         title: `Remove ${app.name}?`, say: "It stops and leaves this list. Its folder and its data stay where they are.", yes: "Remove",
         then: async () => { await invoke("forget", { id }); open.delete(id); apps = await invoke("apps"); await select(apps[0]?.id ?? null); },
       }), { class: "plain" })),
     h("div", { class: "tabs", role: "tablist" }, Object.entries(TABS).map(([k, t]) => h("button", { type: "button", role: "tab", "aria-selected": k === tab, "data-tab": k, onclick: async () => {
-      if (k !== "file" && k !== "logs" && !leaveText(doc)) return renderSave();
+      if (!["app", "file", "logs"].includes(k) && !leaveText(doc)) return renderSave();
       tab = k;
       await refreshTab();
       render();
@@ -398,11 +422,13 @@ function renderHead() {
 /** For news about running apps. It leaves the forms alone, so what's being typed stays. */
 function renderStatus() {
   if (waits(renderStatus)) return;
-  if (!$("head")) return render();
+  if (!$("head")) return page ? renderSide() : render();
   renderSide();
   renderHead();
   renderSave();
   $("installed")?.replaceWith(installed(open.get(current).app, current));
+  $("app")?.replaceWith(view.draw(apps.find((a) => a.id === current), open.get(current), { start: launch, act, render: watch }));
+  sync();
 }
 
 function renderSave() {
@@ -428,42 +454,27 @@ function render() {
     again.focus({ preventScroll: true });
     if (caret) try { again.setSelectionRange(...caret); } catch { /* not a text field */ }
   }
+  sync();
 }
+
+function sync() {
+  const app = !page && apps.find((a) => a.id === current);
+  view.sync(app || null, app && open.get(current));
+}
+addEventListener("resize", sync);
+$("dialog").addEventListener("close", sync);
+// It opens from many places, and the app over the stage would cover it.
+new MutationObserver(sync).observe($("dialog"), { attributeFilter: ["open"] });
 
 // --- Dialogs ---
 
-function show(content) {
-  const d = $("dialog");
-  d.replaceChildren(content);
-  d.showModal();
-}
-const closeDialog = () => $("dialog").close();
-
-function ask({ title, say, more = [], code, yes, no = "Cancel", then }) {
-  show(h("form", { onsubmit: async (e) => { e.preventDefault(); closeDialog(); await then?.(); } },
-    h("h2", {}, title), say && h("p", {}, say), more,
-    code && h("pre", { class: "mono", style: "overflow:auto;max-height:55vh;margin:0" }, code),
-    h("footer", {}, button(no, closeDialog), yes && h("button", { class: "main" }, yes))));
-}
-
-function folderForm({ title, label, action, extra, run }) {
-  const dir = h("input", { required: true, class: "mono", spellcheck: "false", "aria-label": label, placeholder: "/path/to/folder" });
-  const bad = h("p", { class: "bad", role: "alert" });
-  show(h("form", { onsubmit: async (e) => {
-    e.preventDefault();
-    bad.textContent = "";
-    try {
-      const id = await run(dir.value.trim());
-      closeDialog();
-      if (typeof id === "function") return id();
-      apps = await invoke("apps");
-      await select(id);
-    } catch (e) { bad.textContent = String(e); }
-  } }, h("h2", {}, title), extra, field(label, h("div", { class: "pick" }, dir, button("Browse", async () => { dir.value = (await invoke("pick_folder")) ?? dir.value; }))), bad,
-  h("footer", {}, button("Cancel", closeDialog), h("button", { class: "main" }, action))));
-}
+const added = async (id) => {
+  apps = await invoke("apps");
+  await select(id);
+};
 function addDialog() {
-  folderForm({ title: "Add an app or an extension", label: "Folder with an app.json", action: "Add", run: async (dir) => {
+  const then = (next) => (typeof next === "function" ? next() : added(next));
+  folderForm({ title: "Add an app or an extension", label: "Its app.json, or the folder that holds it", action: "Add", appFile: true, then, run: async (dir) => {
     const found = await invoke("look", { dir });
     return found.extends && !apps.some((a) => a.id === found.id) ? () => installDialog(dir, found) : invoke("add", { dir });
   } });
@@ -496,7 +507,7 @@ function installDialog(dir, x) {
 }
 function newDialog() {
   const name = h("input", { required: true, "aria-label": "Name", autocomplete: "off" });
-  folderForm({ title: "New app", label: "Make its folder in", action: "Create", extra: field("Name", name), run: (dir) => invoke("create", { dir, name: name.value }) });
+  folderForm({ title: "New app", label: "Make its folder in", action: "Create", extra: field("Name", name), run: (dir) => invoke("create", { dir, name: name.value }), then: added });
 }
 
 // --- What the running apps say ---
@@ -508,6 +519,16 @@ await listen("status", async ({ payload: [id, s] }) => {
   if (id !== current || tab !== "storage") return renderStatus();
   await refreshTab();
   render();
+});
+// A window opened, closed, moved or has a new title.
+await listen("windows", async () => {
+  await view.load();
+  renderStatus();
+});
+/** An app asks for one of its windows, and it's inside. */
+await listen("wanted", async ({ payload: [id, name] }) => {
+  await view.load();
+  await visit(id, name);
 });
 await listen("log", ({ payload: [id, line] }) => {
   const doc = open.get(id);
@@ -535,4 +556,5 @@ window.addEventListener("focus", async () => {
 
 apps = await invoke("apps");
 memory = await invoke("memory");
+await view.load();
 await select(apps[0]?.id ?? null);
