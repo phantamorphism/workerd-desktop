@@ -424,11 +424,16 @@ dependencies = [
 name = "cell-desktop"
 version = "0.1.0"
 dependencies = [
+ "block2",
+ "cairo-rs",
  "cell-host",
  "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-web-kit",
  "serde",
  "serde_json",
  "tauri",
+ "webkit2gtk",
 ]
 
 [[package]]

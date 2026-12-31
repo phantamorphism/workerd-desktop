@@ -1,5 +1,6 @@
 // A running app, inside the manager. The app's page is a webview of its own that lies over #stage,
-// so nothing drawn there can be seen while it shows, and a dialog has to send it away.
+// so nothing drawn there can be seen while it shows. A dialog has to send it away, and a picture of it
+// takes its place meanwhile.
 import { $, button, glyph, h, invoke } from "./dom.js";
 
 /** Each app's open windows, as the manager last said. */
@@ -58,23 +59,53 @@ export function out(app, doc, { act }) {
   return w?.place === "inside" && glyph("out", "Open in new window", () => act(id, () => invoke("place_window", { id, name: w.name, place: "own" })));
 }
 
+/** A picture of the window that a dialog sent away, and whose it is. */
+let picture = null;
+
 /** The app itself, or what stands in its place. */
-export const draw = (app, doc, does) => h("div", { id: "stage" }, notice(app, selected(app.id, doc.app), does));
+export function draw(app, doc, does) {
+  const w = selected(app.id, doc.app), instead = notice(app, w, does);
+  return h("div", { id: "stage" }, instead ?? (picture?.of === `${app.id}/${w.name}` && picture.img));
+}
 
 let last = "", focus = false;
 /** The next time an app shows, it gets the keyboard. */
 export const wantFocus = () => { focus = true; };
 
+/** What a window shows now, as large as it is there. */
+async function take([id, name], { width, height }) {
+  const img = h("img", { alt: "", src: URL.createObjectURL(new Blob([await invoke("picture", { id, name })])), style: `width:${width}px;height:${height}px` });
+  await img.decode();
+  return { of: `${id}/${name}`, img };
+}
+
+function put(next) {
+  if (picture) URL.revokeObjectURL(picture.img.src);
+  picture?.img.remove();
+  picture = next;
+  if (next) $("stage")?.append(next.img);
+}
+
 /** Tells the manager which window lies over the stage and where that is. */
-export function sync(app, doc) {
+export async function sync(app, doc) {
   const at = $("stage")?.getBoundingClientRect();
-  const w = at && app?.status.state === "running" && !$("dialog").open ? selected(app.id, doc?.app) : null;
-  const which = w?.place === "inside" ? [app.id, w.name] : null;
+  const w = at && app?.status.state === "running" ? selected(app.id, doc?.app) : null;
+  const inside = w?.place === "inside" ? [app.id, w.name] : null, which = $("dialog").open ? null : inside;
   const margins = at ? { left: at.left, top: at.top, right: innerWidth - at.right, bottom: innerHeight - at.bottom } : { left: 0, top: 0, right: 0, bottom: 0 };
   // The page's size too: with it the title bar can come or go, and that moves the app.
   const next = JSON.stringify([which, which && [margins, innerWidth, innerHeight]]);
+  if (!inside) put(null);
   if (next === last && !(which && focus)) return;
+  const now = focus && which !== null;
   last = next;
-  invoke("show_window", { which, margins, focus: Boolean(which && focus) }).catch(() => { last = ""; });
   if (which) focus = false;
+  if (inside && !which) {
+    // Without a picture in time, the dialog matters more.
+    const taken = await Promise.race([take(inside, at).catch(console.warn), new Promise((done) => setTimeout(done, 400))]);
+    // The dialog may have closed meanwhile.
+    if (last !== next) return;
+    if (taken) put(taken);
+  }
+  try { await invoke("show_window", { which, margins, focus: now }); } catch { last = ""; }
+  if (which && last === next) put(null);
 }

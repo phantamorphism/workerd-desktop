@@ -330,7 +330,7 @@ const views = {
     const list = open.get(id).storage;
     return list.length ? [
       h("table", {}, h("tr", {}, h("th", {}, "Class"), h("th", { class: "num" }, "Objects"), h("th", { class: "num" }, "Size"), h("th", {}, "Folder")),
-        list.map((s) => h("tr", {}, h("td", {}, h("code", {}, s.class), h("br"), h("small", {}, s.worker)), h("td", { class: "num" }, String(s.objects)), h("td", { class: "num" }, bytes(s.bytes)), h("td", {}, h("code", { class: "dim" }, s.folder))))),
+        list.map((s) => h("tr", {}, h("td", {}, h("code", {}, s.class), h("br"), h("small", {}, s.worker)), h("td", { class: "num" }, String(s.objects)), h("td", { class: "num" }, bytes(s.bytes)), h("td", { class: "path" }, h("code", { class: "dim" }, s.folder.split(/(?<=\/)/).flatMap((part) => [part, h("wbr")])))))),
       h("p", { class: "hint" }, "Each object is one SQLite file. Removing an app from Cell leaves them here."),
     ] : [h("p", {}, "This app has no Durable Object classes.")];
   },

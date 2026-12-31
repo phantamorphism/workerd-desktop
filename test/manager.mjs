@@ -58,8 +58,17 @@ try {
   await p.tab("storage");
   check("its storage shows the object", await p.sees("web.Room") && /Room\s+web\s+1\s+\d+ KB/.test(await p.text()));
 
+  check("a long name there stays whole", await p.run(() => {
+    const name = document.querySelector("td code");
+    name.textContent = "CollaborativeDocumentWithHistory";
+    name.closest("tr").querySelector(".path code").textContent = "/a/folder/with/a/long/name".repeat(6);
+    return name.getClientRects().length === 1;
+  }));
+  shot("storage");
+
   // A second app, added while the first runs.
   await add(p, notes);
+  await p.sees("Notes isn't running");
   await p.tab("secrets");
   check("a secret starts out unset", await p.sees("Not set"));
   await p.fill("[data-key='secret/AUTHOR']", "Ada");

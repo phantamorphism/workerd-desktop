@@ -8,13 +8,14 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
+use std::time::Duration;
 
 use cell_host::config::{App, Window, is_name, is_path};
 use cell_host::{Host, WindowCall};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::utils::config::BackgroundThrottlingPolicy;
-use tauri::webview::WebviewBuilder;
+use tauri::webview::{PlatformWebview, WebviewBuilder};
 use tauri::window::WindowBuilder;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Webview, WebviewUrl, WindowEvent, Wry};
 
@@ -311,6 +312,20 @@ impl Windows {
         })
     }
 
+    /// What a window shows now, as a PNG or JPEG. The home can draw it where the window was, for as
+    /// long as something of its own has to be in front. Not for the main thread, which does the work.
+    pub fn picture(&self, id: &str, name: &str) -> Result<Vec<u8>, String> {
+        let (tx, rx) = mpsc::channel();
+        self.webview(&label(id, name))?
+            .with_webview(move |webview| {
+                take_picture(&webview, move |picture| {
+                    let _ = tx.send(picture);
+                });
+            })
+            .map_err(text)?;
+        rx.recv_timeout(Duration::from_secs(2)).map_err(|_| "the window gave no picture".to_owned())?
+    }
+
     /// Moves an open window to another place. Its page doesn't notice.
     pub fn put(self: &Arc<Self>, id: &str, name: &str, place: Place) -> Result<(), String> {
         let label = label(id, name);
@@ -506,6 +521,35 @@ fn under_title_bar(window: &tauri::Window) -> Result<f64, String> {
     let clear = window.contentLayoutRect();
     // Both count from the bottom of the window.
     Ok((content.origin.y + content.size.height - clear.origin.y - clear.size.height).max(0.0))
+}
+
+#[cfg(target_os = "linux")]
+fn take_picture(webview: &PlatformWebview, done: impl FnOnce(Result<Vec<u8>, String>) + 'static) {
+    use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt, gio::Cancellable};
+    webview.inner().snapshot(SnapshotRegion::Visible, SnapshotOptions::NONE, None::<&Cancellable>, move |surface| {
+        let png = |surface: cairo::Surface| {
+            let mut bytes = Vec::new();
+            cairo::ImageSurface::try_from(surface).map_err(|_| "not an image")?.write_to_png(&mut bytes).map_err(text)?;
+            Ok(bytes)
+        };
+        done(surface.map_err(text).and_then(png));
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn take_picture(webview: &PlatformWebview, done: impl Fn(Result<Vec<u8>, String>) + 'static) {
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
+    use objc2_foundation::{NSDictionary, NSError};
+    let done = block2::RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
+        // SAFETY: WebKit gives an image or null, and the image lives as long as this call.
+        let tiff = unsafe { image.as_ref() }.and_then(|image| image.TIFFRepresentation());
+        let bits = tiff.and_then(|tiff| NSBitmapImageRep::imageRepWithData(&tiff));
+        // SAFETY: no properties, so none has the wrong type.
+        let jpeg = bits.and_then(|bits| unsafe { bits.representationUsingType_properties(NSBitmapImageFileType::JPEG, &NSDictionary::new()) });
+        done(jpeg.map(|jpeg| jpeg.to_vec()).ok_or_else(|| "the window gave no picture".into()));
+    });
+    // SAFETY: on a Mac this is the WKWebView, and Tauri runs this on the main thread.
+    unsafe { (*webview.inner().cast::<objc2_web_kit::WKWebView>()).takeSnapshotWithConfiguration_completionHandler(None, &done) };
 }
 
 #[cfg(not(target_os = "macos"))]

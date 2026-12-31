@@ -8,8 +8,10 @@ export const $ = (id) => document.getElementById(id);
 export function h(tag, props = {}, ...children) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(props ?? {})) {
+    if (v == null) continue;
+    // For these, "false" says something too.
     if (k.startsWith("aria-")) { el.setAttribute(k, String(v)); continue; }
-    if (v == null || v === false) continue;
+    if (v === false) continue;
     if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (k === "value") el.value = v;
     else el.setAttribute(k, v === true ? "" : v);
