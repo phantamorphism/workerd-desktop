@@ -105,6 +105,46 @@ try {
   await p.fill("[data-key='unbound/b/NEW/name']", "GREETING");
   await p.fill("[data-key='unbound/b/GREETING/to']", "hello");
   check("an edit isn't saved by itself", !readFileSync(join(notes, "app.json"), "utf8").includes("GREETING"));
+
+  // The list of kinds, which says what each one is.
+  const lists = () => p.run(() => document.querySelectorAll(".choices:popover-open").length);
+  const focused = () => p.run(() => document.activeElement.querySelector("b")?.textContent ?? document.activeElement.dataset.key);
+  const keys = async (...names) => { for (const k of names) { x("key", k); await sleep(120); } };
+  const kind = "unbound/b/GREETING/kind";
+  await p.click(`css:.choose[data-key='${kind}']`);
+  check("each kind of binding says what it is", await p.run(() => {
+    const all = [...document.querySelectorAll(".choices:popover-open [role=option]")];
+    return all.length === 9 && all.every((o) => o.querySelector("small").textContent.length > 20);
+  }) && await focused() === "Value");
+  shot("kinds");
+  const all = () => p.run(() => {
+    const list = document.querySelector(".choices:popover-open"), r = list.getBoundingClientRect();
+    return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && list.scrollWidth <= list.clientWidth && [...list.children].every((o) => o.scrollWidth <= o.clientWidth);
+  });
+  check("the list fits in the window", await all());
+  const [manager_, size] = [await windowNamed("Cell"), x("getwindowgeometry", "--shell", await windowNamed("Cell"))];
+  x("windowsize", manager_, "760", "480"); await sleep(500);
+  check("and in the smallest one", await all() && await p.run(() => innerWidth <= 760 && innerHeight <= 480));
+  shot("kinds-small");
+  x("windowsize", manager_, size.match(/WIDTH=(\d+)/)[1], size.match(/HEIGHT=(\d+)/)[1]); await sleep(500);
+  x("windowactivate", manager_); await sleep(300);
+  await keys("Home"); const top = await focused();
+  await keys("Down", "Down"); const third = await focused();
+  await keys("b"); const typed = await focused();
+  check("the keyboard goes through it", top === "Durable Object" && third === "Service" && typed === "Bucket", `${top}, ${third}, ${typed}`);
+  await keys("Escape");
+  check("Escape closes it and changes nothing", await lists() === 0 && await focused() === kind && await p.run((k) => document.querySelector(`[data-key='${k}']`).textContent, kind) === "Value");
+  await keys("Down", "s", "e", "c", "Return");
+  check("a kind can be chosen without the mouse", await lists() === 0 && await focused() === kind && await p.run((k) => document.querySelector(`[data-key='${k}']`).textContent, kind) === "Secret");
+  // The field before it is left by the same click that opens the list, and that draws the page again.
+  await p.run(() => { const e = document.querySelector("[data-key='unbound/b/GREETING/to']"); e.focus(); e.select(); });
+  x("type", "TOKEN"); await sleep(200);
+  await p.click(`css:.choose[data-key='${kind}']`); await sleep(500);
+  check("it stays open when the page is drawn again", await lists() === 1 && await focused() === "Secret" && await p.run(() => document.querySelector("[data-key='unbound/b/GREETING/to']").value) === "TOKEN");
+  await keys("Tab");
+  check("Tab goes on to the next field", await lists() === 0 && await focused() === "unbound/b/GREETING/to");
+  await p.kind("unbound/b/GREETING", "Value");
+  await p.fill("[data-key='unbound/b/GREETING/to']", "hello");
   await p.fill("[data-key='web/main']", "");
   check("a mistake is named before saving", await p.sees("workers.web.main: name the worker's script"));
   shot("mistake");

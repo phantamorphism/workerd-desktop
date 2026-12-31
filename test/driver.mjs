@@ -63,6 +63,13 @@ export async function launch(binary, args = [], env = {}) {
       }, q, option);
       await sleep(80);
     },
+    /** Chooses the kind of a binding, by its name in the list. */
+    async kind(binding, name) {
+      await page.click(`css:.choose[data-key='${binding}/kind']`);
+      const el = await find("xpath", `//*[@role="option"][b=${lit(name)}]`);
+      await call("POST", `${s}/element/${el}/click`, {});
+      await sleep(80);
+    },
     run: (f, ...args) => call("POST", `${s}/execute/sync`, { script: `return (${f}).apply(null, arguments)`, args }),
     text: () => page.run(() => document.body.innerText),
     async until(what, test, wait = 8000) {

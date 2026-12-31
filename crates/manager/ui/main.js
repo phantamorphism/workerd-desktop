@@ -1,4 +1,5 @@
 import * as art from "./art.js";
+import { choose, opened, reopen } from "./choose.js";
 import * as cfg from "./config.js";
 import { $, ask, button, bytes, closeDialog, field, folderForm, glyph, h, invoke, listen } from "./dom.js";
 import * as market from "./market.js";
@@ -165,7 +166,18 @@ function pick(key, value, options, set, props = {}) {
 const removeButton = (what, change) => button("Remove", () => edit(change), { class: "plain", "aria-label": `Remove ${what}` });
 const head = (cls, ...names) => h("div", { class: `row ${cls} head` }, names.map((n) => h("span", {}, n)));
 
-const KINDS = { object: "Durable Object", worker: "Worker", service: "Service", bucket: "Bucket", secret: "Secret", windows: "App windows", extensions: "Extensions", offered: "From the app it extends", value: "Value" };
+/** The kinds of binding, each with what it is for someone who sees it for the first time. */
+const KINDS = {
+  object: { name: "Durable Object", says: "A class whose objects remember things, each with its own storage, such as one for each chat room. Points to a class in this app." },
+  worker: { name: "Worker", says: "Another worker of this app, which this one can send requests to." },
+  service: { name: "Service", says: "A program that runs on your computer beside the app. Add it in the Services tab first." },
+  bucket: { name: "Bucket", says: "A place to keep files, such as pictures. Type a name for it, like photos, and Cell makes it." },
+  secret: { name: "Secret", says: "A password or key that stays out of app.json. Type a name for it here, and its value in the Secrets tab." },
+  windows: { name: "App windows", says: "Lets the worker open, close and rename this app's windows." },
+  extensions: { name: "Extensions", says: "What extensions add to this app. Points to a place for them, from the Extensions tab." },
+  offered: { name: "From the app it extends", says: "Only for an extension: something that the app it extends lets it use. Type the name which that app gave it." },
+  value: { name: "Value", says: "A fixed setting, such as a number or some text. Type it here." },
+};
 
 function bindingRow(app, worker, name, b) {
   const kind = Object.keys(b)[0], at = `${worker}/b/${name}`;
@@ -186,7 +198,7 @@ function bindingRow(app, worker, name, b) {
   const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", secret: name, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (!cfg.renameKey(a.workers[worker].bindings, name, v)) el.value = name; }, { class: "mono", "aria-label": `Name of binding ${name}` }),
-    pick(`${at}/kind`, kind, Object.entries(KINDS), (a, k) => { a.workers[worker].bindings[name] = { [k]: first[k] }; }, { "aria-label": `Kind of ${name}` }),
+    choose(`${at}/kind`, kind, Object.entries(KINDS).map(([value, k]) => ({ value, ...k })), (k) => edit((a) => { a.workers[worker].bindings[name] = { [k]: first[k] }; }), { label: `Kind of ${name}` }),
     to ? to() : h("span", { class: "mono" }, JSON.stringify(b[kind])),
     removeButton(name, (a) => { delete a.workers[worker].bindings[name]; }));
 }
@@ -509,11 +521,12 @@ function renderSave() {
 function render() {
   if (waits(render)) return;
   const active = document.activeElement, key = active?.dataset?.key, scroll = document.querySelector(".body")?.scrollTop;
-  const caret = key && active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null;
+  const caret = key && active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null, list = opened();
   renderSide();
   renderMain();
   const body = document.querySelector(".body");
   if (body && scroll) body.scrollTop = scroll;
+  if (list) reopen(list);
   const again = key && document.querySelector(`[data-key="${CSS.escape(key)}"]`);
   if (again) {
     again.focus({ preventScroll: true });
@@ -629,7 +642,7 @@ setInterval(async () => {
 // Someone may have edited the file elsewhere.
 window.addEventListener("focus", async () => {
   const id = current, doc = open.get(id);
-  if (!doc || dirty(doc) || document.activeElement?.matches("input, textarea, select")) return;
+  if (!doc || dirty(doc) || document.activeElement?.matches("input, textarea, select, [role=option]")) return;
   if ((await invoke("read", { id }).catch(() => doc.base)) !== doc.base) { await load(id); render(); }
 });
 
