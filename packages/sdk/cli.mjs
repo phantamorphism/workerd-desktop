@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs apps from a terminal: workerd-desktop [folder or file] [--standalone]
+// Runs apps from a terminal: cell [folder or file] [--standalone]
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -11,10 +11,10 @@ import { parseArgs } from "node:util";
 
 const HELP = `Runs apps made of Workers and Durable Objects as desktop apps.
 
-  workerd-desktop                         opens the manager
-  workerd-desktop <folder>                opens the app in the manager
-  workerd-desktop <file>                  the same, for one worker with no app.json
-  workerd-desktop <folder> --standalone   runs it by itself, without the manager
+  cell                         opens the manager
+  cell <folder>                opens the app in the manager
+  cell <file>                  the same, for one worker with no app.json
+  cell <folder> --standalone   runs it by itself, without the manager
 
 The command ends when the window closes, or at once if the manager was open already.`;
 
@@ -45,7 +45,9 @@ function folderFor(file) {
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "worker";
   // The file's path is part of the id, so two files with one name don't share their data.
   const id = `file.${slug}-${createHash("sha256").update(file).digest("hex").slice(0, 8)}`;
-  const dir = join(dataFolder(), "files", id);
+  const dir = join(dataFolder(), "files", id), before = join(dataFolder(), "../workerd-desktop/files", id);
+  // Cell's name before. The manager knows that folder, so the app stays there.
+  if (!process.env.CELL_DATA && existsSync(before)) return before;
   mkdirSync(dir, { recursive: true });
   const app = { id, name, compatibilityDate: "2026-12-01", workers: { web: { main: file } }, windows: { main: {} } };
   try {
@@ -55,9 +57,9 @@ function folderFor(file) {
 }
 
 function dataFolder() {
-  if (process.env.WORKERD_DESKTOP_DATA) return resolve(process.env.WORKERD_DESKTOP_DATA);
+  if (process.env.CELL_DATA) return resolve(process.env.CELL_DATA);
   const mac = process.platform === "darwin";
-  return join(mac ? join(homedir(), "Library/Application Support") : process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "workerd-desktop");
+  return join(mac ? join(homedir(), "Library/Application Support") : process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "cell");
 }
 
 /** The folder with the desktop programs, and what they need to know. */
@@ -67,7 +69,7 @@ function programs() {
 
 /** In a copy of the repo, builds them. */
 function built() {
-  if (spawnSync("cargo", ["--version"]).error) stop("Building workerd-desktop needs Rust 1.92 or later: https://rustup.rs", 1);
+  if (spawnSync("cargo", ["--version"]).error) stop("Building Cell needs Rust 1.92 or later: https://rustup.rs", 1);
   // Cargo says what it does on stderr, so stdout stays the app's.
   for (const [cmd, ...args] of [[process.execPath, "scripts/prepare.mjs"], ["cargo", "build", "--workspace", "--bins"]]) {
     const { status } = spawnSync(cmd, args, { cwd: repo, stdio: "inherit" });
@@ -80,11 +82,11 @@ function built() {
 function installed() {
   const system = `${process.platform}-${process.arch}`;
   let bin;
-  try { bin = join(dirname(require.resolve(`workerd-desktop-${system}/package.json`)), "bin"); } catch {
-    stop(`There is no workerd-desktop for ${system} here. If your system is a Mac or Linux, install it again without leaving out optional packages.`, 1);
+  try { bin = join(dirname(require.resolve(`@phantamorphism/cell-${system}/package.json`)), "bin"); } catch {
+    stop(`There is no Cell for ${system} here. If your system is a Mac or Linux, install it again without leaving out optional packages.`, 1);
   }
   const esbuild = createRequire(require.resolve("esbuild")).resolve(`@esbuild/${system}/package.json`);
-  return { bin, env: { WORKERD_DESKTOP_WORKERD: require("workerd").default, WORKERD_DESKTOP_ESBUILD: join(dirname(esbuild), "bin/esbuild") } };
+  return { bin, env: { CELL_WORKERD: require("workerd").default, CELL_ESBUILD: join(dirname(esbuild), "bin/esbuild") } };
 }
 
 let args;
@@ -95,7 +97,7 @@ const { values, positionals } = args;
 if (values.help) { console.log(HELP); process.exit(0); }
 if (values.version) { console.log(JSON.parse(readFileSync(join(here, "package.json"), "utf8")).version); process.exit(0); }
 if (positionals.length > 1) stop("Name one app at a time.");
-if (values.standalone && !positionals.length) stop("Name the app to run, for example: workerd-desktop examples/notes --standalone");
+if (values.standalone && !positionals.length) stop("Name the app to run, for example: cell examples/notes --standalone");
 
 const app = positionals.map(appFolder);
 const { bin, env } = programs();

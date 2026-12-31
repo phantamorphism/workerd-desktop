@@ -62,11 +62,11 @@ try {
   shot("details");
   await p.click("Remove"); await p.click("css:dialog button.main");
   check("removing it leaves its folder and the app", await p.until("removed", async () => !(await p.text()).includes("Chat tools")) && existsSync(join(tools, "app.json")) && await p.sees("1 running"));
-  check("closing works as before", await p.quit("Workerd Manager"));
+  check("closing works as before", await p.quit("Cell"));
   check("what was said is on disk", existsSync(stored));
 } catch (e) {
   shot("failure");
   check("the test ran to its end", false, `${e.stack}\n${await p?.text().catch(() => "")}`);
-  await p?.quit("Workerd Manager").catch(() => {});
+  await p?.quit("Cell").catch(() => {});
 }
 finish();

@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { Extensions, Windows } from "workerd-desktop";
+import type { Extensions, Windows } from "@phantamorphism/cell";
 import page from "./page.html";
 
 interface Env {

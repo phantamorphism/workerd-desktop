@@ -8,10 +8,10 @@ rust-version.workspace = true
 tauri-build.workspace = true
 
 [dependencies]
+cell-desktop.workspace = true
+cell-host.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tauri.workspace = true
 tauri-plugin-dialog = "2"
+tauri.workspace = true
 time.workspace = true
-workerd-desktop.workspace = true
-workerd-host.workspace = true

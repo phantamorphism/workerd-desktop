@@ -4,6 +4,7 @@
 
 mod given;
 mod logs;
+mod moved;
 mod settings;
 mod template;
 
@@ -13,12 +14,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, RwLock};
 
+use cell_desktop::{Home, Margins, Opened, Place, Windows};
+use cell_host::config::{Extends, FILE, Network};
+use cell_host::{App, Event, Host, LogLine, Status, Tools, secrets};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
-use workerd_desktop::{Home, Margins, Opened, Place, Windows};
-use workerd_host::config::{Extends, FILE, Network};
-use workerd_host::{App, Event, Host, LogLine, Status, Tools, secrets};
 
 use logs::Logs;
 use settings::{Settings, Store};
@@ -469,7 +470,7 @@ fn move_logs(dir: Option<PathBuf>, store: State<Store>, logs: State<Arc<Mutex<Lo
 #[tauri::command(async)]
 fn move_storage(dir: Option<PathBuf>, app: AppHandle, registry: State<Registry>, store: State<Store>, windows: State<Arc<Windows>>, hosting: State<Hosting>) -> Answer<Option<PathBuf>> {
     let to = match dir {
-        Some(dir) => settings::room_in(&dir, "workerd-manager")?,
+        Some(dir) => settings::room_in(&dir, "cell")?,
         None => store.usual_storage().to_owned(),
     };
     let from = store.storage();
@@ -561,15 +562,15 @@ fn new_host(handle: &AppHandle, storage: &Path) -> Answer<Arc<Host>> {
 
 /// Where a Mac keeps logs, and Console.app finds them. Elsewhere they go beside the data.
 fn usual_logs(handle: &AppHandle, data: &Path) -> tauri::Result<PathBuf> {
-    if cfg!(target_os = "macos") && std::env::var_os("WORKERD_DESKTOP_DATA").is_none() {
-        return Ok(handle.path().home_dir()?.join("Library/Logs/workerd-manager"));
+    if cfg!(target_os = "macos") && std::env::var_os("CELL_DATA").is_none() {
+        return Ok(handle.path().home_dir()?.join("Library/Logs/cell"));
     }
     Ok(data.join("logs"))
 }
 
 fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
-    let data = workerd_desktop::data_dir(&handle, "workerd-manager")?;
+    let data = cell_desktop::data_dir(&handle, "cell")?;
     let given = std::env::args_os().nth(1).map(PathBuf::from);
     // Only one manager runs. A second one hands over what it was given, and leaves.
     if let Some(done) = given::hand_over(&data, given.as_deref()) {
@@ -578,7 +579,11 @@ fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
         std::process::exit(done.is_err().into());
     }
-    let store = Store::load(data.join("settings.json"), data.join("apps"), usual_logs(&handle, &data)?)?;
+    let logs = usual_logs(&handle, &data)?;
+    if std::env::var_os("CELL_DATA").is_none() {
+        moved::bring_over(&data, &logs)?;
+    }
+    let store = Store::load(data.join("settings.json"), data.join("apps"), logs)?;
     let (storage, resume) = (store.storage(), store.get().resume);
     // An unplugged disk must not look like a lot of apps with no data.
     if store.get().storage.is_some() && !storage.exists() {
@@ -599,7 +604,7 @@ fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // The page selects the app that its address names.
     let page = given.as_ref().map_or("index.html".into(), |entry| format!("index.html#{}", entry.id));
     let main = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App(page.into()))
-        .title("Workerd Manager")
+        .title("Cell")
         .inner_size(1080.0, 720.0)
         .min_inner_size(760.0, 480.0)
         .build()?;
@@ -626,7 +631,7 @@ fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
-    workerd_host::init();
+    cell_host::init();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -637,7 +642,7 @@ fn main() {
         .setup(|app| {
             if let Err(e) = setup(app) {
                 eprintln!("{e}");
-                app.dialog().message(e.to_string()).title("Workerd Manager can't start").blocking_show();
+                app.dialog().message(e.to_string()).title("Cell can't start").blocking_show();
                 std::process::exit(1);
             }
             Ok(())

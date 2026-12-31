@@ -87,7 +87,7 @@ export async function launch(binary, args = [], env = {}) {
 export function ownWindows(data) {
   mkdirSync(data, { recursive: true });
   writeFileSync(`${data}/settings.json`, '{ "place": "own" }');
-  return { WORKERD_DESKTOP_DATA: data };
+  return { CELL_DATA: data };
 }
 
 const shots = process.env.SHOTS;

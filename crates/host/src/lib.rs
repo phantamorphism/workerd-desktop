@@ -2,10 +2,10 @@
 //!
 //! ```no_run
 //! // First thing in main: the host starts this same program again as its supervisor.
-//! workerd_host::init();
+//! cell_host::init();
 //!
-//! let tools = workerd_host::Tools::beside_this_program();
-//! let host = workerd_host::Host::new(tools, "state".as_ref(), |event| println!("{event:?}"))?;
+//! let tools = cell_host::Tools::beside_this_program();
+//! let host = cell_host::Host::new(tools, "state".as_ref(), |event| println!("{event:?}"))?;
 //! let id = host.start("examples/notes".as_ref())?;
 //! println!("{}", host.window_url(&id, "/")?);
 //! # Ok::<(), String>(())
@@ -41,7 +41,7 @@ pub use calls::WindowCall;
 pub use config::App;
 use supervisor::{Order, Report, Spec};
 
-const SUPERVISE: &str = "--workerd-host-supervise";
+const SUPERVISE: &str = "--cell-host-supervise";
 const START: Duration = Duration::from_secs(30);
 const LOG_LINES: usize = 2000;
 
@@ -81,8 +81,8 @@ impl Tools {
         let beside = Self::beside_this_program();
         let named = |name, other| env::var_os(name).map_or(other, PathBuf::from);
         Self {
-            workerd: named("WORKERD_DESKTOP_WORKERD", beside.workerd),
-            esbuild: named("WORKERD_DESKTOP_ESBUILD", beside.esbuild),
+            workerd: named("CELL_WORKERD", beside.workerd),
+            esbuild: named("CELL_ESBUILD", beside.esbuild),
         }
     }
 }

@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use workerd_host::{cloudflare, package};
+use cell_host::{cloudflare, package};
 
 fn run(args: &[String]) -> Result<String, String> {
     let [command, dir, out, esbuild] = args else {

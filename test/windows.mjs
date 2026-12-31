@@ -75,10 +75,10 @@ try {
   await sleep(700);
   await typeInto(room, "and hello from here");
   shot("windows");
-  await p.quit("Workerd Manager");
+  await p.quit("Cell");
 } catch (e) {
   shot("failure");
   check("the test ran to its end", false, e.stack);
-  await p?.quit("Workerd Manager").catch(() => {});
+  await p?.quit("Cell").catch(() => {});
 }
 finish();

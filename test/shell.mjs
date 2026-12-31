@@ -6,7 +6,7 @@ import { shot, typeInto, windowNamed, x } from "./driver.mjs";
 import { check, finish, gone, sleep, temp, tree } from "./lib.mjs";
 
 const run = (dir) => {
-  const p = spawn("target/debug/shell", [dir], { env: { ...process.env, WORKERD_DESKTOP_DATA: join(temp, "data") }, stdio: ["ignore", "ignore", "pipe"] });
+  const p = spawn("target/debug/shell", [dir], { env: { ...process.env, CELL_DATA: join(temp, "data") }, stdio: ["ignore", "ignore", "pipe"] });
   p.log = "";
   p.stderr.on("data", (d) => (p.log += d));
   p.exited = new Promise((r) => p.on("exit", r));

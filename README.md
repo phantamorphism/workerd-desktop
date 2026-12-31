@@ -1,4 +1,4 @@
-# workerd desktop
+# Cell
 
 An alternative to Electron. An app is a folder of Workers and Durable Objects with an `app.json`. It
 runs on [workerd](https://github.com/cloudflare/workerd) and the system's own webview, with its data
@@ -9,11 +9,11 @@ This is an early version. [ROADMAP.md](ROADMAP.md) says what works and what come
 ## Run it
 
 ```sh
-npm ci && npm link                               # in a clone of this repo, once
-workerd-desktop                                  # the manager: add, edit and run many apps
-workerd-desktop examples/notes                   # opens an app in the manager
-workerd-desktop hello.ts                         # one worker, with no app.json
-workerd-desktop examples/notes --standalone      # by itself, without the manager
+npm ci && npm link                    # in a clone of this repo, once
+cell                                  # the manager: add, edit and run many apps
+cell examples/notes                   # opens an app in the manager
+cell hello.ts                         # one worker, with no app.json
+cell examples/notes --standalone      # by itself, without the manager
 ```
 
 You need Node 22+, Rust 1.92+ and, on a Mac, macOS 13.5+ with the Xcode command line tools.
@@ -21,8 +21,8 @@ On Linux you need [Tauri's packages](https://v2.tauri.app/start/prerequisites/#l
 keychain, such as GNOME Keyring. The first build takes a few minutes. Without `npm link`, use
 `npm run manager` and `npm start examples/notes`.
 
-It isn't on npm yet. Once it is, `npx workerd-desktop .` runs a project with neither a clone nor Rust.
-Until then, this builds it from GitHub, and needs what a clone needs:
+It isn't on npm yet. Once it is, `npx @phantamorphism/cell .` runs a project with neither a
+clone nor Rust. Until then, this builds it from GitHub, and needs what a clone needs:
 
 ```sh
 npx github:phantamorphism/workerd-desktop .      # npm 12 also wants --allow-git=root, after npx
@@ -32,8 +32,8 @@ npx github:phantamorphism/workerd-desktop .      # npm 12 also wants --allow-git
   opens it, and ends when it closes. Ending the command closes it too.
 - **An app you open stays in the manager's list,** as if you had added it there.
 - **A file** runs as an app with that one worker, and without bindings. Its `app.json` is made for it,
-  in the `files` folder where workerd-desktop keeps its data. For bindings, write an `app.json` beside
-  the file and open the folder.
+  in the `files` folder where Cell keeps its data. For bindings, write an `app.json` beside the
+  file and open the folder.
 - **Standalone data is separate.** An app has one set of data in the manager, and another by itself.
 
 ## The manager
@@ -45,8 +45,8 @@ npx github:phantamorphism/workerd-desktop .      # npm 12 also wants --allow-git
 - **Windows that a worker opens** get a window of their own.
 - **Settings** says where apps open, where their data and logs go, and which workerd runs them. It
   can move the data to another folder: the apps stop for that, and start again.
-- **Logs** are saved in one file for each app, in `~/Library/Logs/workerd-manager` on a Mac and
-  `~/.local/share/workerd-manager/logs` on Linux.
+- **Logs** are saved in one file for each app, in `~/Library/Logs/cell` on a Mac and
+  `~/.local/share/cell/logs` on Linux.
 
 Closing the manager stops its apps. Those that ran start again with it, unless Settings says not to.
 
@@ -92,7 +92,7 @@ Closing the manager stops its apps. Those that ran start again with it, unless S
 A binding `{ "windows": true }` lets a worker open and control its own app's windows, and no other's.
 
 ```ts
-import type { Windows } from "workerd-desktop"; // packages/sdk
+import type { Windows } from "@phantamorphism/cell"; // packages/sdk
 
 await env.WINDOWS.open("settings");                                   // listed in app.json
 await env.WINDOWS.open("note-7", { path: "/notes/7", title: "Note 7" }); // or not
@@ -179,8 +179,8 @@ publishes nothing. To publish, the programs go first:
 ```sh
 gh workflow run npm.yml                          # and wait for it to finish
 gh run download -n npm-packages -D release
-npm publish ./release/workerd-desktop-darwin-arm64-0.1.0.tgz       # then darwin-x64, linux-arm64, linux-x64
-npm publish ./release/workerd-desktop-0.1.0.tgz
+npm publish --access public ./release/phantamorphism-cell-darwin-arm64-0.1.0.tgz   # then darwin-x64, linux-arm64, linux-x64
+npm publish --access public ./release/phantamorphism-cell-0.1.0.tgz
 ```
 
 ## How it works
@@ -193,8 +193,8 @@ manager or shell (Tauri) -- supervisor -- workerd, app 1 -- its native services
 - **One process per app.** Adding, restarting or crashing one leaves the others alone.
 - **The supervisor** is the same program run a second time. If the window's process dies, its stdin
   closes and it stops everything, so nothing is left behind.
-- **Data** is in `~/Library/Application Support/workerd-manager/apps/<id>` on a Mac and
-  `~/.local/share/workerd-manager/apps/<id>` on Linux, unless the manager's settings name another folder. An app run on its own has its own folder there.
+- **Data** is in `~/Library/Application Support/cell/apps/<id>` on a Mac and
+  `~/.local/share/cell/apps/<id>` on Linux, unless the manager's settings name another folder. An app run on its own has its own folder there.
 - **An app's port** only answers its own windows. Each launch has a new session that the windows
   carry in a cookie, and every app has its own cookie store.
 - **An app inside the manager** is a webview of its own over the manager's page, not a frame in it.
@@ -206,7 +206,7 @@ manager or shell (Tauri) -- supervisor -- workerd, app 1 -- its native services
 shell are both built on them.
 
 ```rust
-workerd_host::init(); // first in main
+cell_host::init(); // first in main
 
 let host = Host::new(Tools::beside_this_program(), &data, |event| println!("{event:?}"))?;
 let id = host.start("examples/notes".as_ref())?;   // others keep running
@@ -214,7 +214,7 @@ let url = host.window_url(&id, "/")?;
 host.stop(&id);
 ```
 
-`workerd_desktop::Windows` shows a host's apps in windows. Give it a `Home` to show them inside a
+`cell_desktop::Windows` shows a host's apps in windows. Give it a `Home` to show them inside a
 window of yours, as `crates/manager` does.
 
 ## In this repo

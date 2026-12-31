@@ -4,11 +4,11 @@
 use std::io::{Write, stdin, stdout};
 use std::path::Path;
 
+use cell_host::{Host, Tools};
 use serde_json::json;
-use workerd_host::{Host, Tools};
 
 fn main() {
-    workerd_host::init();
+    cell_host::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tools = Tools { workerd: args[0].clone().into(), esbuild: args[1].clone().into() };
     let host = match Host::new(tools, Path::new(&args[2]), |_| {}) {

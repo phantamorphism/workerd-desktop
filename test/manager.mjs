@@ -142,7 +142,7 @@ try {
   await p.click("css:[data-app='dev.example.probe']");
   await p.click("Stop");
   await p.sees("2 running");
-  check("closing the manager stops everything", await p.quit("Workerd Manager"));
+  check("closing the manager stops everything", await p.quit("Cell"));
 
   p = await launch(manager, [], env);
   check("the apps that ran start again", await p.sees("2 running", 10000) || (await p.text()));
@@ -151,10 +151,10 @@ try {
   await p.click("Remove");
   await p.click("css:dialog button.main");
   check("removing an app leaves its folder", await p.until("removed", async () => !(await p.text()).includes("Probe")) && existsSync(join(probe, "app.json")));
-  await p.quit("Workerd Manager");
+  await p.quit("Cell");
 } catch (e) {
   shot("failure");
   check("the test ran to its end", false, `${e.stack}\n${await p?.text().catch(() => "")}`);
-  await p?.quit("Workerd Manager").catch(() => {});
+  await p?.quit("Cell").catch(() => {});
 }
 finish();

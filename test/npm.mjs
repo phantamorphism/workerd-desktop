@@ -17,15 +17,15 @@ const packed = readdirSync("dist/npm").filter((f) => f.endsWith(".tgz")).map((f)
 execFileSync("npm", ["install", "--no-audit", "--no-fund", "--loglevel", "error", ...packed], { cwd: project, stdio: "inherit" });
 
 for (const [args, title, manager] of [[["."], "Npm", true], [["hello.ts"], "hello", true], [[".", "--standalone"], "Npm", false]]) {
-  const p = spawn("npx", ["--no-install", "workerd-desktop", ...args], { cwd: project, env: { ...process.env, ...ownWindows(join(home, "data")), HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
+  const p = spawn("npx", ["--no-install", "@phantamorphism/cell", ...args], { cwd: project, env: { ...process.env, ...ownWindows(join(home, "data")), HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
   p.log = "";
   p.stderr.on("data", (d) => (p.log += d));
   const code = new Promise((r) => p.on("exit", r));
-  const w = await windowNamed(title, 20000), main = await windowNamed("Workerd Manager", manager ? 8000 : 500);
+  const w = await windowNamed(title, 20000), main = await windowNamed("Cell", manager ? 8000 : 500);
   await sleep(500);
   shot(`npm-${args.length}-${title}`);
   const all = tree(p.pid), repo = all.filter((t) => t.args.includes(resolve("."))).map((t) => t.args);
-  check(`npx workerd-desktop ${args.join(" ")}`, w !== null && (main !== null) === manager, w ? "" : p.log);
+  check(`npx @phantamorphism/cell ${args.join(" ")}`, w !== null && (main !== null) === manager, w ? "" : p.log);
   check("  runs nothing from the repo", all.length >= 4 && !repo.length, repo.join(" | "));
   x("windowactivate", main ?? w);
   await sleep(300);
