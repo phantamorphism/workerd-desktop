@@ -2,7 +2,7 @@
 // It needs no account. Wrangler isn't a dependency of this repo: npx fetches it, or set WRANGLER.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buckets, check, finish, sleep, temp } from "./lib.mjs";
 
@@ -43,6 +43,13 @@ try {
   const bucket = make("bucket", "test/bucket"), files = make("files");
   check("it says which buckets to make first", files.said.includes("npx wrangler r2 bucket create dev-example-files-files ") && files.said.indexOf("bucket create") < files.said.indexOf("wrangler deploy"));
   check("apps with buckets pass a dry run", deploys(bucket) && deploys(files));
+  const shared = join(temp, "shared"), binding = (b) => writeFileSync(join(shared, "app.json"), readFileSync("examples/files/app.json", "utf8").replace('{ "bucket": "files" }', JSON.stringify(b)));
+  cpSync("examples/files", shared, { recursive: true });
+  binding({ bucket: { from: "dev.example.shared-bucket/bucket", name: "photos" } });
+  check("a bucket that apps share has the same name for all of them", make("shared", shared).said.includes("npx wrangler r2 bucket create photos "));
+  binding({ added: { from: "dev.example.greeter/hello", name: "en" } });
+  const none = spawnSync("node", ["scripts/cloudflare.mjs", shared]);
+  check("what isn't there is refused", none.status === 1 && /what an extension of Cell adds isn't there, except buckets/.test(none.stderr));
   const b = await dev(bucket, 8851, "dev-example-bucket.jsonc");
   stops.push(b.stop);
   const wrong = await buckets(b.origin);

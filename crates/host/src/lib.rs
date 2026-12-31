@@ -37,6 +37,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use calls::Route;
+use config::Gives;
 pub use calls::WindowCall;
 pub use config::App;
 use supervisor::{Order, Report, Spec};
@@ -261,6 +262,49 @@ impl Inner {
         }
     }
 
+    /// Passes on what an app asks of a kind that an extension adds. Both may be starting with the manager, so
+    /// this waits for an extension that is.
+    fn added(&self, app: &App, from: &str, name: &str, path: &str) -> Route {
+        let asked = |a: &config::Added| a.from == from && a.name == name;
+        let given: Vec<_> = app.added().into_iter().filter(|(a, _)| asked(a)).map(|(_, gives)| gives).collect();
+        let (id, kind) = from.split_once('/').unwrap_or((from, ""));
+        if given.is_empty() {
+            return Route::Refuse(403, format!("{} has no binding to {name} from {from}", app.id));
+        }
+        self.wait(id, START, |s| *s != Status::Starting);
+        let ext = self.apps().get(id).filter(|a| matches!(a.status, Some(Status::Running { .. }))).and_then(|a| a.app.clone());
+        let route = match (&ext, ext.as_ref().and_then(|e| e.kinds.get(kind))) {
+            (None, _) => Route::Refuse(503, format!("{name} comes from the extension {id}, which isn't running")),
+            (Some(e), None) => Route::Refuse(503, format!("{} doesn't add the kind \"{kind}\"", e.name)),
+            (Some(e), Some(k)) if !given.contains(&k.gives) => Route::Refuse(503, format!("{} in {} isn't what the binding to {name} says", k.name, e.name)),
+            (Some(_), Some(k)) => {
+                let to = k.bucket.as_ref().map(|b| build::bucket_call(b)).or(k.worker.clone()).expect("checked");
+                // A bucket's requests have its name in them already.
+                let path = if k.gives == Gives::Bucket { path.to_owned() } else { format!("{name}/{path}") };
+                self.pass_on(id, &to, &path, &app.id)
+            }
+        };
+        if let Route::Refuse(_, why) = &route {
+            // A bucket's binding says only that something went wrong.
+            self.log(&app.id, "host", why.clone());
+        }
+        route
+    }
+
+    /// Waits until an app's status is one of these, and gives it back.
+    fn wait(&self, id: &str, limit: Duration, done: impl Fn(&Status) -> bool) -> Option<Status> {
+        let end = Instant::now() + limit;
+        let mut apps = self.apps();
+        loop {
+            let status = apps.get(id).and_then(|a| a.status.clone()).unwrap_or(Status::Stopped);
+            if done(&status) {
+                return Some(status);
+            }
+            let left = end.checked_duration_since(Instant::now())?;
+            apps = self.changed.wait_timeout(apps, left).unwrap().0;
+        }
+    }
+
     fn report(self: &Arc<Self>, report: Report, state: &Path) {
         match report {
             Report::Started { id, pid } => self.apps().entry(id).or_default().pid = pid,
@@ -318,6 +362,12 @@ impl calls::Calls for Inner {
                     Some(worker) => self.pass_on(&extends.app, worker, path, &app.id),
                     None => Route::Refuse(403, format!("{} doesn't offer {name}", extends.app)),
                 }
+            }
+            // An app reaches only what it has a binding to, by the name in that binding.
+            ("added", Some(rest)) => {
+                let mut parts = rest.splitn(3, '/');
+                let (kind, what, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                self.added(&app, &format!("{name}/{kind}"), what, path)
             }
             _ => Route::Refuse(404, "no such call".into()),
         }
@@ -416,7 +466,7 @@ impl Host {
             self.inner.set(&id, Status::Failed { reason: reason.clone() });
             return Err(reason);
         }
-        match self.wait(&id, START, |s| *s != Status::Starting) {
+        match self.inner.wait(&id, START, |s| *s != Status::Starting) {
             Some(Status::Running { .. }) => Ok(id),
             Some(Status::Failed { reason }) => Err(reason),
             Some(_) => Err("it was stopped while starting".into()),
@@ -462,21 +512,9 @@ impl Host {
             services,
             has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
             has_buckets: !app.buckets().is_empty(),
+            experimental: !app.buckets().is_empty() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
             env: vars,
         })
-    }
-
-    fn wait(&self, id: &str, limit: Duration, done: impl Fn(&Status) -> bool) -> Option<Status> {
-        let end = Instant::now() + limit;
-        let mut apps = self.inner.apps();
-        loop {
-            let status = apps.get(id).and_then(|a| a.status.clone()).unwrap_or(Status::Stopped);
-            if done(&status) {
-                return Some(status);
-            }
-            let left = end.checked_duration_since(Instant::now())?;
-            apps = self.inner.changed.wait_timeout(apps, left).unwrap().0;
-        }
     }
 
     /// Stops an app and waits for it. The other apps go on as they were.
@@ -486,7 +524,7 @@ impl Host {
         }
         self.inner.set(id, Status::Stopping);
         if self.inner.order(&Order::Stop { id: id.to_owned() }).is_ok() {
-            self.wait(id, START, |s| matches!(s, Status::Stopped | Status::Failed { .. }));
+            self.inner.wait(id, START, |s| matches!(s, Status::Stopped | Status::Failed { .. }));
         }
     }
 

@@ -47,6 +47,8 @@ pub(crate) struct Spec {
     pub services: BTreeMap<String, Vec<String>>,
     pub has_objects: bool,
     pub has_buckets: bool,
+    /// For workerd's R2, which is new and wants this said.
+    pub experimental: bool,
     pub env: BTreeMap<String, String>,
 }
 
@@ -235,8 +237,7 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         cmd.arg("--directory-path").arg(format!("{name}={}", dir.display()));
     }
-    if spec.has_buckets {
-        // workerd's R2 is new, and it wants this said. Other apps go without.
+    if spec.experimental {
         cmd.arg("--experimental");
     }
     for name in spec.services.keys() {

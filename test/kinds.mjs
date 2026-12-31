@@ -1,0 +1,125 @@
+// Milestone 11: an extension that adds a kind of binding to Cell, and two apps that share a bucket through
+// it, by clicking only. Run it with test/ui.sh.
+import { execFileSync } from "node:child_process";
+import { copyFileSync, cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { launch, shot, windowNamed, x } from "./driver.mjs";
+import { check, finish, gone, sleep, temp, tree } from "./lib.mjs";
+
+const manager = resolve("target/debug/Cell"), data = join(temp, "data"), env = { CELL_DATA: data };
+const picture = join(temp, "picture.png"), S = "dev.example.shared-bucket", from = `${S}/bucket`;
+copyFileSync("examples/notes/icon.png", picture);
+const app = (name) => {
+  const dir = join(temp, name), file = join(dir, "app.json");
+  cpSync("examples/files", dir, { recursive: true });
+  writeFileSync(file, readFileSync(file, "utf8").replace("dev.example.files", `dev.example.${name.toLowerCase()}`).replaceAll('"Files"', `"${name}"`));
+  return { dir, id: `dev.example.${name.toLowerCase()}`, bucket: () => JSON.parse(readFileSync(file)).workers.web.bindings.FILES.bucket };
+};
+const camera = app("Camera"), album = app("Album");
+const pidOf = (id) => tree(process.pid).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
+
+let p;
+const launched = async () => { p = await launch(manager, [], env); };
+/** Whether the picture, which is mostly yellow, shows where the app is. */
+const yellow = async () => {
+  const at = await p.run(() => { const r = document.querySelector("#stage").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+  const g = Object.fromEntries(x("getwindowgeometry", "--shell", await windowNamed("Cell")).split("\n").map((l) => l.split("=")));
+  const rgb = execFileSync("import", ["-window", "root", "-crop", `${Math.round(at.w)}x${Math.round(at.h)}+${+g.X + Math.round(at.x)}+${+g.Y + Math.round(at.y)}`, "-depth", "8", "rgb:-"], { maxBuffer: 1 << 26 });
+  let n = 0;
+  for (let i = 0; i < rgb.length; i += 3) if (rgb[i] > 225 && rgb[i + 1] > 165 && rgb[i + 1] < 210 && rgb[i + 2] < 125) n++;
+  return n > 3000;
+};
+const shows = () => p.until("the picture", yellow);
+
+try {
+  await launched();
+  for (const { dir } of [camera, album]) { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); await p.sees("isn't running"); }
+  await p.tab("workers");
+  await p.click("css:.choose[data-key='web/b/FILES/kind']");
+  const kinds = () => p.run(() => [...document.querySelectorAll(".choices:popover-open [role=option]")].map((o) => o.innerText.trim().replace(/\s*\n\s*/g, ": ")));
+  const before = await kinds();
+  check("the list has Cell's own kinds at first", before.length === 9 && !before.some((k) => k.startsWith("Shared")), before.length);
+  x("windowactivate", await windowNamed("Cell")); await sleep(200); x("key", "Escape");
+
+  await p.click("css:[data-page=market]");
+  await p.click("Install Shared bucket");
+  check("the extension says what it adds to Cell first", await p.sees("Install Shared bucket in Cell?") && await p.sees("a kind of binding that any app can use"));
+  shot("kinds-install");
+  await p.click("css:dialog button.main");
+  check("it runs once it's in", await p.sees("1 running", 15000));
+
+  const share = async (which, others) => {
+    await p.click(`css:#side [data-app="${which.id}"]`);
+    await p.tab("workers");
+    await p.click("css:.choose[data-key='web/b/FILES/kind']");
+    await sleep(300);
+    const now = await kinds();
+    shot(`kinds-list-${which.id.split(".").at(-1)}`);
+    await p.click(`css:.choices:popover-open [data-value="${from}"]`);
+    await p.fill("[data-key='web/b/FILES/to']", "photos");
+    if (others) check("it says who has the same one", await p.sees(`Shared with ${others}`));
+    shot(`kinds-chosen-${which.id.split(".").at(-1)}`);
+    await p.until("ready", async () => p.run(() => document.querySelector(".save .main")?.disabled === false));
+    await p.click("Save");
+    await p.until("saved", async () => which.bucket().from === from);
+    return now;
+  };
+  const after = await share(camera);
+  check("its kind is in the list, with its own line", after.length === 10 && after.at(-1) === "Shared bucket: Files for more than one app. The same name means the same files.", after.at(-1));
+  check("choosing it is saved", JSON.stringify(camera.bucket()) === JSON.stringify({ from, name: "photos" }), JSON.stringify(camera.bucket()));
+  await share(album, "Camera");
+
+  await p.click("Back to Album");
+  await p.click("Start Album");
+  await p.sees("2 running");
+  await sleep(1200);
+  check("the second app starts out empty", !(await yellow()));
+  await p.click(`css:#side [data-app="${camera.id}"]`);
+  await p.click("Start Camera");
+  await p.sees("3 running");
+  await sleep(1200);
+  x("key", "Tab"); await sleep(200); x("key", "space");
+  await sleep(1500);
+  x("key", "slash"); await sleep(500); x("type", "--delay", "15", picture.slice(1)); await sleep(300); x("key", "Return");
+  check("a picture goes into the first", await shows());
+  shot("kinds-camera");
+  await p.click(`css:#side [data-app="${album.id}"]`);
+  await p.tab("workers");
+  await p.click("Restart");
+  await p.sees("Running on port");
+  await p.click("Back to Album");
+  check("and is in the second", await shows());
+  shot("kinds-album");
+  await p.tab("storage");
+  check("whose settings say who keeps it", await p.sees("photos is shared, and Shared bucket keeps it."));
+  await p.click(`css:#side [data-app="${S}"]`);
+  await p.tab("storage");
+  check("the extension has the one copy", await p.until("one", async () => /shared\s+Bucket\s+1.file\s+8.KB/.test(await p.text())));
+
+  const pids = [camera.id, album.id, S].map(pidOf);
+  check("closing Cell stops the extension too", await p.quit("Cell") && await gone(pids));
+  await launched();
+  await p.sees("3 running", 15000);
+  await p.click(`css:#side [data-app="${album.id}"]`);
+  check("the picture is there the next time", await shows());
+
+  await p.click(`css:#side [data-app="${S}"]`);
+  await p.tab("workers");
+  await p.click("Remove");
+  check("removing the extension says who uses it", await p.sees("What it gives Camera, Album stops working until it's back."));
+  await p.click("css:dialog button.main");
+  await p.sees("2 running");
+  await p.click(`css:#side [data-app="${album.id}"]`);
+  await p.tab("workers");
+  check("then the kind is missing from there, and said to be", await p.sees(`${from} (missing)`));
+  await p.click("Restart");
+  await p.tab("logs");
+  check("and the app's log says why it gets nothing", await p.sees(`comes from the extension ${S}, which isn't running`, 15000));
+  check("the files stay", existsSync(join(data, "apps", S, "buckets/shared/objects")));
+  await p.quit("Cell");
+} catch (e) {
+  shot("failure");
+  check("the test ran to its end", false, `${e.stack}\n${await p?.text().catch(() => "")}`);
+  await p?.quit("Cell").catch(() => {});
+}
+finish();

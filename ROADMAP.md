@@ -9,7 +9,7 @@ workflows with one app format:
 - **Single app:** publish one app as its own desktop app.
 - **General purpose:** a running app that you deploy things into and install extensions in.
 
-**Where it stands:** all ten are done on Linux. The manager runs on a Mac with apps in it, and publishing
+**Where it stands:** all eleven are done on Linux. The manager runs on a Mac with apps in it, and publishing
 an app hasn't been tried there. Nothing has been deployed to a real Cloudflare account, only to `wrangler dev`.
 
 Each milestone is done when its "works when" line is true and a test in this repo shows it.
@@ -100,15 +100,23 @@ files in the app's folder of data, so a published app has it as well.
 `wrangler dev`, a worker without the binding and another app reach none of it, files survive a restart
 and a crash halfway through a write, and the manager can add a bucket and shows what's in it.
 
+## 11. Extensions of Cell that add kinds of binding
+
+An extension adds a kind to the list that every app's bindings are chosen from. It runs in its own process,
+and apps that give the same name share what's behind it.
+
+**Works when**, by clicking only, you can install an extension, choose its kind in two apps with the same
+name and see in one what the other saved, with their code unchanged, a bucket from an extension passes the
+same questions as Cell's own, and nothing of it is left running after a quit.
+
 ## Next
 
 - **Sources that aren't on this computer,** such as a Git repository or a list on the web. Each kind is a
   variant of `Source` in `crates/manager/src/market.rs`. What it brings has to be downloaded, checked
   and updated, which a folder doesn't need.
-- **Plugins for the manager** that you install, and that bring more services which any app can bind to: a
-  mounted folder, or MinIO in place of the folder that buckets are in now. Where a bucket's files go is
-  one service in the workerd config, `host/files/<bucket>` in `crates/host/src/build.rs`, so
-  another store would take its place there.
+- **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.
+  MinIO, the first idea for a server, isn't maintained any more. A server that wasn't written for Cell
+  needs `services` to give it a port or a socket, a folder for its data and a key.
 
 ## Later
 

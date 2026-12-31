@@ -16,7 +16,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, RwLock};
 
 use cell_desktop::{Home, Margins, Opened, Place, Windows};
-use cell_host::config::{Extends, FILE, Network};
+use cell_host::config::{Added, Extends, FILE, Gives, Network};
 use cell_host::{App, Event, Host, LogLine, Status, Tools, secrets};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
@@ -150,14 +150,30 @@ struct Links {
     extends: Option<Extends>,
     /// What it calls of the app it extends.
     uses: Vec<String>,
+    /// The kinds of binding that it adds to Cell.
+    kinds: Vec<NewKind>,
+    /// What it uses of the kinds that extensions add.
+    shares: Vec<Added>,
     /// Whether it has a picture of its own.
     icon: bool,
+}
+
+/// A kind of binding that an extension adds, as the list of kinds shows it.
+#[derive(Serialize)]
+struct NewKind {
+    /// How a binding names it: the extension's id, and the kind's in it.
+    from: String,
+    name: String,
+    about: String,
+    gives: Gives,
 }
 
 impl Links {
     fn of(app: App) -> Self {
         let uses = app.uses().into_iter().map(str::to_owned).collect();
-        Self { uses, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
+        let shares = app.added().into_iter().map(|(a, _)| a.clone()).collect();
+        let kinds = app.kinds.iter().map(|(id, k)| NewKind { from: format!("{}/{id}", app.id), name: k.name.clone(), about: k.about.clone(), gives: k.gives }).collect();
+        Self { uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
     }
 }
 

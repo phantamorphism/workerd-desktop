@@ -93,7 +93,7 @@ it can reach before it's in.
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
   `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports.
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `bucket`, `secret`,
-  `windows`, `extensions`, `offered` and `value`. A worker can reach nothing it isn't bound to, apart from the public internet, which
+  `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can reach nothing it isn't bound to, apart from the public internet, which
   `"network": "none"` turns off.
 - **Secrets:** app.json holds their names. The values are in the system's keychain.
 - **`services`:** native programs that start with the app, such as a vault in Rust. Each answers HTTP
@@ -117,7 +117,8 @@ const cat = await env.PHOTOS.get("2026/cat.jpg", { range: req.headers });
 
 - **The files are in a folder on your disk,** `buckets/<name>` in the app's own data. Its **Storage** tab
   says where, and how much is in it. The files there have codes for names, so open them through the app.
-- **A bucket belongs to its app.** Another app's bucket with the same name is another bucket.
+- **A bucket belongs to its app.** Another app's bucket with the same name is another bucket. For one that
+  apps share, install the extension Shared bucket and choose its kind. See [Extensions of Cell](#extensions-of-cell).
 - **A new bucket** needs only its name in `app.json`: it's made, empty, when the app starts.
 
 To see it, install Files from the marketplace, or run `examples/files`.
@@ -168,6 +169,38 @@ The extension says what it adds and binds to what it needs:
 `env.LINES.fetch()` reaches the app's `lines` worker, which finds the caller's id in `x-called-by`.
 The host sets that header, so nobody can claim another's. To see it, run `examples/chat` in the manager, open its
 settings at **Extensions**, install Chat tools from the marketplace and type `/roll 2d6` in the chat.
+
+## Extensions of Cell
+
+An extension can also add a kind of binding to Cell itself, for every app. Once it's installed, its kind is
+in the list under **Add binding**, next to Cell's own. Apps that give the same name get the same thing.
+
+To see it, install **Shared bucket** from the marketplace, then choose its kind in two apps and type the
+same name in both. An app's code still sees an ordinary R2 bucket, so nothing in it changes:
+
+```json
+"FILES": { "bucket": { "from": "dev.example.shared-bucket/bucket", "name": "photos" } }
+```
+
+The extension names its kinds in its `app.json`:
+
+```json
+"kinds": {
+  "bucket": { "name": "Shared bucket", "about": "Files for more than one app.", "gives": "bucket", "bucket": "shared" }
+}
+```
+
+- **`name` and `about`** are what the list shows.
+- **`gives`** is what the app's worker gets: a `bucket`, or something to `fetch`. The binding for the second is
+  `{ "added": { "from": "<id>/<kind>", "name": "..." } }`.
+- **What answers** is a `worker` of the extension, or for buckets also a `bucket` of its own, as here. A worker
+  finds the name first in the path, and the app that calls in `x-called-by`. For a bucket it answers the HTTP
+  that workerd describes at `ClusterBucket` in `workerd.capnp`.
+- **An app reaches only the names in its own `app.json`,** and the marketplace shows them before you install it.
+- **When the extension isn't running,** those calls fail and the app's log says why. They wait while it starts.
+
+On Cloudflare a shared bucket is the R2 bucket with that same name. Other added kinds aren't there, and a
+published app can't bring an extension along yet.
 
 ## Publish one app
 
@@ -263,7 +296,7 @@ window of yours, as `crates/manager` does.
 | `crates/shell` | Runs one app as a program of its own |
 | `crates/manager` | The manager and its UI |
 | `packages/sdk` | The npm package: the command, and the types that workers import |
-| `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, an extension of Chat, and Files, in a bucket |
+| `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, an extension of Chat, Files, in a bucket, and Shared bucket, an extension of Cell |
 
 ```sh
 npm test                 # the library, against real workerd processes

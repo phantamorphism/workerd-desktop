@@ -49,6 +49,63 @@ pub struct App {
     /// Makes this an extension of another app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extends: Option<Extends>,
+    /// Makes this an extension of Cell itself: kinds of binding that any app can choose while this runs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kinds: BTreeMap<String, Kind>,
+}
+
+/// A kind of binding that an extension adds to Cell. Every app that gives the same name gets the same thing.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Kind {
+    /// What the list of kinds calls it.
+    pub name: String,
+    /// What it is, in a sentence, for whoever chooses from the list.
+    pub about: String,
+    pub gives: Gives,
+    /// The worker of this extension that answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
+    /// In place of a worker, for a kind that gives a bucket: a bucket of this extension that holds them all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bucket: Option<String>,
+}
+
+/// What the worker with the binding sees.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Gives {
+    /// An R2 bucket. The extension's worker answers for the objects in it, over the HTTP that workerd
+    /// describes at `ClusterBucket` in workerd.capnp, at `/<name>/<key>`.
+    Bucket,
+    /// Something to `fetch()`. The extension's worker gets the request at `/<name>/...`.
+    Fetch,
+}
+
+/// Something of a kind that an extension adds.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Added {
+    /// The extension's id and its kind, like `dev.example.store/bucket`.
+    pub from: String,
+    /// Which one. Apps that give the same name share it.
+    pub name: String,
+}
+
+impl Added {
+    /// The extension's id, and the kind in it.
+    pub fn parts(&self) -> (&str, &str) {
+        self.from.split_once('/').unwrap_or((&self.from, ""))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, expecting = "expected a bucket's name, or an object with from and name")]
+pub enum Bucket {
+    /// This app's own, by its name.
+    Own(String),
+    /// One that an extension keeps, which other apps can use too.
+    Added(Added),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -127,8 +184,10 @@ pub enum Binding {
     Worker(String),
     /// A native service of this app.
     Service(String),
-    /// A bucket for files, by its name in this app. A worker sees what an R2 binding gives it.
-    Bucket(String),
+    /// A bucket for files. A worker sees what an R2 binding gives it.
+    Bucket(Bucket),
+    /// Something else that an extension of Cell adds, to `fetch()`.
+    Added(Added),
     /// A secret, by the name it is stored under.
     Secret(String),
     /// What extensions add at one of this app's points.
@@ -185,6 +244,7 @@ fn is_identifier(s: &str) -> bool {
         && !s.is_empty()
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
 }
+const BUCKET: &str = "use lower-case letters, digits and dashes in a bucket's name, at most 63";
 /// What R2 allows in a bucket's name. It's also the name of a folder, so it stays lower-case.
 fn is_bucket(s: &str) -> bool {
     s.len() <= 63
@@ -232,10 +292,26 @@ impl App {
         self.workers.values().flat_map(|w| w.bindings.values())
     }
 
-    /// The buckets that its workers use.
+    /// Its own buckets: those that its workers use, and those behind the kinds that it adds.
     pub fn buckets(&self) -> Vec<&str> {
-        let mut all: Vec<_> = self.bound().filter_map(|b| if let Binding::Bucket(n) = b { Some(n.as_str()) } else { None }).collect();
+        let used = self.bound().filter_map(|b| if let Binding::Bucket(Bucket::Own(n)) = b { Some(n.as_str()) } else { None });
+        let mut all: Vec<_> = used.chain(self.kinds.values().filter_map(|k| k.bucket.as_deref())).collect();
         all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// What its workers use of the kinds that extensions add to Cell, and what they get.
+    pub fn added(&self) -> Vec<(&Added, Gives)> {
+        let mut all: Vec<_> = self
+            .bound()
+            .filter_map(|b| match b {
+                Binding::Bucket(Bucket::Added(a)) => Some((a, Gives::Bucket)),
+                Binding::Added(a) => Some((a, Gives::Fetch)),
+                _ => None,
+            })
+            .collect();
+        all.sort_unstable_by_key(|(a, gives)| (*a, *gives == Gives::Fetch));
         all.dedup();
         all
     }
@@ -258,13 +334,14 @@ impl App {
 
     /// Whether any worker calls the host.
     pub fn calls_host(&self) -> bool {
-        self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty()
+        self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty() || !self.added().is_empty()
     }
 
     /// The workers that other apps can reach, through the host.
     pub fn callable(&self) -> Vec<&str> {
         let added = self.extends.iter().flat_map(|e| e.adds.iter().map(|a| a.worker.as_str()));
-        let mut all: Vec<_> = self.offers.values().map(String::as_str).chain(added).collect();
+        let kinds = self.kinds.values().filter_map(|k| k.worker.as_deref());
+        let mut all: Vec<_> = self.offers.values().map(String::as_str).chain(added).chain(kinds).collect();
         all.sort_unstable();
         all.dedup();
         all
@@ -381,6 +458,23 @@ impl App {
                 }
             }
         }
+        for (id, k) in &self.kinds {
+            let at = format!("kinds.{id}");
+            if !is_name(id) {
+                return err(at, "use letters, digits, - and _ in a kind's id. Its name can be anything".into());
+            }
+            if k.name.trim().is_empty() || k.about.trim().is_empty() {
+                return err(at, "give it a name, and say in \"about\" what it is. People choose it by those".into());
+            }
+            match (&k.worker, &k.bucket) {
+                (Some(w), None) if !self.workers.contains_key(w) => return err(format!("{at}.worker"), format!("there is no worker \"{w}\"")),
+                (Some(_), None) => {}
+                (None, Some(_)) if k.gives != Gives::Bucket => return err(format!("{at}.bucket"), "only a kind that gives a bucket can be kept in one".into()),
+                (None, Some(b)) if !is_bucket(b) => return err(format!("{at}.bucket"), BUCKET.into()),
+                (None, Some(_)) => {}
+                _ => return err(at, "say what answers: a \"worker\" of this extension, or a \"bucket\"".into()),
+            }
+        }
         for (name, w) in &self.windows {
             let at = format!("windows.{name}");
             if !is_name(name) {
@@ -416,8 +510,21 @@ impl App {
                 Binding::Service(t) if !self.services.contains_key(t) => {
                     return err(at, format!("there is no service \"{t}\""));
                 }
-                Binding::Bucket(t) if !is_bucket(t) => {
-                    return err(at, "use lower-case letters, digits and dashes in a bucket's name, at most 63".into());
+                Binding::Bucket(Bucket::Own(t)) if !is_bucket(t) => return err(at, BUCKET.into()),
+                Binding::Bucket(Bucket::Added(a)) | Binding::Added(a) => {
+                    let (id, kind) = a.parts();
+                    if !is_id(id) || !is_name(kind) {
+                        return err(format!("{at}.from"), "give the extension's id and its kind, like dev.example.store/bucket".into());
+                    }
+                    if id == self.id {
+                        return err(format!("{at}.from"), "an extension can't use its own kinds".into());
+                    }
+                    if matches!(b, Binding::Bucket(_)) && !is_bucket(&a.name) {
+                        return err(format!("{at}.name"), BUCKET.into());
+                    }
+                    if !is_name(&a.name) {
+                        return err(format!("{at}.name"), "use letters, digits, - and _ in the name".into());
+                    }
                 }
                 Binding::Extensions(t) if !self.accepts.contains(t) => {
                     return err(at, format!("\"accepts\" doesn't list the point \"{t}\""));
@@ -489,6 +596,14 @@ mod tests {
             (r#"{"workers":{"web":{"bindings":{"X":{"extensions":"page"}}}}}"#, "app.json, workers.web.bindings.X: \"accepts\" doesn't list"),
             (r#"{"workers":{"web":{"bindings":{"X":{"offered":"all"}}}}}"#, "only an extension is offered something"),
             (r#"{"workers":{"web":{"bindings":{"F":{"bucket":"../x"}}}}}"#, "app.json, workers.web.bindings.F: use lower-case letters"),
+            (r#"{"workers":{"web":{"bindings":{"F":{"bucket":7}}}}}"#, "app.json, workers.web.bindings.F.bucket: expected a bucket's name, or an object with from and name"),
+            (r#"{"workers":{"web":{"bindings":{"F":{"bucket":{"from":"dev.example.s","name":"x"}}}}}}"#, "app.json, workers.web.bindings.F.from: give the extension's id and its kind"),
+            (r#"{"workers":{"web":{"bindings":{"F":{"bucket":{"from":"dev.example.s/b","name":"X"}}}}}}"#, "app.json, workers.web.bindings.F.name: use lower-case"),
+            (r#"{"workers":{"web":{"bindings":{"F":{"added":{"from":"dev.example.a/b","name":"x"}}}}}}"#, "an extension can't use its own kinds"),
+            (r#"{"kinds":{"b":{"name":"B","about":"A b.","gives":"bucket"}}}"#, "app.json, kinds.b: say what answers"),
+            (r#"{"kinds":{"b":{"name":"B","about":"A b.","gives":"bucket","worker":"api"}}}"#, "app.json, kinds.b.worker: there is no worker \"api\""),
+            (r#"{"kinds":{"b":{"name":"B","about":"A b.","gives":"fetch","bucket":"b"}}}"#, "app.json, kinds.b.bucket: only a kind that gives a bucket"),
+            (r#"{"kinds":{"b":{"name":"B","about":" ","gives":"bucket","bucket":"b"}}}"#, "app.json, kinds.b: give it a name"),
             (r#"{"extends":{"app":"dev.example.a"}}"#, "app.json, extends.app:"),
             (r#"{"extends":{"app":"dev.example.b","adds":[{"to":"page","worker":"api"}]}}"#, "app.json, extends.adds[0].worker: there is no worker"),
         ] {

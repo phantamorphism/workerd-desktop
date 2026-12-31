@@ -179,8 +179,23 @@ const KINDS = {
   value: { name: "Value", says: "A fixed setting, such as a number or some text." },
 };
 
+/** The kinds that extensions add to Cell, from those that are here. */
+const newKinds = () => apps.flatMap((x) => x.kinds.map((k) => ({ ...k, by: x })));
+/** What a binding has of such a kind: which one, and what it calls the thing. */
+const fromAdded = (b) => b.added ?? (b.bucket?.from !== undefined ? b.bucket : null);
+
+/** The name of something that apps share, and who has it too. */
+function sharedName(key, { from, name }, change, props) {
+  const by = newKinds().find((k) => k.from === from)?.by, others = apps.filter((x) => x.id !== current && x.shares.some((s) => s.from === from));
+  const also = others.filter((x) => x.shares.some((s) => s.from === from && s.name === name)).map((x) => x.name), taken = `${key}/names`;
+  return h("div", {},
+    input(key, name, change, { ...props, list: taken }),
+    h("datalist", { id: taken }, [...new Set(others.flatMap((x) => x.shares.filter((s) => s.from === from).map((s) => s.name)))].map((value) => h("option", { value }))),
+    by && !running(by.id) ? h("small", { class: "bad" }, `${by.name} isn't running`) : also.length > 0 && h("small", {}, `Shared with ${also.join(", ")}`));
+}
+
 function bindingRow(app, worker, name, b) {
-  const kind = Object.keys(b)[0], at = `${worker}/b/${name}`;
+  const kind = fromAdded(b)?.from ?? Object.keys(b)[0], at = `${worker}/b/${name}`;
   const objects = Object.entries(app.workers).flatMap(([w, x]) => Object.keys(x.objects ?? {}).map((c) => (w === worker ? c : `${w}.${c}`)));
   const set = (a, v) => { a.workers[worker].bindings[name] = { [kind]: v }; };
   const props = { "aria-label": `Target of ${name}` };
@@ -194,11 +209,19 @@ function bindingRow(app, worker, name, b) {
     offered: () => input(`${at}/to`, b.offered, set, props),
     secret: () => input(`${at}/to`, b.secret, set, props),
     value: () => input(`${at}/to`, cfg.showValue(b.value), (a, v) => set(a, cfg.readValue(v)), props),
-  }[kind];
+  }[fromAdded(b) ? "" : kind] ?? (fromAdded(b) && (() => sharedName(`${at}/to`, fromAdded(b), (a, v) => { fromAdded(a.workers[worker].bindings[name]).name = v; }, props)));
+  const kinds = [...Object.entries(KINDS).map(([value, k]) => ({ value, ...k })), ...newKinds().filter((k) => k.by.id !== app.id).map((k) => ({ value: k.from, name: k.name, says: k.about }))];
+  if (!kinds.some((k) => k.value === kind)) kinds.push({ value: kind, name: `${kind} (missing)`, says: "From an extension that isn't here. Install it, or choose something else." });
+  /** The same name goes on, for example from Cell's own bucket to one that apps share. */
+  const chosen = (k) => {
+    const new_ = newKinds().find((x) => x.from === k), had = fromAdded(b)?.name ?? b.bucket;
+    if (!new_) return { [k]: k === "bucket" && had ? had : first[k] };
+    return { [new_.gives === "bucket" ? "bucket" : "added"]: { from: k, name: had || "files" } };
+  };
   const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", secret: name, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (!cfg.renameKey(a.workers[worker].bindings, name, v)) el.value = name; }, { class: "mono", "aria-label": `Name of binding ${name}` }),
-    choose(`${at}/kind`, kind, Object.entries(KINDS).map(([value, k]) => ({ value, ...k })), (k) => edit((a) => { a.workers[worker].bindings[name] = { [k]: first[k] }; }), { label: `Kind of ${name}` }),
+    choose(`${at}/kind`, kind, kinds, (k) => edit((a) => { a.workers[worker].bindings[name] = chosen(k); }), { label: `Kind of ${name}` }),
     to ? to() : h("span", { class: "mono" }, JSON.stringify(b[kind])),
     removeButton(name, (a) => { delete a.workers[worker].bindings[name]; }));
 }
@@ -340,11 +363,14 @@ const views = {
   },
 
   storage: (_, id) => {
-    const list = open.get(id).storage;
+    const list = open.get(id).storage, shares = apps.find((a) => a.id === id).shares;
+    const kept = shares.map((s) => h("p", {}, h("code", {}, s.name), ` is shared, and ${newKinds().find((k) => k.from === s.from)?.by.name ?? s.from} keeps it.`));
+    if (!list.length && shares.length) return kept;
     return list.length ? [
       h("table", {}, h("tr", {}, h("th", {}, "Name"), h("th", { class: "num" }, "Holds"), h("th", { class: "num" }, "Size"), h("th", {}, "Folder")),
         list.map((s) => h("tr", {}, h("td", {}, h("code", {}, s.name), h("br"), h("small", {}, s.worker ? `Class in ${s.worker}` : "Bucket")), h("td", { class: "num" }, many(s.count, s.worker ? "object" : "file")), h("td", { class: "num" }, bytes(s.bytes)), h("td", { class: "path" }, h("code", { class: "dim" }, s.folder.split(/(?<=\/)/).flatMap((part) => [part, h("wbr")])))))),
       h("p", { class: "hint" }, [list.some((s) => s.worker) && "Each Durable Object is one SQLite file.", list.some((s) => !s.worker) && "In a bucket's folder, files have codes for names. The app knows them by their own.", "Removing an app from Cell leaves all of it here."].filter(Boolean).join(" ")),
+      kept,
     ] : [h("p", {}, "This app has no Durable Object classes or buckets.")];
   },
 };
@@ -566,16 +592,16 @@ function addDialog(way = "folder") {
   const then = (next) => (typeof next === "function" ? next() : added(next));
   folderForm({ title: "Add an app", top, label: "The app.json of an app or extension, or its folder", action: "Add", appFile: true, then, run: async (dir) => {
     const found = await invoke("look", { dir });
-    return found.extends && !apps.some((a) => a.id === found.id) ? () => installDialog(found) : invoke("add", { dir });
+    return market.isExtension(found) && !apps.some((a) => a.id === found.id) ? () => installDialog(found) : invoke("add", { dir });
   } });
 }
 
 /** An extension says what it adds and what it can reach before it's in. */
 function installDialog(x) {
-  const app = apps.find((a) => a.id === x.extends.app);
+  const app = apps.find((a) => a.id === x.extends?.app);
   ask({
-    title: `Install ${x.name}${app ? ` in ${app.name}` : ""}?`,
-    say: app ? null : `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.`,
+    title: `Install ${x.name}${app ? ` in ${app.name}` : x.kinds.length ? " in Cell" : ""}?`,
+    say: app || !x.extends ? null : `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.`,
     more: [market.facts(x, app)],
     yes: "Install",
     then: async () => {
@@ -592,14 +618,15 @@ async function install(found) {
       await invoke("add", { dir: x.dir });
       await refresh();
       await load(x.id);
-      if (x.extends) up = await start(x.id);
+      if (market.isExtension(x)) up = await start(x.id);
     }
   } finally { await refresh(); }
   return up;
 }
 function removeDialog(app, then) {
+  const users = apps.filter((a) => a.shares.some((s) => app.kinds.some((k) => k.from === s.from))).map((a) => a.name);
   ask({
-    title: `Remove ${app.name}?`, say: "It stops and leaves this list. Its folder and its data stay where they are.", yes: "Remove",
+    title: `Remove ${app.name}?`, say: `It stops and leaves this list. Its folder and its data stay where they are.${users.length ? ` What it gives ${users.join(", ")} stops working until it's back.` : ""}`, yes: "Remove",
     then: async () => { await invoke("forget", { id: app.id }); open.delete(app.id); await refresh(); await then(); },
   });
 }

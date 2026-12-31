@@ -1,0 +1,19 @@
+{
+  "$schema": "../../app.schema.json",
+  "id": "dev.example.shared-bucket",
+  "name": "Shared bucket",
+  "description": "Adds a kind of binding to Cell: buckets that apps share, kept in a folder on this computer.",
+  "icon": "icon.png",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "none": { "main": "src/none.ts", "network": "none" }
+  },
+  "kinds": {
+    "bucket": {
+      "name": "Shared bucket",
+      "about": "Files for more than one app. The same name means the same files.",
+      "gives": "bucket",
+      "bucket": "shared"
+    }
+  }
+}

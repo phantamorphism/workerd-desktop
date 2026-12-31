@@ -29,6 +29,12 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
     if let Some(e) = &app.extends {
         return Err(format!("{} is an extension of {}, so it can't run on its own", app.name, e.app));
     }
+    if let Some((a, _)) = app.added().first() {
+        return Err(format!("{} uses {} from {}, an extension that a published app can't bring along yet", app.name, a.name, a.from));
+    }
+    if !app.kinds.is_empty() {
+        return Err(format!("{} is an extension of Cell, so it can't run on its own", app.name));
+    }
     build::build(&app, dir, &out.join(BUILD), esbuild)?;
     let mut programs = BTreeMap::new();
     for (name, s) in &mut app.services {
