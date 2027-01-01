@@ -167,6 +167,10 @@ pub fn remove_source(source: &Source, store: &Store, markets: &Markets) -> Answe
     if let Source::Git(address) = source { markets.forget(address) } else { Ok(()) }
 }
 
+pub fn is_png(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+}
+
 /// An app's own picture.
 pub fn read_icon(dir: &Path) -> Answer<Vec<u8>> {
     let dir = folder(dir)?;
@@ -178,7 +182,7 @@ pub fn read_icon(dir: &Path) -> Answer<Vec<u8>> {
         return Err(format!("{named} has to be in the app's folder, and under 10 MB"));
     }
     let bytes = fs::read(&file).map_err(at)?;
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { Ok(bytes) } else { Err(format!("{named} isn't a PNG")) }
+    if is_png(&bytes) { Ok(bytes) } else { Err(format!("{named} isn't a PNG")) }
 }
 
 #[cfg(test)]

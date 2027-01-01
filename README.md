@@ -97,6 +97,8 @@ knock too. Native services have to be built for Linux to run there.
   reach, and then starts. If it asks for secrets, it starts when you press **Start**.
 - **An app's own settings** are behind the sliders at the top right: its workers, windows, secrets,
   storage and logs, and Restart, Stop and Remove.
+- **How an app shows in Cell** is under **Display** there: its name, its icon and a group in the sidebar. Cell keeps
+  what you choose, over the `name` and `icon` in `app.json`, so a Git checkout stays clean. Empty a field to go back.
 - **Open in new window** moves an app's window out of the manager without loading its page again. Closing that
   window, or **Bring back inside**, puts it back. The app runs either way.
 - **Windows that a worker opens** get a window of their own.

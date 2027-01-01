@@ -109,7 +109,9 @@ pub struct Opened {
 struct View {
     id: String,
     name: String,
-    title: String,
+    /// What the app is called, which a window without a title has in its place.
+    app: String,
+    title: Option<String>,
     size: (f64, f64),
     /// The label of its own window, when it's in one.
     own: Option<String>,
@@ -118,6 +120,10 @@ struct View {
 }
 
 impl View {
+    fn title(&self) -> &str {
+        self.title.as_ref().unwrap_or(&self.app)
+    }
+
     fn place(&self) -> Place {
         if self.own.is_some() { Place::Own } else { Place::Inside }
     }
@@ -207,7 +213,8 @@ impl Windows {
         let view = View {
             id: app.id.clone(),
             name: name.to_owned(),
-            title: window.title.clone().unwrap_or_else(|| app.name.clone()),
+            app: app.name.clone(),
+            title: window.title.clone(),
             size: (window.width.unwrap_or(900).into(), window.height.unwrap_or(700).into()),
             own: None,
             returns: returns && self.home.is_some(),
@@ -255,7 +262,7 @@ impl Windows {
     fn own_window(self: &Arc<Self>, label: &str, view: &View) -> Result<tauri::Window, String> {
         // A number, because the last one may not have quite gone.
         let own = format!("{label}:{}", self.count.fetch_add(1, Ordering::Relaxed));
-        let window = WindowBuilder::new(&self.handle, own).title(&view.title).inner_size(view.size.0, view.size.1).build().map_err(text)?;
+        let window = WindowBuilder::new(&self.handle, own).title(view.title()).inner_size(view.size.0, view.size.1).build().map_err(text)?;
         let (windows, label, own) = (self.clone(), label.to_owned(), window.label().to_owned());
         window.on_window_event(move |event| match event {
             WindowEvent::CloseRequested { api, .. } => {
@@ -475,8 +482,24 @@ impl Windows {
 
     /// An app's open windows, by name.
     pub fn list(&self, id: &str) -> Vec<Opened> {
-        let view = |v: &View| Opened { name: v.name.clone(), title: v.title.clone(), place: v.place(), stays: v.returns };
+        let view = |v: &View| Opened { name: v.name.clone(), title: v.title().to_owned(), place: v.place(), stays: v.returns };
         self.state().views.values().filter(|v| v.id == id).map(view).collect()
+    }
+
+    /// An app is called something else now, and so are its windows that have no title.
+    pub fn rename(&self, id: &str, name: &str) {
+        let (mut renamed, mut own) = (false, Vec::new());
+        for view in self.state().views.values_mut().filter(|v| v.id == id && v.app != name) {
+            name.clone_into(&mut view.app);
+            renamed = true;
+            own.extend(view.own.clone().filter(|_| view.title.is_none()));
+        }
+        for window in own.iter().filter_map(|own| self.handle.get_window(own)) {
+            let _ = window.set_title(name);
+        }
+        if renamed {
+            self.changed(id);
+        }
     }
 
     fn has_focus(&self, label: &str, view: &View) -> bool {
@@ -517,7 +540,7 @@ impl Windows {
             WindowCall::Focus { name } => self.focus(&app.id, &name).map(|()| json!(true)),
             WindowCall::SetTitle { name, title } => {
                 let own = self.state().views.get_mut(&label(&app.id, &name)).and_then(|v| {
-                    v.title = title.clone();
+                    v.title = Some(title.clone());
                     v.own.clone()
                 });
                 if let Some(window) = own.and_then(|own| self.handle.get_window(&own)) {
@@ -528,7 +551,7 @@ impl Windows {
             }
             WindowCall::List {} => {
                 let views: Vec<_> = self.state().views.iter().filter(|(_, v)| v.id == app.id).map(|(l, v)| (l.clone(), v.clone())).collect();
-                Ok(views.iter().map(|(l, v)| json!({ "name": v.name, "title": v.title, "focused": self.has_focus(l, v) })).collect())
+                Ok(views.iter().map(|(l, v)| json!({ "name": v.name, "title": v.title(), "focused": self.has_focus(l, v) })).collect())
             }
         }
     }
