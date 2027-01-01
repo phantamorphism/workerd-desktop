@@ -67,6 +67,8 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
         j.command[0] = format!("./{shipped}");
     }
     app.schema = None;
+    // A published app has no extensions.
+    app.brings.clear();
     app.build = None;
     let icon = app.icon.take().map(|i| dir.join(i));
     if let Some(icon) = icon.as_ref().filter(|i| !i.is_file()) {

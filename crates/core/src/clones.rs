@@ -118,6 +118,17 @@ pub struct Offer {
     reach: Vec<String>,
     /// Whether an app with its id left data here, which this one would get.
     data: bool,
+    /// The extensions that come with it, each of which is installed on its own.
+    with: Vec<Offer>,
+}
+
+/// What came of installing an app and some of the extensions that come with it.
+#[derive(Serialize)]
+pub struct Installed {
+    pub id: String,
+    with: Vec<String>,
+    /// Those that couldn't be, and why. The app is here all the same.
+    failed: Vec<String>,
 }
 
 /// What a repository has.
@@ -428,6 +439,13 @@ impl Clones {
 
 impl Core {
     fn offer(&self, clone: &Path, folder: &str) -> Answer<Offer> {
+        let mut offer = self.offer_one(clone, folder)?;
+        // What one of those brings in turn isn't asked for.
+        offer.with = offer.found.brings.iter().map(|b| self.offer_one(clone, &Path::new(folder).join(&b.folder).to_string_lossy())).collect::<Answer<_>>()?;
+        Ok(offer)
+    }
+
+    fn offer_one(&self, clone: &Path, folder: &str) -> Answer<Offer> {
         let dir = app_folder(clone, folder)?;
         let found = look(&dir)?;
         let app = App::load(&dir)?;
@@ -435,7 +453,7 @@ impl Core {
         let left = || ["objects", "buckets", "queues", "jobs"].iter().any(|kind| fs::read_dir(state.join(kind)).is_ok_and(|mut d| d.next().is_some()));
         let known = || app.secrets().iter().any(|name| secrets::get(&app.id, name).is_ok_and(|v| v.is_some()));
         let data = self.registry.find(&app.id).is_err() && (left() || known());
-        Ok(Offer { found, folder: folder.to_owned(), build: app.build_steps(&dir).iter().map(|s| plain(s)).collect(), reach: grown(None, (&app, &dir)), data })
+        Ok(Offer { found, folder: folder.to_owned(), build: app.build_steps(&dir).iter().map(|s| plain(s)).collect(), reach: grown(None, (&app, &dir)), data, with: Vec::new() })
     }
 
     /// Gets a repository and says which apps are in it. This runs nothing of it.
@@ -503,43 +521,62 @@ impl Core {
         cancel.check()
     }
 
-    /// Adds an app from what a look got. `agreed` says that someone read what it runs here.
-    pub fn git_install(&self, job: &str, folder: &str, agreed: bool) -> Answer<String> {
+    /// Adds an app from what a look got, and these of the extensions that come with it. `agreed` says that someone read
+    /// what they run here.
+    pub fn git_install(&self, job: &str, folder: &str, with: &[String], agreed: bool) -> Answer<Installed> {
         self.clones.work(job, |cancel, stage| {
             let stage = stage.filter(|s| s.of.is_none()).ok_or("That's gone by now. Look at the address again.")?;
-            let install = || -> Answer<String> {
-                let dir = app_folder(&stage.clone, folder)?;
-                let app = App::load(&dir)?;
-                if within(&app, &dir, &stage.clone).is_none() && !agreed {
-                    return Err(format!("{} runs programs on this computer, so someone has to agree first.", app.name));
+            // Each has a clone of its own, so that each can be updated and removed without the others.
+            let mut others = Vec::new();
+            let all = (|| {
+                for folder in with {
+                    others.push(Stage { clone: self.clones.room(), address: stage.address.clone(), follows: stage.follows.clone(), at: stage.at.clone(), of: None });
+                    settings::copy(&stage.clone, &others[others.len() - 1].clone).map_err(|e| format!("{folder}: {e}"))?;
                 }
-                self.registry.vacant(&app.id, &app.name)?;
-                let _hold = self.clones.hold(format!("app {}", app.id), "That app is being installed already.")?;
-                let home = self.clones.settle(&stage, &app.id)?;
-                let added = (|| {
-                    let dir = app_folder(&home, folder)?;
-                    self.make(job, &home, &dir, cancel)?;
-                    let origin = Origin {
-                        address: stage.address.clone(),
-                        folder: Some(folder.to_owned()).filter(|f| !f.is_empty()),
-                        follows: stage.follows.clone(),
-                        at: stage.at.clone(),
-                        newer: None, checked: Some(now()), problem: None, before: None,
-                        made: changed(&home, &stage.at.commit).unwrap_or_default(), others: Map::new(),
-                    };
-                    self.registry.add(&dir, Some(origin))
-                })();
-                if added.is_err() {
-                    let _ = remove(&home);
-                    let _ = fs::remove_dir(self.clones.folder.join(&app.id));
+                let id = self.install_one(job, &stage, folder, agreed, cancel)?;
+                let (mut came, mut failed) = (Vec::new(), Vec::new());
+                for (folder, stage) in with.iter().zip(&others) {
+                    match self.install_one(job, stage, folder, agreed, cancel) {
+                        Ok(id) => came.push(id),
+                        Err(e) => failed.push(format!("{}: {e}", plain(folder))),
+                    }
                 }
-                added
-            };
-            let done = install();
-            let _ = remove(&stage.clone);
+                Ok(Installed { id, with: came, failed })
+            })();
+            others.iter().chain([&stage]).for_each(|s| drop(remove(&s.clone)));
             self.events.tell("apps", ());
-            done.map(|id| (id, None))
+            all.map(|done| (done, None))
         })
+    }
+
+    /// Puts one app of a clone in the list, and the clone where it stays.
+    fn install_one(&self, job: &str, stage: &Stage, folder: &str, agreed: bool, cancel: &Cancel) -> Answer<String> {
+        let dir = app_folder(&stage.clone, folder)?;
+        let app = App::load(&dir)?;
+        if within(&app, &dir, &stage.clone).is_none() && !agreed {
+            return Err(format!("{} runs programs on this computer, so someone has to agree first.", app.name));
+        }
+        self.registry.vacant(&app.id, &app.name)?;
+        let _hold = self.clones.hold(format!("app {}", app.id), "That app is being installed already.")?;
+        let home = self.clones.settle(stage, &app.id)?;
+        let added = (|| {
+            let dir = app_folder(&home, folder)?;
+            self.make(job, &home, &dir, cancel)?;
+            let origin = Origin {
+                address: stage.address.clone(),
+                folder: Some(folder.to_owned()).filter(|f| !f.is_empty()),
+                follows: stage.follows.clone(),
+                at: stage.at.clone(),
+                newer: None, checked: Some(now()), problem: None, before: None,
+                made: changed(&home, &stage.at.commit).unwrap_or_default(), others: Map::new(),
+            };
+            self.registry.add(&dir, Some(origin))
+        })();
+        if added.is_err() {
+            let _ = remove(&home);
+            let _ = fs::remove_dir(self.clones.folder.join(&app.id));
+        }
+        added
     }
 
     fn origin(&self, id: &str) -> Answer<(Entry, Origin)> {

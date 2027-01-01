@@ -20,7 +20,7 @@ mod template;
 pub mod versions;
 mod web;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::os::unix::net::UnixStream;
@@ -31,7 +31,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
-use cell_host::{Host, Status, Tools};
+use cell_host::{App, Host, Status, Tools};
 use serde::{Deserialize, Serialize};
 
 pub use access::Access;
@@ -70,6 +70,20 @@ fn usual_logs(data: &Path) -> Answer<PathBuf> {
         return Ok(home()?.join("Library/Logs/cell"));
     }
     Ok(data.join("logs"))
+}
+
+/// What came of starting an app again.
+#[derive(Debug, Default, Serialize)]
+struct Restarted {
+    /// Its extensions that started again with it, by id.
+    with: Vec<String>,
+    /// Those that didn't, and why.
+    failed: Vec<String>,
+}
+
+/// The apps in the list of the Cell with this data, whether it runs or not: id, name and folder.
+pub fn listed(data: &Path) -> Answer<Vec<(String, String, PathBuf)>> {
+    Ok(Registry::load(data.join("apps.json"))?.all().into_iter().map(|e| (e.id, e.name, e.dir)).collect())
 }
 
 /// Writes a file in one step, so that nobody can read half of it.
@@ -149,6 +163,8 @@ pub struct Core {
     kept: AtomicBool,
     login: Login,
     listens: Mutex<Option<SocketAddr>>,
+    /// Apps that a command added, where nobody saw yet what comes with them.
+    unseen: Mutex<HashSet<String>>,
     closed: AtomicBool,
     /// Ends the program, once everything has stopped.
     end: Sender<()>,
@@ -183,6 +199,7 @@ impl Core {
             kept: kept.into(),
             backups: Backups::new(&data, name.as_deref())?,
             listens: Mutex::default(),
+            unseen: Mutex::default(),
             closed: false.into(),
             data, name, store, logs, events, access, login, end,
         };
@@ -240,13 +257,59 @@ impl Core {
         }
     }
 
+    /// The extensions of an app that run now: those that extend it, and those of Cell that come with it.
+    fn along(&self, entry: &Entry) -> Vec<Entry> {
+        let brought = App::load(&entry.dir).map(|app| apps::brings(&app, &entry.dir)).unwrap_or_default();
+        let extends = |id: &str| self.host().app(id).is_some_and(|app| app.extends.as_ref().is_some_and(|e| e.app == entry.id));
+        self.registry.all().into_iter().filter(|e| e.id != entry.id && (self.is_up(&e.id) || self.comes_back(&e.id)) && (extends(&e.id) || brought.contains(&e.id))).collect()
+    }
+
+    /// Starts an app again with the code that's in its folder now, and with it the extensions of it that run. What can't
+    /// be built goes on as it was. The app itself has to be one that can.
+    fn restart(&self, id: &str) -> Answer<Restarted> {
+        let entry = self.registry.find(id)?;
+        let builds = |e: &Entry| {
+            let start = self.start_of(e);
+            self.host().try_build(&start.dir, start.within.as_deref())
+        };
+        builds(&entry).map_err(|e| if self.is_up(id) { format!("{e}\n\nIt goes on as it was.") } else { e })?;
+        let mut done = Restarted::default();
+        let mut with = Vec::new();
+        for extension in self.along(&entry) {
+            match builds(&extension) {
+                Ok(()) => with.push(extension),
+                Err(e) => done.failed.push(format!("{} goes on as it was. {e}", extension.name)),
+            }
+        }
+        let all: Vec<_> = with.iter().chain([&entry]).cloned().collect();
+        self.stop_all(&all);
+        let app = self.run(&entry);
+        for extension in with {
+            match self.run(&extension) {
+                Ok(()) => done.with.push(extension.id),
+                Err(e) => done.failed.push(format!("{} doesn't start. {e}", extension.name)),
+            }
+        }
+        app.map(|()| done)
+    }
+
+    /// The entry of the app that a command names, which is added if it isn't in the list yet.
+    fn listed(&self, dir: &Path) -> Answer<Entry> {
+        let before: HashSet<String> = self.registry.all().into_iter().map(|e| e.id).collect();
+        let entry = self.registry.listed(dir)?;
+        if !before.contains(&entry.id) {
+            self.unseen.lock().unwrap().insert(entry.id.clone());
+        }
+        Ok(entry)
+    }
+
     /// Shows an app to whoever watches, and starts it if it doesn't run. Adds it to the list first, if it has to.
     fn open(&self, dir: Option<&Path>) -> Answer<Option<String>> {
         let Some(dir) = dir else {
             self.events.tell("given", ());
             return Ok(None);
         };
-        let entry = self.registry.listed(dir)?;
+        let entry = self.listed(dir)?;
         self.events.tell("given", &entry.id);
         if !self.is_up(&entry.id) {
             self.run(&entry)?;

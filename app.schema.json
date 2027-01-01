@@ -20,6 +20,13 @@
       "$ref": "#/$defs/Access",
       "default": "windows"
     },
+    "brings": {
+      "description": "Extensions that come with this app: folders in the app's own, each with an app.json. They're offered when the app\nis added, and each is still an extension of its own.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "build": {
       "description": "What makes the app ready to run after it's fetched from Git, such as `npm ci`. Each line is run by `sh` in the\napp's folder, once whoever installs it agrees. Without this, that's `npm ci` if there is a package-lock.json\nbeside app.json, and nothing otherwise.",
       "type": [

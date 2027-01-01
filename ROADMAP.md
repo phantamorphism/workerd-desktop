@@ -184,6 +184,21 @@ A repository with a list of others is a source in the marketplace.
 **Works when** adding one runs and installs nothing, each app shows what it reaches from its own repository before it's
 installed, a list can't lead to files of whoever adds it, and the last list is still there with no network.
 
+## 20. What a terminal can do
+
+An app's secrets can be set without a window, which a container and an app that runs by itself need.
+
+**Works when** a value that's typed never shows, one from another program arrives whole, neither is in a command, a log or
+a list of processes, and the app has it from its next start, in Cell and by itself.
+
+## 21. An app with its extensions
+
+An app says which extensions come with it, and they're added with it and start again with it.
+
+**Works when** someone who adds an app sees each extension and what it reaches, and can leave it out; from a folder, from
+Git and for an app that a command opens; and one Restart runs the new code of the app and of its extensions, where a
+mistake in the app stops nothing and one in an extension leaves that one running as it was.
+
 ## Next
 
 - **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.

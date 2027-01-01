@@ -18,6 +18,8 @@ cell status                           # what runs, also with the window closed
 cell stop                             # stops all of it
 cell install someone/app              # adds an app from a Git repository, and runs it
 cell update                           # new versions of the apps that came from Git
+cell restart notes                    # runs its new code, and that of its extensions
+cell secret notes AUTHOR              # sets a password or key that an app asks for
 cell backup --to <folder>             # keeps copies of the apps' data there
 ```
 
@@ -164,7 +166,10 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `job`, `bucket`, `queue`,
   `topic`, `secret`, `assets`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
   reach nothing it isn't bound to, apart from the public internet, which `"network": "none"` turns off.
-- **Secrets:** app.json holds their names. The values are in the system's keychain.
+- **Secrets:** app.json holds their names. The values are in the system's keychain. Set them in the app's settings, or
+  from a terminal: `cell secret <app> <name>` asks for the value without showing it, or reads it from another program,
+  as in `cell secret notes KEY < key.txt`. The value is never part of the command, where the shell and other programs
+  could see it. `<app>` can be a folder too, for an app that only runs by itself.
 - **`services`:** native programs that start with the app, such as a vault in Rust. Each answers HTTP
   on a Unix socket: it prints `ready` once it listens, then reads one line from stdin, the only
   process id it should answer. See `examples/notes/vault`.
@@ -455,6 +460,23 @@ The extension says what it adds and binds to what it needs:
 `env.LINES.fetch()` reaches the app's `lines` worker, which finds the caller's id in `x-called-by`.
 The host sets that header, so nobody can claim another's. To see it, run `examples/chat` in the manager, open its
 settings at **Extensions**, install Chat tools from the marketplace and type `/roll 2d6` in the chat.
+
+An app can come with extensions of its own, in folders inside its own:
+
+```json
+"brings": ["extensions/clock", "extensions/weather"]
+```
+
+- **Adding the app** shows them below it, each with what it can reach and a box to leave it out. Those left out, and
+  ones that a later version brings, are at **Extensions** in the app's settings.
+- **Each is still an extension like any other,** with its own process, storage, **Stop** and **Remove**. Removing
+  the app leaves them in the list.
+- **Restart,** or `cell restart <app>`, takes along every extension of the app that runs, wherever it came from, and
+  leaves one that's stopped as it is. All new code is built first. If the app's own can't be, nothing stops.
+- **From Git,** each gets its own copy of the repository and its own `build`, and is updated like the app. So an
+  extension can't rely on files that the app's `build` makes.
+
+A published app and Cloudflare leave them out, as they have no extensions.
 
 ## Extensions of Cell
 

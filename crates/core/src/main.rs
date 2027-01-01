@@ -6,6 +6,8 @@
 //!   cell-core serve-login             the core with no port, as the system starts it when its user logs in
 //!   cell-core install <address> [--yes]   adds an app from a Git repository, and runs it
 //!   cell-core update [app] [--yes]        new versions of the apps that came from Git
+//!   cell-core secret <app> [name] [--delete]   the secrets an app asks for, or the value of one, from the terminal or stdin
+//!   cell-core restart <app>           the app and the extensions of it that run, with the code they have now
 //!   cell-core status | stop
 //!   cell-core check                   says whether this build can start with that data, and changes nothing
 //!   cell-core backup [app] [--to <folder>|<bucket>|off] [--endpoint <address>] [--region <name>] [--every <hours>] [--days <number>]
@@ -13,6 +15,8 @@
 //!   cell-core restore <app> <copy>    puts its data back to how it was then
 //!
 //! The environment has the rest: CELL_DATA, CELL_PORT, CELL_LISTEN, CELL_NAME, CELL_TOKEN, CELL_SECRETS.
+
+mod secret;
 
 use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
@@ -99,6 +103,7 @@ struct Offer {
     reach: Vec<String>,
     secrets: Vec<String>,
     data: bool,
+    with: Vec<Offer>,
 }
 
 fn install(address: &str, yes: bool) -> Answer<()> {
@@ -131,18 +136,38 @@ fn install(address: &str, yes: bool) -> Answer<()> {
     };
     println!("{} {}, from {}", plain(&app.name), got.at, got.address);
     say_all("What it does and can reach:", &app.reach);
-    if app.data {
-        println!("An app with the same id, {}, left data here. This one gets it, and the secrets saved for it.", app.id);
+    let nothing = ["Nothing outside the app".to_owned()];
+    let had = |o: &Offer| {
+        if o.data {
+            println!("An app with the same id, {}, left data here. This one gets it, and the secrets saved for it.", o.id);
+        }
+    };
+    had(app);
+    // Those that are here already stay as they are.
+    let here: Vec<Value> = core.ask("apps", json!({}))?;
+    let with: Vec<_> = app.with.iter().filter(|w| !here.iter().any(|a| a["id"] == w.id.as_str())).collect();
+    for w in &with {
+        say_all(&format!("It comes with {}, which does and can reach:", plain(&w.name)), if w.reach.is_empty() { &nothing } else { &w.reach });
+        had(w);
     }
-    if !agrees("Install it?", yes).inspect_err(|_| drop(drop_it()))? {
+    if !agrees(if with.is_empty() { "Install it?" } else { "Install it, with what it comes with?" }, yes).inspect_err(|_| drop(drop_it()))? {
         return drop_it();
     }
-    let id: String = core.ask("git_install", json!({ "job": job, "folder": app.folder, "agreed": true }))?;
+    let done: Value = core.ask("git_install", json!({ "job": job, "folder": app.folder, "agreed": true, "with": with.iter().map(|w| &w.folder).collect::<Vec<_>>() }))?;
+    let id = done["id"].as_str().unwrap_or_default();
+    for failed in done["failed"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        eprintln!("This one couldn't be installed. {failed}");
+    }
+    for other in done["with"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        if let Err(e) = core.ask::<Value>("start", json!({ "id": other })) {
+            eprintln!("{other} is installed, and didn't start. {e}");
+        }
+    }
     if !app.secrets.is_empty() {
         println!("{} is installed. It asks for secrets, so fill them in before you start it, in its settings in Cell.", app.name);
         return status();
     }
-    let dir: Value = core.ask::<Vec<Value>>("apps", json!({}))?.into_iter().find(|a| a["id"] == id.as_str()).map(|a| a["dir"].clone()).unwrap_or_default();
+    let dir: Value = core.ask::<Vec<Value>>("apps", json!({}))?.into_iter().find(|a| a["id"] == id).map(|a| a["dir"].clone()).unwrap_or_default();
     core.ask::<Value>("open", json!({ "dir": dir })).map_err(|e| format!("{} is installed, and didn't start. {e}", app.name))?;
     println!("{} is installed, and runs.", app.name);
     status()
@@ -205,6 +230,17 @@ fn update(named: Option<&str>, yes: bool) -> Answer<()> {
         }
     }
     if failed { Err("Not all of it worked.".into()) } else { Ok(()) }
+}
+
+/// An app again with the code that's in its folder now, and the extensions of it that run.
+fn restart(named: &str) -> Answer<()> {
+    let core = Client::find(&data_folder()?).ok_or("Cell isn't running. Start it with `cell` or `cell start`")?;
+    let (id, name) = find(&core, named)?;
+    let done: Value = core.ask("restart", json!({ "id": id }))?;
+    let with: Vec<_> = done["with"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    println!("{name} runs with the code that's in its folder now{}.", if with.is_empty() { String::new() } else { format!(", and so do {}", with.join(", ")) });
+    let failed: Vec<_> = done["failed"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("\n")) }
 }
 
 fn status() -> Answer<()> {
@@ -360,28 +396,7 @@ fn keys() -> Answer<Option<Value>> {
     if id.is_empty() {
         return Ok(None);
     }
-    eprint!("Secret access key (it doesn't show): ");
-    // Ctrl-C waits until the terminal shows what's typed again.
-    // SAFETY: plain system calls on structs that live here, for this process's own terminal and its one thread.
-    let (before, interrupt) = unsafe {
-        let mut interrupt: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&raw mut interrupt);
-        libc::sigaddset(&raw mut interrupt, libc::SIGINT);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const interrupt, std::ptr::null_mut());
-        let mut t: libc::termios = std::mem::zeroed();
-        libc::tcgetattr(0, &raw mut t);
-        let hidden = libc::termios { c_lflag: t.c_lflag & !libc::ECHO, ..t };
-        libc::tcsetattr(0, libc::TCSANOW, &raw const hidden);
-        (t, interrupt)
-    };
-    let secret = line();
-    // SAFETY: as above.
-    unsafe {
-        libc::tcsetattr(0, libc::TCSANOW, &raw const before);
-        eprintln!();
-        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const interrupt, std::ptr::null_mut());
-    }
-    Ok(Some(json!({ "id": id, "secret": secret? })))
+    Ok(Some(json!({ "id": id, "secret": secret::typed("Secret access key (it doesn't show): ")?.trim() })))
 }
 
 fn backup(args: &[String]) -> Answer<()> {
@@ -520,13 +535,23 @@ fn main() -> ExitCode {
         ("start", _) => start(&apps),
         ("install", _) if words.len() == 1 => install(&words[0], yes),
         ("update", _) if words.len() < 2 => update(words.first().map(String::as_str), yes),
+        ("secret", _) => {
+            let delete = words.iter().position(|w| w == "--delete").map(|i| words.remove(i)).is_some();
+            match &words[..] {
+                [app] if !delete => secret::run(app, None, false),
+                [app, name] => secret::run(app, Some(name), delete),
+                // It may be the value, so it isn't said again.
+                _ => Err("Give an app, or an app and a secret's name. The value isn't part of the command: it's asked for, or read from stdin.".into()),
+            }
+        }
+        ("restart", [_]) => restart(&words[0]),
         ("status", []) => status(),
         ("stop", []) => stop(),
         ("check", []) => data_folder().and_then(|data| cell_core::check(&data)),
         ("backup", _) => backup(&words),
         ("copies", [_]) => copies(&words[0]),
         ("restore", [_, _]) => restore(&words[0], &words[1]),
-        _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, install <address>, update [app], status, stop, check, backup, copies <app>, or restore <app> <copy>".into()),
+        _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, install <address>, update [app], secret <app> [name], restart <app>, status, stop, check, backup, copies <app>, or restore <app> <copy>".into()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

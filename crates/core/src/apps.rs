@@ -234,6 +234,35 @@ pub struct Found {
     /// Whether anything on this computer can call it.
     open: bool,
     secrets: Vec<String>,
+    /// The extensions that come with it.
+    pub brings: Vec<Brought>,
+    /// Those of them that can't be used, and why.
+    brings_broken: Vec<String>,
+}
+
+/// An extension that comes with an app.
+#[derive(Serialize)]
+pub struct Brought {
+    /// Where in the app's folder it is.
+    pub folder: String,
+    #[serde(flatten)]
+    pub found: Found,
+}
+
+/// The folder of an extension that comes with the app in `dir`. A link may not lead out of the app's folder.
+fn brought(app: &App, dir: &Path, folder: &str) -> Answer<PathBuf> {
+    let at = dir.join(folder).canonicalize().map_err(|e| format!("{folder}: {e}"))?;
+    if !at.starts_with(dir) || at == dir {
+        return Err(format!("{folder} isn't a folder inside the app's"));
+    }
+    let own = App::load(&at).map_err(|e| format!("{folder}: {e}"))?;
+    let extends = own.extends.as_ref().is_some_and(|e| e.app == app.id);
+    if extends || (own.extends.is_none() && !own.kinds.is_empty()) { Ok(at) } else { Err(format!("{folder}: {} isn't an extension of {}", own.name, app.name)) }
+}
+
+/// The ids of the extensions that come with an app, without those that can't be used.
+pub fn brings(app: &App, dir: &Path) -> Vec<String> {
+    app.brings.iter().filter_map(|folder| App::load(&brought(app, dir, folder).ok()?).ok()).map(|own| own.id).collect()
 }
 
 /// Text from someone else's app.json, with nothing in it that could hide or turn round what's beside it.
@@ -245,9 +274,23 @@ pub fn plain(text: &str) -> String {
 pub fn look(dir: &Path) -> Answer<Found> {
     let dir = folder(dir)?;
     let app = App::load(&dir)?;
+    let (mut with, mut broken) = (Vec::new(), Vec::new());
+    for folder in &app.brings {
+        // What comes with an extension of its own isn't looked at, so this ends.
+        match brought(&app, &dir, folder).and_then(|at| Ok(found(at.clone(), App::load(&at)?))) {
+            Ok(found) => with.push(Brought { folder: folder.clone(), found }),
+            Err(e) => broken.push(plain(&e)),
+        }
+    }
+    Ok(Found { brings: with, brings_broken: broken, ..found(dir, app) })
+}
+
+fn found(dir: PathBuf, app: App) -> Found {
     let has = |n| app.workers.values().any(|w| w.network == n);
-    Ok(Found {
+    Found {
         dir,
+        brings: Vec::new(),
+        brings_broken: Vec::new(),
         description: app.description.clone(),
         version: app.version.clone(),
         windows: !app.windows.is_empty(),
@@ -260,7 +303,7 @@ pub fn look(dir: &Path) -> Answer<Found> {
         open: app.access == Access::Local,
         secrets: app.secrets(),
         links: Links::of(app),
-    })
+    }
 }
 
 /// What's wrong with an app.json, if anything.
