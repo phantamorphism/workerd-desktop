@@ -1,8 +1,10 @@
 // The manager's own settings. Each change is saved as it's made.
+import * as backups from "./backups.js";
 import { $, ask, bar, button, bytes, check, code, desktop, facts, field, folderForm, h, invoke, problem, title } from "./dom.js";
 
-let now = null, notice = null;
-export const load = async () => { now = await invoke("settings"); };
+/** `all` gives the apps, and `told` runs when something changed that the side shows. */
+let now = null, notice = null, all = () => [], told = () => {};
+export const load = async () => { [now] = await Promise.all([invoke("settings"), backups.load()]); };
 
 async function change(edit) {
   notice = null;
@@ -15,6 +17,7 @@ async function change(edit) {
 async function again() {
   await load();
   $("settings")?.replaceWith(column());
+  told();
 }
 
 const tell = async (what) => { try { notice = null; await what(); } catch (e) { notice = String(e); } await again(); };
@@ -54,6 +57,7 @@ function column() {
           title: "Move the storage back?", say: "It goes to the usual folder. Every app stops while its data moves, and those that run now start again.", yes: "Move back",
           then: () => tell(async () => { await moved(await moveStorage(null)); }),
         })))),
+    part("Backups", "Copies of every app's data, somewhere else.", backups.part(all(), tell)),
     part("Logs", "What apps print, one file for each app.",
       yesOrNo("saveLogs", "Save what apps print"),
       s.saveLogs && folder("logs", now.logs, bytes(now.logsBytes),
@@ -79,4 +83,7 @@ function column() {
       facts(["Version", now.workerdVersion.replace(/^workerd /, "") || "It doesn't say"], ["Program", code(now.workerd)])));
 }
 
-export const draw = () => [bar(title("Settings")), h("div", { id: "scroll" }, column())];
+export function draw(apps, then) {
+  [all, told] = [apps, then];
+  return [bar(title("Settings")), h("div", { id: "scroll" }, column())];
+}

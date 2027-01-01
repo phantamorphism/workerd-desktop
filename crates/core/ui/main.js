@@ -1,4 +1,5 @@
 import * as art from "./art.js";
+import * as backups from "./backups.js";
 import { choose, opened, reopen } from "./choose.js";
 import * as cfg from "./config.js";
 import { $, ask, bar, button, bytes, check, closeDialog, code, crumb, desktop, dialog, empty, facts, field, folderForm, glyph, h, icon, invoke, listen, oneOf, problem, title } from "./dom.js";
@@ -9,14 +10,14 @@ import * as settings from "./settings.js";
 import * as view from "./view.js";
 
 /** The settings of one app. */
-const TABS = { workers: "Workers", windows: "Windows", services: "Programs", queues: "Queues", extensions: "Extensions", secrets: "Secrets", storage: "Storage", logs: "Logs", file: "app.json" };
+const TABS = { workers: "Workers", windows: "Windows", services: "Programs", queues: "Queues", extensions: "Extensions", secrets: "Secrets", storage: "Storage", backups: "Backups", logs: "Logs", file: "app.json" };
 let apps = [], memory = {}, current = null, tab = "workers";
 /** Whether the settings of the current app show, in place of the app. */
 let setup = false;
 /** Whether the sidebar is only a strip of icons. */
 let folded = false;
 /** What isn't about one app has the whole of the main part. Each has load() and draw(). */
-const PAGES = { market: { load: market.load, draw: () => market.draw(shop) }, settings };
+const PAGES = { market: { load: market.load, draw: () => market.draw(shop) }, settings: { load: settings.load, draw: () => settings.draw(() => apps, renderSide) } };
 let page = null;
 /** What the core says about itself. */
 let hello = {};
@@ -76,6 +77,7 @@ async function enter() {
 /** The settings of the current app, and back to the app. */
 async function settle(which = tab) {
   [setup, tab] = [true, which];
+  backups.forget();
   await enter();
   render();
 }
@@ -95,6 +97,7 @@ async function refreshTab() {
     if (tab === "services") doc.jobs = await invoke("jobs", { id: current });
     if (tab === "queues") doc.queues = await invoke("queues", { id: current });
     if (tab === "storage") doc.storage = await invoke("storage", { id: current });
+    if (tab === "backups") backups.look(current, renderBackups);
   } catch (e) { doc.notice = String(e); }
 }
 
@@ -330,6 +333,15 @@ async function renderInside() {
   for (const el of document.querySelectorAll(".inside")) el.replaceWith(queues.inside(el.dataset.kind, el.dataset.name, about()));
 }
 
+/** Leaves the rest of the page alone, so what's being typed there stays. */
+function renderBackups() {
+  if (waits(renderBackups)) return;
+  renderSide();
+  const at = $("backups");
+  if (at?.dataset.app === current) keepFocus($("scroll"), () => at.replaceWith(backups.draw(open.get(current).app, aboutBackups())));
+}
+const aboutBackups = () => ({ id: current, when, draw: renderBackups, settings: () => turnTo("settings") });
+
 const views = {
   workers: (app) => [
     h("section", {}, h("div", { class: "grid" },
@@ -443,6 +455,8 @@ const views = {
       kept,
     ] : [h("p", {}, "This app stores nothing: it has no Durable Object classes, buckets, queues or jobs.")];
   },
+
+  backups: (app) => [backups.draw(app, aboutBackups())],
 };
 
 const many = (n, what) => `${n}\u00a0${what}${n === 1 ? "" : "s"}`;
@@ -512,11 +526,12 @@ function renderSide() {
   if (waits(renderSide)) return;
   const row = (a) => h("li", {}, h("button", { type: "button", class: `ui-item ${a.status.state}${hosted(a) ? " extension" : ""}`, "aria-current": !page && a.id === current, "data-app": a.id, "data-key": `app/${a.id}`, title: says(a), onclick: () => visit(a.id) },
     art.keep("side", a), h("span", { class: "ui-item-text" }, a.name), view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && icon("out"), h("small", { "data-memory": a.id }), dot(a)));
-  const go = (name, drawing, label) => h("li", {}, h("button", { type: "button", class: "ui-item", "data-page": name, "data-key": `page/${name}`, "aria-current": page === name, title: label, onclick: () => turnTo(name) }, icon(drawing), h("span", { class: "ui-item-text" }, label)));
+  const behind = backups.late(apps).length > 0 && "Some backups fail";
+  const go = (name, drawing, label, wrong) => h("li", {}, h("button", { type: "button", class: "ui-item", "data-page": name, "data-key": `page/${name}`, "aria-current": page === name, title: [label, wrong].filter(Boolean).join(" · "), onclick: () => turnTo(name) }, icon(drawing), h("span", { class: "ui-item-text" }, label), wrong && h("i", { class: "ui-dot ui-is-wait", role: "img", "aria-label": wrong })));
   keepFocus($("side"), () => $("side").replaceChildren(
     h("header", {}, h("h1", { class: "ui-title ui-grow ui-wide" }, hello.name ?? "Cell"), glyph("plus", "Add app", () => addDialog()), glyph("side", folded ? "Open the sidebar" : "Fold the sidebar", null, { "data-ui-fold": "", "data-key": "fold" })),
     h("nav", { "aria-label": "Apps" }, h("ul", { class: "ui-list" }, nested().map(row))),
-    h("footer", {}, h("small", { id: "total", class: "ui-wide" }), h("ul", { class: "ui-list" }, go("market", "shop", "Marketplace"), go("settings", "gear", "Settings")))));
+    h("footer", {}, h("small", { id: "total", class: "ui-wide" }), h("ul", { class: "ui-list" }, go("market", "shop", "Marketplace"), go("settings", "gear", "Settings", behind)))));
   renderMemory();
 }
 
@@ -753,6 +768,12 @@ await listen("windows", async () => {
   await view.load();
   renderStatus();
 });
+// A backup starts or ends.
+await listen("backup", async ({ payload: id }) => {
+  if (!page && setup && tab === "backups" && id === current) return backups.look(id, renderBackups);
+  await backups.load();
+  if (!waits(renderSide)) renderSide();
+});
 /** An app asks for one of its windows, and it's inside. */
 await listen("wanted", async ({ payload: [id, name] }) => {
   await view.load();
@@ -775,6 +796,8 @@ setInterval(async () => {
 }, 3000);
 // A queue changes all the time, so this looks rather than listens.
 setInterval(() => { if (setup && !page && ["queues", "services"].includes(tab) && running(current) && !held) renderInside(); }, 1500);
+// How far a backup is.
+setInterval(() => { if (setup && !page && tab === "backups" && backups.busy(current)) backups.look(current, renderBackups); }, 1500);
 // Someone may have edited the file elsewhere.
 window.addEventListener("focus", async () => {
   const id = current, doc = open.get(id);
@@ -785,6 +808,7 @@ window.addEventListener("focus", async () => {
 hello = await invoke("hello");
 if (hello.name) document.title = `${hello.name} · Cell`;
 await refresh();
+await backups.load();
 $("shell").folded = folded = await invoke("folded");
 memory = await invoke("memory");
 await view.load();
