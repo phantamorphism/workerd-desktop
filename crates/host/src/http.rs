@@ -138,6 +138,12 @@ impl Head {
         Body { from, left: self.get("content-length").and_then(|l| l.parse().ok()).unwrap_or(0), chunked: self.is_chunked(), first: true }
     }
 
+    /// The body of a caller that says how it ends, in `cell-end`. See [`Whole`].
+    pub fn whole<R: BufRead>(&self, from: R) -> Result<Whole<Body<R>>, String> {
+        let end = self.get("cell-end").filter(|e| !e.is_empty()).ok_or("no such call")?;
+        Ok(Whole { from: self.stream(from), end: end.into(), held: Vec::new(), over: false })
+    }
+
     /// The body, which has to be this long at most.
     pub fn body(&self, from: impl Read, most: u64) -> io::Result<Vec<u8>> {
         let length = self.get("content-length").and_then(|l| l.parse().ok()).unwrap_or(0);
@@ -182,6 +188,36 @@ impl<R: BufRead> Read for Body<R> {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         self.left -= n as u64;
+        Ok(n)
+    }
+}
+
+/// A body that ends with a certain word. workerd ends the body of a stream that broke off like any other, so without that
+/// word it was cut off, and that's an error.
+pub struct Whole<R> {
+    from: R,
+    end: Vec<u8>,
+    /// What came, with what may be the start of the end.
+    held: Vec<u8>,
+    over: bool,
+}
+
+impl<R: Read> Read for Whole<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        while !self.over && self.held.len() <= self.end.len() {
+            let mut piece = vec![0; 1 << 18];
+            match self.from.read(&mut piece)? {
+                0 if self.held == self.end => self.over = true,
+                0 => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "what was to be written broke off")),
+                n => self.held.extend_from_slice(&piece[..n]),
+            }
+        }
+        if self.over {
+            return Ok(0);
+        }
+        let n = into.len().min(self.held.len() - self.end.len());
+        into[..n].copy_from_slice(&self.held[..n]);
+        self.held.drain(..n);
         Ok(n)
     }
 }
@@ -319,6 +355,32 @@ fn hang_up(s: &TcpStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_that_says_how_it_ends_is_cut_off_without_that() {
+        /// Gives a few bytes at a time.
+        struct Slow<'a>(&'a [u8], usize);
+        impl Read for Slow<'_> {
+            fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+                let n = self.1.min(into.len()).min(self.0.len());
+                into[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        for step in [1, 2, 3, 5, 100] {
+            let read = |text: &str| {
+                let mut all = String::new();
+                Whole { from: Slow(text.as_bytes(), step), end: b"END".into(), held: Vec::new(), over: false }.read_to_string(&mut all).map(|_| all).map_err(|e| e.kind())
+            };
+            assert_eq!((read("helloEND").unwrap(), read("END").unwrap(), read("ENDENENDEND").unwrap()), ("hello".into(), String::new(), "ENDENEND".into()));
+            for cut in ["", "hello", "helloEN", "helloENDx"] {
+                assert_eq!(read(cut).unwrap_err(), io::ErrorKind::UnexpectedEof, "{cut} by {step}");
+            }
+        }
+        let head = |lines: &str| Head::read(&mut format!("PUT / HTTP/1.1\r\n{lines}\r\n").as_bytes()).unwrap();
+        assert!(head("").whole(io::empty()).is_err() && head("Cell-End: \r\n").whole(io::empty()).is_err() && head("Cell-End: x\r\n").whole(io::empty()).is_ok());
+    }
 
     #[test]
     fn a_body_comes_in_whole_or_not_at_all() {

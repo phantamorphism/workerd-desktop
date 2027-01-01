@@ -37,6 +37,10 @@ try {
   const big = await create("WORK", { stream: { name: "big.bin", chunks: 40 }, args: ["wait", "0"] });
   check("a large file streams in", (await ask("WORK", "files", big)).find((f) => f.name === "big.bin")?.size === 40 * 1024 * 1024);
   check("and out", (await (await w.get(`/WORK/file/${big}/big.bin`)).arrayBuffer()).byteLength === 40 * 1024 * 1024);
+  r = await create("WORK", { id: "broken", broken: true, args: ["env"] });
+  check("a file that breaks off on its way in says why, and its job never runs", /the download stopped/.test(r.threw) && /no run called broken/.test((await ask("WORK", "status", "broken")).threw) && !existsSync(join(runs("work"), "broken")), JSON.stringify(r));
+  const empty = await create("WORK", { files: { "none.txt": "" }, args: ["env"] });
+  check("one with nothing in it is a file", (await ask("WORK", "files", empty)).find((f) => f.name === "none.txt")?.size === 0);
   const escapes = await Promise.all(["../run.json", "/etc/passwd", "a/../../x", "."].map((name) => create("WORK", { files: { [name]: "x" } })));
   check("no file goes outside that folder", escapes.every((e) => /isn't the name of a file/.test(e.threw)), escapes.map((e) => e.threw).join(" | "));
   r = await done("WORK", { args: ["link"] });
