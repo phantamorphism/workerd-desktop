@@ -266,6 +266,9 @@ pub struct Worker {
     /// The script. A worker with `assets` can do without one: then it only serves those files.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub main: String,
+    /// Whether `main` is one file that's ready to run, made by another tool such as Wrangler. Cell then leaves it as it is.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub bundled: bool,
     /// A folder of files to serve, such as pages with their scripts, pictures and fonts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<Assets>,
@@ -741,6 +744,13 @@ impl App {
         self.workers.values().any(|w| w.bindings.values().any(|b| matches!(b, Binding::Windows(_))))
     }
 
+    /// Whether a worker gets Node's modules.
+    pub(crate) fn has_node(&self, w: &Worker) -> bool {
+        let says = |flag: &str| w.compatibility_flags.iter().any(|f| f == flag);
+        // workerd has them without a flag from this date on.
+        says("nodejs_compat") || says("nodejs_compat_v2") || (self.compatibility_date.as_str() >= "2026-08-04" && !says("no_nodejs_compat"))
+    }
+
     /// Whether it can run code that isn't in its folder.
     pub fn loads_code(&self) -> bool {
         self.bound().any(|b| matches!(b, Binding::Loader(_)))
@@ -1127,7 +1137,7 @@ impl App {
             }
         }
         if w.main.is_empty() {
-            let uses = [("objects", w.objects.is_empty()), ("bindings", w.bindings.is_empty()), ("schedules", w.schedules.is_empty())];
+            let uses = [("bundled", !w.bundled), ("objects", w.objects.is_empty()), ("bindings", w.bindings.is_empty()), ("schedules", w.schedules.is_empty())];
             if w.assets.is_none() {
                 return err(format!("{at}.main"), "name the worker's script".into());
             }

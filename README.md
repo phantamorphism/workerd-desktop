@@ -233,7 +233,9 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
 ```
 
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
-  `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports, which can have
+  `import page from "./page.html"` work. Packages get Node's modules, as `events` or as `node:events`, with the flag
+  `nodejs_compat` or a `compatibilityDate` from 2026-08-04 on. If another tool has made one file of it already, such as
+  `wrangler deploy --dry-run --outdir dist`, `"bundled": true` runs that as it is. `objects` lists the Durable Object classes a worker exports, which can have
   [containers](#containers), and `assets` a [folder of files](#a-folder-of-files) that it serves.
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `job`, `bucket`, `queue`,
   `topic`, `secret`, `assets`, `loader`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can

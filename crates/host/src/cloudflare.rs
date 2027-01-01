@@ -96,7 +96,7 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
             return Err(format!("{FILE}, services.{name}: a native program or a container of its own can't run there. Add \"cloudflare\", a worker that takes its place"));
         };
         let script_name = script(name);
-        build::bundle(esbuild, dir, &w.main, &out.join(format!("{script_name}.js")), None)?;
+        build::bundle(esbuild, &app, w, dir, &out.join(format!("{script_name}.js")), None)?;
         add(script_name.clone(), config(&app, name, w, &script_name, &script, &host))?;
         notes.push(format!("{} answers in place of the native service {name}.", w.main));
     }
