@@ -30,7 +30,7 @@ function signIn() {
     localStorage.setItem(KEY, input.value.trim().split("#").at(-1));
     location.reload();
   };
-  instead("Open Cell with its whole address", "It ends in a # and a long code. The command cell status shows it.", h("form", { onsubmit }, input, h("button", { class: "ui-button ui-main" }, "Open")));
+  instead("Open Cell with its whole address", ["It ends in a # and a long code. The command ", h("code", { class: "ui-mono" }, "cell status"), " shows it."], h("form", { onsubmit }, input, h("button", { class: "ui-button ui-main" }, "Open")));
   input.focus();
   // The whole address, pasted over this one, is the same page to a browser.
   addEventListener("hashchange", () => location.reload());
