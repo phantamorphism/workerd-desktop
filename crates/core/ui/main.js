@@ -2,6 +2,7 @@ import * as art from "./art.js";
 import * as backups from "./backups.js";
 import { choose, opened, reopen } from "./choose.js";
 import * as cfg from "./config.js";
+import * as containers from "./containers.js";
 import * as display from "./display.js";
 import { $, ask, bar, button, bytes, check, closeDialog, code, crumb, desktop, dialog, empty, facts, field, folderForm, glyph, h, icon, invoke, listen, oneOf, problem, title } from "./dom.js";
 import * as git from "./git.js";
@@ -12,7 +13,9 @@ import * as settings from "./settings.js";
 import * as view from "./view.js";
 
 /** The settings of one app. */
-const TABS = { workers: "Workers", windows: "Windows", display: "Display", services: "Programs", queues: "Queues", extensions: "Extensions", secrets: "Secrets", storage: "Storage", backups: "Backups", logs: "Logs", file: "app.json" };
+const TABS = { workers: "Workers", windows: "Windows", display: "Display", services: "Programs", queues: "Queues", containers: "Containers", extensions: "Extensions", secrets: "Secrets", storage: "Storage", backups: "Backups", logs: "Logs", file: "app.json" };
+/** What keeps an app that runs from having its containers, by its id. */
+let troubles = {};
 let apps = [], memory = {}, current = null, tab = "workers";
 /** Whether the settings of the current app show, in place of the app. */
 let setup = false;
@@ -41,7 +44,7 @@ const dirty = (doc) => doc.raw !== null ? doc.raw !== doc.base : JSON.stringify(
 
 async function load(id) {
   const old = open.get(id);
-  const doc = { base: "", app: null, raw: null, clean: "", problem: null, notice: old?.notice ?? null, logs: old?.logs ?? [], secrets: {}, typed: old?.typed ?? {}, storage: [], schedules: [], queues: null, jobs: null, blank: new WeakSet() };
+  const doc = { base: "", app: null, raw: null, clean: "", problem: null, notice: old?.notice ?? null, logs: old?.logs ?? [], secrets: {}, typed: old?.typed ?? {}, storage: [], schedules: [], queues: null, jobs: null, containers: null, blank: new WeakSet() };
   open.set(id, doc);
   try {
     doc.base = await invoke("read", { id });
@@ -73,6 +76,7 @@ async function visit(id, name) {
 /** Text that can't be read stays text: the forms would show what was there before it. */
 async function enter() {
   const doc = open.get(current);
+  if (tab === "containers" && !(doc?.app && containers.has(doc.app))) tab = "workers";
   if (doc && !AS_TEXT.includes(tab) && !leaveText(doc)) tab = "file";
   await refreshTab();
 }
@@ -99,6 +103,7 @@ async function refreshTab() {
     if (tab === "workers") doc.schedules = await invoke("schedules", { id: current });
     if (tab === "services") doc.jobs = await invoke("jobs", { id: current });
     if (tab === "queues") doc.queues = await invoke("queues", { id: current });
+    if (tab === "containers") doc.containers = await invoke("containers", { id: current });
     if (tab === "extensions") doc.comes = await invoke("look", { dir: apps.find((a) => a.id === current).dir }).catch(() => null);
     if (tab === "storage") doc.storage = await invoke("storage", { id: current });
     if (tab === "backups") backups.look(current, renderBackups);
@@ -337,10 +342,11 @@ function workerSection(app, name, w) {
     button("Add schedule", () => edit((a) => { const l = (at(a).schedules ??= []); l.push({ cron: ["0 * * * *", "0 6 * * *", "*/15 * * * *"].find((c) => !l.some((s) => s.cron === c)) ?? "" }); }), { class: "add", "aria-label": `Add schedule to ${name}` }),
     h("h4", {}, "Durable Object classes"),
     Object.keys(w.objects ?? {}).length > 0 && h("div", { class: "rows" },
-      head("object", "Class it exports", "Stored under", ""),
+      head("object", "Class it exports", "Stored under", "", ""),
       Object.entries(w.objects).map(([c, o]) => h("div", { class: "row object" },
         input(`${name}/o/${c}`, c, (a, v, el) => { if (!cfg.renameObject(a, name, c, v)) el.value = c; }, { mono: true, "aria-label": `Class ${c}` }),
         code(o.storageKey ?? `${name}.${c}`),
+        o.container ? button("Its container", () => settle("containers"), { class: "ui-plain", "aria-label": `The container of ${c}` }) : button("Add container", async () => { await edit((a) => { at(a).objects[c].container = containers.first(); }); await settle("containers"); }, { class: "ui-plain", "aria-label": `Add a container to ${c}` }),
         removeButton(`class ${c}`, (a) => { delete at(a).objects[c]; })))),
     button("Add class", () => edit((a) => { const o = (at(a).objects ??= {}); o[cfg.free(o, "NewClass")] = {}; }), { class: "add", "aria-label": `Add class to ${name}` }));
 }
@@ -378,6 +384,20 @@ async function renderInside() {
   for (const el of document.querySelectorAll("[data-runs]")) el.replaceWith(jobs.runs(el.dataset.runs, about()));
   for (const el of document.querySelectorAll(".inside")) el.replaceWith(queues.inside(el.dataset.kind, el.dataset.name, about()));
 }
+
+/** What the page about containers needs of this one. */
+const aboutContainers = () => ({ id: current, act: async (id, what) => { await act(id, what); await renderLive(); }, when, ask, input, edit, remove: removeButton });
+async function renderLive() {
+  await refreshTab();
+  $("live")?.replaceWith(containers.live(open.get(current).containers, aboutContainers()));
+}
+async function lookForTroubles() {
+  const was = JSON.stringify(troubles);
+  troubles = apps.some((a) => a.containers) ? await invoke("container_troubles") : {};
+  if (JSON.stringify(troubles) !== was && !page) renderStatus();
+}
+/** Until when the containers of an app that stops can go on, as someone here would say it. */
+const finishing = (id) => { const ms = open.get(id)?.containers?.finishing; return ms ? when(ms) : null; };
 
 /** Leaves the rest of the page alone, so what's being typed there stays. */
 function renderBackups() {
@@ -448,6 +468,8 @@ const views = {
   ],
 
   queues: (app) => queues.draw(app, about()),
+
+  containers: (app, id) => containers.draw(app, open.get(id).containers, aboutContainers()),
 
   extensions: (app, id) => {
     const workers = Object.keys(app.workers), e = app.extends;
@@ -643,7 +665,7 @@ function renderMain() {
       if (AS_TEXT.includes(e.detail.value) || leaveText(doc)) return settle(e.detail.value);
       e.target.selected = tab;
       renderSave();
-    } }, h("div", { role: "tablist", "aria-label": `Settings of ${app.name}` }, Object.entries(TABS).map(([k, t]) => h("button", { value: k, "data-tab": k, "data-key": `tab/${k}` }, t))));
+    } }, h("div", { role: "tablist", "aria-label": `Settings of ${app.name}` }, Object.entries(TABS).filter(([k]) => k !== "containers" || tab === k || (doc.app && containers.has(doc.app))).map(([k, t]) => h("button", { value: k, "data-tab": k, "data-key": `tab/${k}` }, t))));
     $("main").replaceChildren(h("header", { id: "bar" }),
       h("div", { id: "scroll" }, h("div", { class: "column", id: "head" }), h("div", { class: "column", id: "tabrow" }, tabs),
         h("div", { class: `column body${asText ? " fill" : ""}`, "data-part": tab }, (asText ?? views[tab](doc.app, id)).flat(Infinity).filter(Boolean))),
@@ -655,7 +677,7 @@ function renderMain() {
 
 /** What an app's own view can do. */
 const does = {
-  start: launch, act, settings: settle,
+  start: launch, stop, act, settings: settle, finishing,
   /** Draws what a click asked for, and gives that app the keyboard. */
   render: () => { view.wantFocus(); render(); },
 };
@@ -668,18 +690,20 @@ function renderHead() {
   keepFocus($("main"), () => $("bar").replaceWith(bar(art.keep("bar", app), setup
     ? [crumb(app.name, () => visit(id), { "aria-label": `Back to ${app.name}`, "data-key": "back" }), title("Settings")]
     : [title(app.name), h("div", { class: "ui-grow" }, view.strip(app, doc, does)), git.updateButton(app, shop), view.out(app, doc, does)], sliders)));
-  if (!setup) return $("problem").replaceChildren(...[view.covers(app, doc) && problem(doc.notice)].filter(Boolean));
+  if (!setup) return $("problem").replaceChildren(...[view.covers(app, doc) && problem(doc.notice), containers.trouble(troubles[id])].filter(Boolean));
   const head = $("head");
   keepFocus(head, () => head.replaceChildren(...[
     h("div", { class: "top" }, h("h1", { class: "ui-head" }, app.name), h("div", { class: "ui-row" },
       running(id) && button("Restart", () => restartAll(id), { disabled: busy(id), title: along(id).length ? `Together with ${along(id).join(", ")}` : null, "data-key": "restart" }),
       running(id) || s.state === "stopping"
-        ? button("Stop", () => stop(id), { disabled: busy(id), "data-key": "stop" })
+        ? button(finishing(id) ? "Stop now" : "Stop", () => stop(id), { disabled: busy(id) && !finishing(id), "data-key": "stop" })
         : button("Start", () => launch(id), { class: "ui-main", disabled: busy(id), "data-key": "start" }),
       git.updateButton(app, shop),
       button("Remove", () => removeDialog(app, () => visit(apps[0]?.id ?? null)), { class: "ui-plain", "data-key": "remove" }))),
     h("p", { class: "where" }, dot(app), h("span", {}, s.state === "running" ? `Running on port ${s.port}` : LABEL[s.state]), h("code", { class: "ui-mono", title: app.dir }, app.git ? `${app.at} · ${git.shortly(app.git.address)}` : app.dir)),
+    finishing(id) && s.state === "stopping" && h("p", { class: "ui-soft" }, `Its containers finish what they're doing first, until ${finishing(id)} at the latest.`),
     problem(wrong(app, doc)),
+    tab !== "containers" && containers.trouble(troubles[id]),
   ].filter(Boolean)));
 }
 
@@ -830,7 +854,7 @@ await listen("status", async ({ payload: [id, s] }) => {
   app.status = s;
   if (id !== current || tab !== "storage") {
     renderStatus();
-    return id === current && ({ workers: renderGoing, queues: renderInside, services: renderInside })[tab]?.();
+    return id === current && ({ workers: renderGoing, queues: renderInside, services: renderInside, containers: renderLive })[tab]?.();
   }
   await refreshTab();
   render();
@@ -853,6 +877,14 @@ await listen("market", async () => {
   whenClear(render);
 });
 await listen("schedules", ({ payload: id }) => id === current && tab === "workers" && renderGoing());
+// An image is ready, Docker came or went, or containers are about to finish.
+await listen("containers", async ({ payload: id }) => {
+  await lookForTroubles();
+  const doc = open.get(id);
+  if (doc) doc.containers = await invoke("containers", { id });
+  if (id === current && !page) renderStatus();
+  if (id === current && tab === "containers") $("live")?.replaceWith(containers.live(doc.containers, aboutContainers()));
+});
 // A window opened, closed, moved or has a new title.
 await listen("windows", async () => {
   await view.load();
@@ -883,9 +915,11 @@ await listen("log", ({ payload: [id, line] }) => {
 setInterval(async () => {
   memory = await invoke("memory");
   renderMemory();
+  await lookForTroubles();
 }, 3000);
 // A queue changes all the time, so this looks rather than listens.
 setInterval(() => { if (setup && !page && ["queues", "services"].includes(tab) && running(current) && !held) renderInside(); }, 1500);
+setInterval(() => { if (setup && !page && tab === "containers" && !held) renderLive(); }, 2000);
 // How far a backup is.
 setInterval(() => { if (setup && !page && tab === "backups" && backups.busy(current)) backups.look(current, renderBackups); }, 1500);
 // Someone may have edited the file elsewhere.
@@ -901,6 +935,7 @@ await refresh();
 await backups.load();
 $("shell").folded = folded = await invoke("folded");
 memory = await invoke("memory");
+troubles = apps.some((a) => a.containers) ? await invoke("container_troubles") : {};
 await view.load();
 /** What comes with an app that a command added, where nobody saw it. */
 async function offerBrought(id) {

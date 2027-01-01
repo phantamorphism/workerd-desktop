@@ -44,7 +44,7 @@ ui-shell:not([data-side=none]) #bar > [data-ui-fold] { display: none } ui-shell:
 #scroll { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; scrollbar-width: thin; scrollbar-color: var(--ui-line) transparent }
 .column { flex: none; width: min(824px, 100%); margin: 0 auto; padding: var(--ui-space-3) var(--ui-space-6) var(--ui-space-6) } .column.wide { width: min(1080px, 100%) }
 .top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-space-3) } .top > .ui-head { flex: 1 1 auto; min-width: 0 }
-.column > .problem { margin-top: var(--ui-space-4) } #problem .problem { margin: 0 var(--ui-space-3) var(--ui-space-3) }
+.column > :is(.problem, .trouble) { margin-top: var(--ui-space-4) } #problem :is(.problem, .trouble) { margin: 0 var(--ui-space-3) var(--ui-space-3) }
 .problem > .ui-grow { white-space: pre-wrap; max-height: 160px; overflow: auto; font: 12px/1.6 var(--ui-mono) }
 section { margin-top: var(--ui-space-6) } section > header { display: flex; align-items: center; gap: var(--ui-space-2); min-height: 28px; margin-bottom: var(--ui-space-3) } section > header > :first-child { flex: 1; min-width: 0 }
 #installed:first-child > :first-child { margin-top: 0 }
@@ -67,9 +67,10 @@ section > header small { color: var(--ui-faint); font-size: var(--ui-size-small)
 .rows { display: grid; gap: 6px } .row { display: grid; gap: 6px; align-items: center } .row > * { min-width: 0 } .row > .ui-only { justify-self: end } .row select.ui-input { width: 100% }
 .row.head { color: var(--ui-faint); font-size: var(--ui-size-small) } .row .ui-input { font-size: var(--ui-size-text) } .row .ui-mono { font-size: 12.5px } .row small { display: block; color: var(--ui-faint) } .row small.ui-bad, .row small .ui-bad { color: var(--ui-bad) }
 .row.binding { grid-template-columns: minmax(110px, 1fr) 150px minmax(130px, 1.4fr) 28px } .row.schedule { grid-template-columns: minmax(100px, 1fr) minmax(150px, 1fr) minmax(190px, 1.7fr) 28px }
-.row.object { grid-template-columns: minmax(130px, 1fr) minmax(180px, 2fr) 28px } .row.secret { grid-template-columns: minmax(110px, 1fr) 56px minmax(140px, 1.5fr) 56px 64px }
+.row.object { grid-template-columns: minmax(130px, 1fr) minmax(130px, 1.4fr) auto 28px } .row.secret { grid-template-columns: minmax(110px, 1fr) 56px minmax(140px, 1.5fr) 56px 64px }
 .row.installed { grid-template-columns: 8px 1fr auto auto; gap: 10px } .row.point { grid-template-columns: minmax(130px, 260px) 28px } .row.offer { grid-template-columns: minmax(130px, 1fr) minmax(130px, 1fr) 28px }
 .row.adds { grid-template-columns: minmax(90px, 1fr) minmax(90px, 1fr) minmax(170px, 3fr) 28px } .rows.adds { margin-top: var(--ui-space-4) }
+.row.image { grid-template-columns: minmax(130px, 1fr) minmax(180px, 2fr) 76px } .row.image > small:last-child { text-align: end } .row.box { grid-template-columns: minmax(130px, 1fr) minmax(110px, 1fr) minmax(110px, 1fr) 28px }
 .row.run { grid-template-columns: minmax(150px, 1fr) minmax(180px, 2fr) 64px } .row > :is(small, span) > small { color: var(--ui-faint) } .runs > small { color: var(--ui-faint) }
 .row.copy { grid-template-columns: minmax(0, 1fr) 72px auto; gap: 10px; padding-block: 2px } .row.copy > small { text-align: end; font-variant-numeric: tabular-nums } .said { margin-bottom: var(--ui-space-3) } .said p { text-wrap: pretty } #backups > .going { padding: 0 } #backups > .problem { margin-bottom: var(--ui-space-3) }
 .going { display: flex; align-items: center; gap: var(--ui-space-2); padding-inline-start: 6px } .going small { flex: 1 }

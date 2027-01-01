@@ -163,8 +163,8 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
 ```
 
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
-  `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports, and `assets`
-  a [folder of files](#a-folder-of-files) that it serves.
+  `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports, which can have
+  [containers](#containers), and `assets` a [folder of files](#a-folder-of-files) that it serves.
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `job`, `bucket`, `queue`,
   `topic`, `secret`, `assets`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
   reach nothing it isn't bound to, apart from the public internet, which `"network": "none"` turns off.
@@ -309,6 +309,50 @@ const text = await (await run.file("text.json")).text();
 
 A `service` runs as long as the app and answers many calls. A job starts for one. The program isn't held back from
 anything that you can reach yourself, just like a service, so the marketplace shows its command before you install it.
+
+## Containers
+
+A Durable Object can have a Linux container of its own, for what a worker can't run: a compiler, a browser, an agent
+with a shell. The code is [Cloudflare's own API](https://developers.cloudflare.com/containers/), also through their library
+`@cloudflare/containers`, so the same app runs there. Here it needs OrbStack, Docker Desktop, Colima or Docker to be
+running.
+
+```json
+"objects": { "Box": { "container": { "image": { "dockerfile": "box/Dockerfile" }, "memory": 1024, "grace": 60 } } }
+```
+
+```ts
+this.ctx.container.start({ enableInternet: false });
+const answer = await this.ctx.container.getTcpPort(8080).fetch("http://box/");
+```
+
+- **`image`** is what it starts. A class with several has `images`, each with a name, and starts `ctx.container.images.<name>`.
+  Each is a Dockerfile, and `context` is the folder that it copies from, if that isn't its own. Cell builds them for this
+  computer's own processor when the app starts, and again when they change.
+- **If Docker isn't running,** the app starts all the same and says so, in its window, its settings and `cell status`. It
+  goes on by itself once Docker is there.
+- **What a container can reach:** never this computer, what runs on it, its network, or another container. With
+  `enableInternet: false` that's everything there is, and otherwise the internet, over TCP. Only a worker with
+  `"network": "all"` has containers that reach your own network. Nobody else can call one, and only its object can.
+- **What it sends over the web can go through the worker,** HTTPS too, which lets the worker answer, change or refuse it:
+  `interceptOutboundHttp()`, `interceptOutboundHttps()`, or `outbound` in the library. That also works for names that
+  don't exist anywhere.
+- **`memory`** in megabytes and **`cpus`** are limits for each container. Without them it can use all there is.
+- **`grace`** is how many seconds containers get to finish when the app stops or gets an update. They hear `SIGTERM` right
+  away, and are ended after that time, or when you press **Stop now**. Without it they end at once, and Quit waits
+  for 10 seconds at most.
+- **`fuse`** lets a container mount file systems of its own. A program that wants to can get out of its container with
+  that, to all that Docker can reach here, your files too. So it's off unless `app.json` says so, and shown before an app
+  is installed. No other privilege can be asked for, and no folder of this computer can be mounted.
+- **Files in a container go when it stops,** as on Cloudflare. `snapshotContainer()` and `snapshotDirectory()` keep them,
+  as images in Docker, until you delete them in the app's settings. Keep what matters in the object's storage: that is
+  in [backups](#backups), and containers and what they saved aren't.
+- **For one piece of work,** start a container with an `entrypoint` and wait for `monitor()`. It gets files and gives them
+  back over a port or `exec()`.
+- **Nothing is left behind:** an app's containers stop with it, also after a crash, and its images go when it's removed.
+  If only its workerd process falls over, they go on and the app finds them again.
+
+The app's settings show all of it under **Containers**. `examples/containers` is an app to try it with.
 
 ## From when you log in
 
@@ -550,6 +594,10 @@ and with the same bundled code, and prints the commands to try and deploy them. 
   queue that comes later, `message.id` isn't a number, and apps can't follow each other's.
 - **Schedules** are Cron Triggers. A run that's missed there stays missed.
 - **Folders of files** are static assets, copied into the project.
+- **Containers** are Cloudflare's, from the same Dockerfiles. Wrangler builds them, for `linux/amd64`, and needs Docker for
+  that. With one `image`, `memory` and `cpus` become the smallest instance that has both, and with
+  several the code says it in `start()`. `grace` and `fuse` do nothing there: Cloudflare
+  gives every container 15 minutes to finish, and lets all of them mount.
 - **Secrets** are Worker secrets with the same names in `env`.
 - **Buckets** are R2 buckets, with the app's id before their name. Make them before the first deploy: the
   commands to do that are printed too.
@@ -635,13 +683,14 @@ window of yours, as `crates/manager` does.
 | `Dockerfile` | The core in a container |
 | `docs` | What a repository needs for Cell to install an app from it |
 | `packages/sdk` | The npm package: the command, and the types that workers import |
-| `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, an extension of Chat, Files, in a bucket, and Shared bucket, an extension of Cell |
+| `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, an extension of Chat, Files, in a bucket, Shared bucket, an extension of Cell, and Boxes, in containers |
 
 ```sh
 npm test                 # the library, against real workerd processes
 npm run test:ui          # the manager and the shell in real windows. Linux only, see test/ui.sh
 npm run test:web         # the manager in Chrome, apps from Git, several cores, and who gets in. No screen and no webview
 npm run test:docker      # two worktrees in two containers, in Chrome
+npm run test:containers  # containers, what they can reach and what's left of them. Needs Docker and Chrome
 npm run test:package     # a published app, away from this repo. Linux only
 npm run test:npm         # the npm packages, installed in an empty project. Linux only
 npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler dev`
@@ -653,6 +702,10 @@ npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler 
 - workerd marks its on-disk storage as experimental, so its version is pinned in `package.json`.
 - Buckets use workerd's own R2, which is experimental as well. A file's name can't have `.` or `..`
   between slashes there, and one part of an upload in parts can be 64 MB at most.
+- Containers run with Docker, so a published app can't have them, and neither can an app while Cell itself is in a
+  container. They have TCP and names, and no other UDP and no IPv6.
+- workerd calls its support for Docker one for development. It needs a system with version 2 of cgroups, which all of today's
+  have: without it a container doesn't start, as its walls wouldn't hold.
 - An extension and its app call each other with `fetch`. WebSockets and RPC don't cross between them.
 - Anything that an extension's workers can reach themselves, such as the internet, is up to its own
   `app.json`. The manager shows it before installing.

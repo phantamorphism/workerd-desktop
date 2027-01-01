@@ -14,14 +14,14 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cell_backup::Why;
-use cell_host::config::{Access, FILE, Network};
+use cell_host::config::{Access, Container, FILE, Network};
+use cell_host::tend::{Cancel, Errand};
 use cell_host::{App, Host, STOPPED, Start, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::apps::{Entry, Found, look, plain};
 use crate::git::{self, Address, At, Follows, apps_in, changed, inside};
-use crate::tend::{Cancel, Errand};
 use crate::{Answer, Core, settings};
 
 /// How long one build step can take.
@@ -271,6 +271,14 @@ fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<Strin
     if !programs.is_empty() {
         all.push(format!("It runs {}. A native program can do anything that you can on this computer", programs.join(", ")));
     }
+    let has = |app: &App, what: fn(&Container) -> bool| app.containers().iter().any(|(_, _, c)| what(c));
+    if has(new, |_| true) && !old_app.is_some_and(|o| has(o, |_| true)) {
+        let kept = if has(new, |c| c.fuse) { "" } else { ". They can't get to your files" };
+        all.push(format!("It runs Linux containers on this computer, with Docker{kept}"));
+    }
+    if has(new, |c| c.fuse) && !old_app.is_some_and(|o| has(o, |c| c.fuse)) {
+        all.push("Its containers can mount folders (FUSE). A program that wants to can get out of one with that, and then reach your files and your network".into());
+    }
     if widest(new) > old_app.map_or(0, widest) {
         all.push(format!("It can reach {}", if widest(new) == 2 { "the internet and your local network" } else { "the public internet" }));
     }
@@ -508,6 +516,8 @@ impl Core {
             let hint = if steps.is_empty() && e.contains("Could not resolve") { format!("\n\nIf it needs packages, its {FILE} has to say how to get them, in \"build\".") } else { String::new() };
             format!("{} can't be built.\n\n{e}{hint}", app.name)
         })?;
+        // The version before it goes on while this takes its time.
+        self.host().build_images(dir, within(&app, dir, clone).as_deref(), cancel, &tell)?;
         // From here on there's nothing that takes long, so nothing to cancel.
         cancel.check()
     }
@@ -544,7 +554,7 @@ impl Core {
     fn install_one(&self, job: &str, stage: &Stage, folder: &str, agreed: bool, cancel: &Cancel) -> Answer<String> {
         let dir = app_folder(&stage.clone, folder)?;
         let app = App::load(&dir)?;
-        if within(&app, &dir, &stage.clone).is_none() && !agreed {
+        if (within(&app, &dir, &stage.clone).is_none() || !app.containers().is_empty()) && !agreed {
             return Err(format!("{} runs programs on this computer, so someone has to agree first.", app.name));
         }
         self.registry.vacant(&app.id, &app.name)?;
@@ -799,6 +809,9 @@ impl Core {
         let busy = format!("{} is being updated. Try again when that's done.", entry.name);
         let _holds = (self.clones.hold(format!("app {id}"), &busy)?, self.clones.hold(format!("start {id}"), &busy)?);
         self.host().stop(id);
+        if App::load(&entry.dir).is_ok_and(|a| !a.containers().is_empty()) {
+            self.host().delete_images(id);
+        }
         let copies = Copies::of(&self.store.storage(), id);
         if copies.whole.exists() && entry.git.as_ref().is_some_and(|g| g.before.is_some()) {
             // A new version was stopped while it was being tried. What stays is the data from before.
@@ -896,6 +909,12 @@ mod tests {
         assert!(grown(Some((&new, here)), (&old, here)).is_empty() && grown(Some((&old, here)), (&old, here)).is_empty());
         assert_eq!(grown(None, (&old, here)).len(), 2);
         assert_eq!(kept_as(&old)[0].1, "web.Room");
+
+        let boxes = |more: &str| app(&format!(r#","workers":{{"web":{{"main":"a.js","objects":{{"Room":{{"container":{{"image":{{"dockerfile":"Dockerfile"}}{more}}}}}}}}}}}"#));
+        let (plain, mounts) = (boxes(""), boxes(r#","fuse":true"#));
+        let said = |old, new| grown(Some((old, here)), (new, here));
+        assert!(said(&old, &plain).iter().any(|s| s.contains("Linux containers")) && !said(&old, &plain).iter().any(|s| s.contains("FUSE")));
+        assert!(said(&plain, &mounts).len() == 1 && said(&plain, &mounts)[0].contains("FUSE") && said(&mounts, &plain).is_empty());
     }
 
     #[test]

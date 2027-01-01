@@ -242,7 +242,7 @@ pub fn run(dir: &Path) -> Answer<()> {
         Event::Log { line, .. } if line.source == "worker" => drop(writeln!(std::io::stdout(), "{}", line.text)),
         Event::Log { line, .. } => eprintln!("{}: {}", line.source, line.text),
         Event::Status { status: Status::Failed { reason, again: None }, .. } => drop(failed.send(Err(reason))),
-        Event::Status { .. } | Event::Schedules { .. } => {}
+        Event::Status { .. } | Event::Schedules { .. } | Event::Containers { .. } => {}
     })?);
     on_signal(move || drop(end.send(Ok(()))));
     let result = (|| {
