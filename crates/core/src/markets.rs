@@ -132,7 +132,7 @@ impl Link {
         // Which part is the branch takes a look at the repository. Mostly it's the first.
         if let Some(tree) = parsed.tree.take() {
             let (at, folder) = tree.split_once('/').map_or((tree.as_str(), None), |(at, folder)| (at, Some(folder)));
-            (parsed.at, parsed.folder) = (Some(at.to_owned()).filter(|_| folder.is_none()), folder.map(str::to_owned));
+            (parsed.at, parsed.folder) = (folder.is_none().then(|| at.to_owned()), folder.map(str::to_owned));
         }
         let usual = || parsed.folder.as_deref().and_then(|f| f.rsplit('/').next()).unwrap_or(name_of(&parsed.url)).to_owned();
         let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(usual);

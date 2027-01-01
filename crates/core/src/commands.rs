@@ -207,7 +207,10 @@ impl Core {
             "market" => say(market::market(store, &self.markets)),
             // Git may take a while, so the job has a name to cancel it by, as with apps.
             "add_market" => with!(args, |job: String, address: String| say(self.add_market(&job, &address)?)),
-            "look_at_market" => with!(args, |address: String| say(self.look_at_market(&address))),
+            "look_at_market" => with!(args, |address: String| {
+                self.look_at_market(&address);
+                say(())
+            }),
             "add_source" => with!(args, |dir: PathBuf| say(market::add_source(&dir, store)?)),
             "remove_source" => with!(args, |source: market::Source| say(market::remove_source(&source, store, &self.markets)?)),
             "icon" => with!(args, |dir: PathBuf| market::read_icon(&dir).map(Reply::Bytes)),
