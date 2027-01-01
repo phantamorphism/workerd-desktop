@@ -29,7 +29,8 @@ const shown = () => (existsSync(opened) ? readFileSync(opened, "utf8").trim().sp
 const clicking = async (w, x0, y0) => { const before = shown().length; x("mousemove", "--window", w, String(x0), String(y0), "click", "1"); await until(() => shown().length > before, 15); await sleep(500); return shown().slice(before).join(); };
 
 /** Each at its place in the page's top row. */
-const LINKS = [["plain", `<a href="${OTHER}/plain"></a>`], ["blank", `<a target="_blank" rel="noreferrer" href="${OTHER}/blank?a=1&b=$(id)#c"></a>`], ["opens", `<button onclick="window.open('${OTHER}/opens')"></button>`], ["many", `<button onclick="for (const n of [1, 2, 3]) window.open('${OTHER}/many' + n)"></button>`], ["cell", `<a target="_blank" href="http://cell.localhost:4400/"></a>`], ["app", `<a target="_blank" href="http://a.b.feature.cell.localhost:4400/"></a>`], ["own", `<a target="_blank" href="/own"></a>`]];
+const link = (to, more = 'target="_blank"') => ["a", `href="${to}" ${more}`], press = (does) => ["button", `onclick="${does}"`];
+const LINKS = [["plain", ...link(`${OTHER}/plain`, "")], ["blank", ...link(`${OTHER}/blank?a=1&b=$(id)#c`)], ["opens", ...press(`window.open('${OTHER}/opens')`)], ["many", ...press(`for (const n of [1, 2, 3]) window.open('${OTHER}/many' + n)`)], ["cell", ...link("http://cell.localhost:4400/")], ["app", ...link("http://a.b.feature.cell.localhost:4400/")], ["own", ...link("/own")]];
 const at = (name) => [LINKS.findIndex(([n]) => n === name) * 62 + 30, 20];
 /** What each of the links opens in a browser, with the page at that place in a window. */
 const follow = async (w, left = 0, top = 0) => {
@@ -40,7 +41,7 @@ const follow = async (w, left = 0, top = 0) => {
 const FOLLOWED = JSON.stringify({ plain: "/plain", blank: "/blank?a=1&b=$(id)#c", opens: "/opens", many: "/many1", cell: "", app: "", own: "" });
 
 const PAGE = `<!doctype html><title>Posts</title><body style="margin:0"><style>.at { position: absolute; top: 0; width: 60px; height: 40px; background: #fc8; border: 0; padding: 0 } iframe { border: 0 }</style>
-${LINKS.map(([name, what], n) => what.replace(">", ` class="at" id="${name}" style="left: ${n * 62}px">${name}`)).join("")}<div id="all" style="position:absolute;top:60px"></div><script>
+${LINKS.map(([name, tag, more], n) => `<${tag} ${more} class="at" id="${name}" style="left: ${n * 62}px">${name}</${tag}>`).join("")}<div id="all" style="position:absolute;top:60px"></div><script>
   setTimeout(() => { open("${OTHER}/unasked"); document.querySelector("#blank").click(); }, 200);
   const born = Math.random(), got = new Set(), all = document.getElementById("all");
   addEventListener("message", (e) => got.add(e.data));
