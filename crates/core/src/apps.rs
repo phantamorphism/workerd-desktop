@@ -191,6 +191,8 @@ pub struct Links {
     containers: bool,
     /// Whether it has a picture of its own.
     icon: bool,
+    /// The paths that others can reach once it's shared. Nothing when it doesn't say.
+    outside: Option<Vec<String>>,
 }
 
 /// A kind of binding that an extension adds, as the list of kinds shows it.
@@ -214,7 +216,7 @@ impl Links {
         let open_offers = app.open_offers().map(str::to_owned).collect();
         let addresses = app.addresses().into_iter().map(str::to_owned).collect();
         let network = Network::widest(app.workers.values().map(|w| &w.network));
-        Self { containers: !app.containers().is_empty(), network, asks, open_offers, addresses, topics, follows, uses, kinds, shares, icon: app.icon.is_some(), frames: app.frames, accepts: app.accepts, extends: app.extends }
+        Self { containers: !app.containers().is_empty(), network, asks, open_offers, addresses, topics, follows, uses, kinds, shares, icon: app.icon.is_some(), frames: app.frames, outside: app.outside, accepts: app.accepts, extends: app.extends }
     }
 }
 

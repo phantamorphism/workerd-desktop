@@ -18,8 +18,9 @@ pub mod cloudflare;
 pub mod config;
 mod cron;
 mod engine;
-mod jobs;
 pub mod http;
+mod jobs;
+pub mod keeper;
 pub mod package;
 mod reach;
 pub mod secrets;
@@ -81,20 +82,18 @@ pub fn init() {
         jobs::keep();
         std::process::exit(0);
     }
+    if keeper::is_keeper(role.as_deref()) {
+        listen_to_signals();
+        keeper::keep(args);
+        std::process::exit(0);
+    }
     if role.as_deref() == Some(OsStr::new(tend::TEND)) {
         std::process::exit(tend::keep(args).into());
     }
     if role.as_deref() != Some(OsStr::new(SUPERVISE)) {
         return;
     }
-    // A program that waits for signals in a thread of its own holds them back elsewhere, and its children start
-    // like that. What runs from here has to hear SIGTERM.
-    // SAFETY: plain system calls on a set that lives here, with no other thread yet.
-    unsafe {
-        let mut none = std::mem::zeroed();
-        libc::sigemptyset(&raw mut none);
-        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const none, std::ptr::null_mut());
-    }
+    listen_to_signals();
     let state = PathBuf::from(args.next().expect("a state folder"));
     let sockets = PathBuf::from(args.next().expect("a folder for sockets"));
     if let Err(e) = supervisor::supervise(&state, &sockets) {
@@ -102,6 +101,17 @@ pub fn init() {
         std::process::exit(1);
     }
     std::process::exit(0);
+}
+
+/// A program that waits for signals in a thread of its own holds them back elsewhere, and its children start
+/// like that. What runs from here has to hear SIGTERM.
+fn listen_to_signals() {
+    // SAFETY: plain system calls on a set that lives here, with no other thread yet.
+    unsafe {
+        let mut none = std::mem::zeroed();
+        libc::sigemptyset(&raw mut none);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const none, std::ptr::null_mut());
+    }
 }
 
 /// The programs that the host starts.
@@ -1331,6 +1341,12 @@ impl Host {
         let apps = self.inner.apps();
         let session = apps.get(id).and_then(|a| a.session.as_ref()).ok_or_else(|| format!("{id} isn't running"))?;
         Ok((port, format!("/.host/open?session={session}&to={}", encode(path))))
+    }
+
+    /// The port of a running app, and the session that lets the host itself through its gate there. Only for
+    /// whoever has checked who is asking.
+    pub fn gate(&self, id: &str) -> Option<(u16, String)> {
+        self.inner.way_to(id)
     }
 
     /// An app's own folder of data. Its Durable Objects are in `objects`, and

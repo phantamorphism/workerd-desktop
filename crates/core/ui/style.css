@@ -19,7 +19,7 @@ ui-shell.covered { --ui-space-2: var(--gap) 0 0; --ui-round-card: var(--round) 0
 #side nav { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--ui-line) transparent }
 #side .ui-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px } #side ui-avatar { --ui-avatar: 20px }
 #side .ui-item { position: relative } #side .extension { padding-inline-start: 36px } #side .extension ui-avatar { --ui-avatar: 16px }
-#side .ui-item > ui-icon[name=out] { width: 13px; height: 13px } #side .stopped ui-avatar { opacity: .55 }
+#side .ui-item > ui-icon:is([name=out], [name=globe]) { width: 13px; height: 13px } #side .stopped ui-avatar { opacity: .55 }
 #side .ui-is-off { display: none } #side footer { padding-top: var(--ui-space-2) } #side .ui-item > ui-icon:first-child { margin: 0 2px }
 #total { display: block; padding: 4px 8px 6px; color: var(--ui-faint); font-size: var(--ui-size-small); font-variant-numeric: tabular-nums } #total:empty { display: none }
 .ui-dot { width: 7px; height: 7px; border: 0; background: var(--ui-mark) }
@@ -27,7 +27,7 @@ ui-shell.covered { --ui-space-2: var(--gap) 0 0; --ui-round-card: var(--round) 0
 [data-side=strip] #side { padding-inline: 8px } [data-side=strip] #side header { flex-direction: column-reverse; padding: 4px 0 8px }
 [data-side=strip] #side .ui-item { min-height: 40px } [data-side=strip] #side ui-avatar { --ui-avatar: 26px }
 [data-side=strip] #side .extension { min-height: 30px; padding: 0 } [data-side=strip] #side .extension ui-avatar { --ui-avatar: 18px }
-[data-side=strip] #side nav { scrollbar-width: none } [data-side=strip] #side .ui-item > ui-icon[name=out] { display: none }
+[data-side=strip] #side nav { scrollbar-width: none } [data-side=strip] #side .ui-item > ui-icon:is([name=out], [name=globe]) { display: none }
 [data-side=strip] #side .ui-item > .ui-dot { position: absolute; inset: auto 5px 5px auto; width: 9px; height: 9px; box-shadow: 0 0 0 2px var(--ui-surface) } [data-side=strip] #side .extension > .ui-dot { inset: auto 9px 4px auto; width: 8px; height: 8px }
 /* A group's name is over its apps. Folded, a line stands for it. */
 #side .group { margin-top: var(--ui-space-3) } #side .group:first-child { margin-top: 0 } #side .group h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -73,6 +73,7 @@ section > header small { color: var(--ui-faint); font-size: var(--ui-size-small)
 .row.adds { grid-template-columns: minmax(90px, 1fr) minmax(90px, 1fr) minmax(170px, 3fr) 28px } .rows.adds { margin-top: var(--ui-space-4) }
 .row.image { grid-template-columns: minmax(130px, 1fr) minmax(180px, 2fr) 76px } .row.image > small:last-child { text-align: end } .row.box { grid-template-columns: minmax(130px, 1fr) minmax(110px, 1fr) minmax(110px, 1fr) 28px }
 .row.run { grid-template-columns: minmax(150px, 1fr) minmax(180px, 2fr) 64px } .row > :is(small, span) > small { color: var(--ui-faint) } .runs > small { color: var(--ui-faint) }
+.row.pass { grid-template-columns: minmax(140px, 1fr) minmax(180px, 1.6fr) 28px; min-height: 40px } .taken { display: flex; align-items: center; gap: var(--ui-space-2); min-width: 0 } .taken > code { min-width: 0; overflow-wrap: anywhere; user-select: all } .sharing { display: grid; gap: var(--ui-space-2); margin-top: var(--ui-space-3) } .sharing .state { display: flex; align-items: center; gap: 7px; min-width: 0; overflow-wrap: anywhere }
 .row.copy { grid-template-columns: minmax(0, 1fr) 72px auto; gap: 10px; padding-block: 2px } .row.copy > small { text-align: end; font-variant-numeric: tabular-nums } .said { margin-bottom: var(--ui-space-3) } .said p { text-wrap: pretty } #backups > .going { padding: 0 } #backups > .problem { margin-bottom: var(--ui-space-3) }
 .going { display: flex; align-items: center; gap: var(--ui-space-2); padding-inline-start: 6px } .going small { flex: 1 }
 .ui-table td > small { display: block; color: var(--ui-faint) } .ui-table td > code { white-space: nowrap } .ui-table .path { width: 45%; padding-inline: var(--ui-space-5) 0 } .ui-table .ui-number { white-space: nowrap } .ui-table .path > code { white-space: normal; color: var(--ui-soft) }

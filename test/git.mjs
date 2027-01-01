@@ -172,6 +172,22 @@ try {
 } catch (e) { check("the middle ran to its end", false, e.stack); }
 
 try {
+  console.log("# A new version of an app that others can reach");
+  const id = "dev.test.out", out = repo("out");
+  out.put({ "app.json": app(id, { outside: ["/a"] }), "web.js": page("1.0.0") }, "v1.0.0");
+  await install(out.bare);
+  out.put({ "app.json": app(id, { outside: ["/a/b", "/c"] }) }, "v1.1.0");
+  check("nobody has to hear what more others could reach, when nobody can", (await lookUpdate(id)).grown.length === 0);
+  await api("make_pass", { id, name: "Claude", days: null });
+  check("once someone can, a new version says it", (await lookUpdate(id)).grown.join() === "From the internet, whoever has a pass can reach /c", (await lookUpdate(id)).grown.join());
+  out.put({ "app.json": app(id, { outside: ["/"] }) }, "v1.2.0");
+  const change = await lookUpdate(id);
+  check("also that it's all of it", change.grown.join().endsWith("can reach /") && /has to agree first/.test((await api("git_update", { job: change.job, id, agreed: false })).error), change.grown.join());
+  await api("forget", { id });
+  check("taking the app off the list ends its passes", (await api("outside")).apps.length === 0 && !readFileSync(join(data, "outside.json"), "utf8").includes(id));
+} catch (e) { check("sharing ran to its end", false, e.stack); }
+
+try {
   console.log("# New versions");
   const id = "dev.test.one", one = repo("one");
   for (let i = 0; i < 100 && (await asks(id)).error; i++) await sleep(100);

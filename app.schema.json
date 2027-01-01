@@ -107,6 +107,16 @@
         "$ref": "#/$defs/Offer"
       }
     },
+    "outside": {
+      "description": "What others can reach when someone shares this app on the internet: paths, each with all that's below it, like\n`/mcp`, and `/` for everything. Without any the app can't be shared. Whoever calls needs a pass either way.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
     "port": {
       "description": "A fixed port. Without one, the app gets a free port and keeps it between runs if it can.",
       "type": [
