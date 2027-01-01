@@ -118,6 +118,7 @@ fn install(address: &str, yes: bool) -> Answer<()> {
         at: String,
         apps: Vec<Offer>,
         broken: Vec<String>,
+        waits: Option<String>,
     }
     // A folder is named from here, and the core is somewhere else.
     let address = if address.starts_with('.') {
@@ -145,6 +146,7 @@ fn install(address: &str, yes: bool) -> Answer<()> {
         return Err(already(same["name"].as_str().unwrap_or(&app.name), same["dir"].as_str().unwrap_or_default(), same["git"]["address"].as_str()));
     }
     println!("{} {}, from {}", plain(&app.name), got.at, got.address);
+    got.waits.iter().for_each(|waits| println!("{waits}"));
     say_all("What it does and can reach:", &app.reach);
     let nothing = ["Nothing outside the app".to_owned()];
     let had = |o: &Offer| {
@@ -189,6 +191,7 @@ fn update(named: Option<&str>, yes: bool) -> Answer<()> {
         name: String,
         at: Option<String>,
         newer: Option<String>,
+        waits: Option<String>,
         large: bool,
         git: Option<Value>,
     }
@@ -216,7 +219,7 @@ fn update(named: Option<&str>, yes: bool) -> Answer<()> {
         if app.newer.is_none() {
             match app.git.as_ref().and_then(|g| g["problem"].as_str()) {
                 Some(problem) => { failed = true; eprintln!("{} {now}: {problem}", app.name) }
-                None => println!("{} {now} is the newest.", app.name),
+                None => println!("{} {now} is the newest{}", app.name, app.waits.map_or(".".into(), |w| format!(" that runs here. {w}"))),
             }
             continue;
         }
@@ -230,7 +233,7 @@ fn update(named: Option<&str>, yes: bool) -> Answer<()> {
                 return core.ask::<Value>("git_drop", json!({ "job": job })).map(drop);
             }
             core.ask::<Value>("git_update", json!({ "job": job, "id": app.id, "agreed": true }))?;
-            println!("{} is at {} now.", app.name, change.to);
+            println!("{} is at {} now.{}", app.name, change.to, app.waits.as_ref().map_or(String::new(), |w| format!(" {w}")));
             Ok(())
         })();
         if let Err(e) = result {

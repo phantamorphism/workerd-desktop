@@ -27,6 +27,7 @@ pub mod sites;
 mod supervisor;
 mod swap;
 pub mod tend;
+pub mod versions;
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;

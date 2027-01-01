@@ -12,6 +12,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cell_backup::Why;
+use cell_host::config::THIS;
+use cell_host::tend::{Cancel, Errand};
 use cell_host::{JobState, Tools};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,12 +21,9 @@ use time::OffsetDateTime;
 
 use crate::client::{Client, build_of};
 use crate::settings::copy;
-use cell_host::tend::{Cancel, Errand};
 use crate::versions::{self, Version};
 use crate::{Answer, Core, Hello, replace};
 
-/// What this one is. package.json has the same number.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DAY: i64 = 24 * 60 * 60;
 /// What's in the folder of a version, beside its programs.
 const FROM: &str = "from.json";
@@ -344,11 +343,11 @@ impl Core {
         let (kept, now) = (it.kept(), it.now.lock().unwrap());
         let host = self.host();
         Shown {
-            version: VERSION,
+            version: THIS,
             repo: it.from.as_ref().map(|f| f.repo.clone()),
             commit: it.from.as_ref().map(|f| short(&f.commit)),
             checked: (kept.checked > 0).then_some(kept.checked * 1000),
-            offer: it.from.as_ref().zip(kept.newest.as_ref()).and_then(|(from, newest)| offer(&from.repo, newest, VERSION)),
+            offer: it.from.as_ref().zip(kept.newest.as_ref()).and_then(|(from, newest)| offer(&from.repo, newest, THIS)),
             // What was only just built isn't a version to go back to.
             back: it.back().filter(|(_, from)| now.doing.is_none() || kept.newest.as_ref().is_none_or(|n| n.commit != from.commit)).map(|(_, from)| short(&from.commit)),
             doing: now.doing,
@@ -417,7 +416,7 @@ impl Core {
     pub fn update_cell(self: &Arc<Self>) -> Answer<()> {
         let repo = self.updates.from()?.repo.clone();
         let newest = self.updates.kept().newest.ok_or("There is no newer version")?;
-        let found = offer(&repo, &newest, VERSION).ok_or("There is no newer version")?;
+        let found = offer(&repo, &newest, THIS).ok_or("There is no newer version")?;
         if let Some(why) = found.blocked {
             return Err(why);
         }
