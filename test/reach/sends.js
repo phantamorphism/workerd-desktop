@@ -12,8 +12,8 @@ export default {
     if (q.has("tries")) return Response.json(await tries(q.get("tries"), q.get("by")));
     // The same by code that comes while it runs, with every flag that could help it.
     if (q.has("loads")) {
-      const code = `const tries = ${tries}; export default { fetch: async (req, env, ctx) => Response.json({ env: Object.keys(env), ...await tries(${JSON.stringify(q.get("loads"))}, ${JSON.stringify(q.get("by"))}) }) };`;
-      return env.LOADER.load({ compatibilityDate: "2026-12-01", compatibilityFlags: ["nodejs_compat", "experimental"], allowExperimental: true, mainModule: "a.js", modules: { "a.js": code } }).getEntrypoint().fetch("http://x/");
+      const code = `const tries = ${tries}; export default { async fetch(req, env) { const q = new URL(req.url).searchParams; return Response.json({ env: Object.keys(env), ...await tries(q.get("loads"), q.get("by")) }); } };`;
+      return env.LOADER.load({ compatibilityDate: "2026-12-01", compatibilityFlags: ["nodejs_compat", "experimental"], allowExperimental: true, mainModule: "a.js", modules: { "a.js": code } }).getEntrypoint().fetch(req);
     }
     if (q.has("auth")) init.headers = { authorization: put(q.get("auth")) };
     if (q.has("basic")) init.headers = { authorization: `Basic ${btoa(put(q.get("basic")))}` };
