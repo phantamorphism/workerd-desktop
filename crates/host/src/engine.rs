@@ -276,8 +276,6 @@ pub struct Shown {
     pub beside: Vec<Beside>,
     pub running: Vec<Box>,
     pub saved: Vec<Box>,
-    /// Until when its containers can finish what they do, in milliseconds since 1970, once the app is told to stop.
-    pub finishing: Option<i64>,
 }
 
 /// One thing that has to be there before a container can start: an image of the app's, or the sidecar.
@@ -308,6 +306,8 @@ struct Run {
     told: Mutex<Option<String>>,
     /// Once it's told to stop: until when its containers can go on.
     finishing: Mutex<Option<i64>>,
+    /// Whether the app still waits for that.
+    waits: AtomicBool,
     /// Someone doesn't want to wait for that.
     hurry: AtomicBool,
     /// The app's own containers, by the names of their services.
@@ -365,7 +365,7 @@ impl Engine {
             beside: app.standing().into_iter().map(|(name, s)| (name.to_owned(), Service::new(s, secrets))).collect(), network: Mutex::default(), doors: Mutex::default(),
             state: self.state.clone(), over: false.into(),
             noted: noted.into(), making: Mutex::default(), changed: Condvar::new(), told: Mutex::default(),
-            finishing: Mutex::default(), hurry: false.into(),
+            finishing: Mutex::default(), waits: false.into(), hurry: false.into(),
         });
         self.runs.lock().unwrap().insert(app.id.clone(), run.clone());
         let (engine, at) = (self.clone(), run.clone());
@@ -443,6 +443,7 @@ impl Engine {
         }).collect();
         let Some(longest) = all.iter().map(|(_, time)| *time).max() else { return };
         *run.finishing.lock().unwrap() = Some(crate::clock::now() + longest.as_millis() as i64);
+        run.waits.store(true, Ordering::SeqCst);
         (self.news)(id);
         for (container, time) in &all {
             let (socket, path) = (docker.socket.clone(), format!("/containers/{container}/stop?t={}", time.as_secs().max(1)));
@@ -457,12 +458,20 @@ impl Engine {
             }
             thread::sleep(Duration::from_millis(200));
         }
+        run.waits.store(false, Ordering::SeqCst);
+        (self.news)(id);
     }
 
-    /// The same for every app, when Cell ends.
-    pub fn finish_all(&self) {
+    /// The same for every app, when Cell ends. Only where someone can see that and choose otherwise, they have all the
+    /// time that app.json gives them.
+    pub fn finish_all(&self, seen: bool) {
         let all: Vec<_> = self.runs.lock().unwrap().keys().cloned().collect();
-        thread::scope(|scope| all.iter().for_each(|id| drop(scope.spawn(move || self.finish(id, Some(LAST))))));
+        thread::scope(|scope| all.iter().for_each(|id| drop(scope.spawn(move || self.finish(id, (!seen).then_some(LAST))))));
+    }
+
+    /// The apps whose containers finish what they do now, and until when they can, in milliseconds since 1970.
+    pub fn finishing(&self) -> Vec<(String, i64)> {
+        self.runs.lock().unwrap().iter().filter(|(_, run)| run.waits.load(Ordering::SeqCst)).filter_map(|(id, run)| Some((id.clone(), (*run.finishing.lock().unwrap())?))).collect()
     }
 
     /// Stops waiting for an app's containers.
@@ -657,11 +666,10 @@ impl Engine {
             Image { worker: i.worker.into(), class: i.class.into(), name: i.name.map(str::to_owned), built }
         });
         let images = images.collect();
-        let finishing = run.as_ref().and_then(|r| *r.finishing.lock().unwrap());
         let trouble = docker.as_ref().err().cloned().or_else(|| failed(run.as_ref()?));
         let beside = self.show_beside(app, run.as_deref(), docker.as_ref().ok());
         let (running, saved) = docker.as_ref().map_or_else(|_| Default::default(), |d| (boxes(d, run.as_ref().map(|r| r.gate.session.as_str())), saved(d, &app.id)));
-        Shown { engine: docker.ok().map(|d| called(&d.socket)), trouble, images, beside, running, saved, finishing }
+        Shown { engine: docker.ok().map(|d| called(&d.socket)), trouble, images, beside, running, saved }
     }
 
     /// Deletes what one of an app's containers was saved as.

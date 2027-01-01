@@ -37,6 +37,13 @@
         "type": "string"
       }
     },
+    "cell": {
+      "description": "The oldest Cell that this runs on, like 0.1.14. An older one says that it needs that version, and neither installs\nthis nor updates to it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "compatibilityDate": {
       "type": "string"
     },
@@ -472,6 +479,19 @@
           "additionalProperties": false,
           "required": [
             "loader"
+          ]
+        },
+        {
+          "description": "What this app is in the middle of, for Cell to wait for before it stops the app: always `true`.",
+          "type": "object",
+          "properties": {
+            "busy": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "busy"
           ]
         },
         {

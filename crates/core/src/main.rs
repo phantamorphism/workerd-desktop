@@ -9,6 +9,7 @@
 //!   cell-core secret <app> [name] [--delete]   the secrets an app asks for, or the value of one, from the terminal or stdin
 //!   cell-core restart <app>           the app and the extensions of it that run, with the code they have now
 //!   cell-core status | stop
+//!   ... --now                         with stop, restart, update and restore: an app that's in the middle of something isn't waited for
 //!   cell-core check                   says whether this build can start with that data, and changes nothing
 //!   cell-core backup [app] [--to <folder>|<bucket>|off] [--endpoint <address>] [--region <name>] [--every <hours>] [--days <number>]
 //!   cell-core copies <app>            the copies of an app's data
@@ -29,6 +30,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use cell_core::client::Client;
+use cell_core::patience::during;
 use cell_core::{Answer, Hello, already, data_folder, serve};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -68,7 +70,7 @@ fn with_job() -> Answer<(Client, String)> {
         }
     });
     let (to, mine) = (core.clone(), job.clone());
-    serve::on_signal(move || {
+    serve::on_signal(|| Ok(()), || {}, move || {
         let _ = to.ask::<Value>("git_drop", json!({ "job": mine }));
         std::process::exit(130);
     });
@@ -118,6 +120,7 @@ fn install(address: &str, yes: bool) -> Answer<()> {
         at: String,
         apps: Vec<Offer>,
         broken: Vec<String>,
+        waits: Option<String>,
     }
     // A folder is named from here, and the core is somewhere else.
     let address = if address.starts_with('.') {
@@ -145,6 +148,7 @@ fn install(address: &str, yes: bool) -> Answer<()> {
         return Err(already(same["name"].as_str().unwrap_or(&app.name), same["dir"].as_str().unwrap_or_default(), same["git"]["address"].as_str()));
     }
     println!("{} {}, from {}", plain(&app.name), got.at, got.address);
+    got.waits.iter().for_each(|waits| println!("{waits}"));
     say_all("What it does and can reach:", &app.reach);
     let nothing = ["Nothing outside the app".to_owned()];
     let had = |o: &Offer| {
@@ -182,13 +186,14 @@ fn install(address: &str, yes: bool) -> Answer<()> {
     status()
 }
 
-fn update(named: Option<&str>, yes: bool) -> Answer<()> {
+fn update(named: Option<&str>, yes: bool, hurry: bool) -> Answer<()> {
     #[derive(Deserialize)]
     struct Listed {
         id: String,
         name: String,
         at: Option<String>,
         newer: Option<String>,
+        waits: Option<String>,
         large: bool,
         git: Option<Value>,
     }
@@ -216,7 +221,7 @@ fn update(named: Option<&str>, yes: bool) -> Answer<()> {
         if app.newer.is_none() {
             match app.git.as_ref().and_then(|g| g["problem"].as_str()) {
                 Some(problem) => { failed = true; eprintln!("{} {now}: {problem}", app.name) }
-                None => println!("{} {now} is the newest.", app.name),
+                None => println!("{} {now} is the newest{}", app.name, app.waits.map_or(".".into(), |w| format!(" that runs here. {w}"))),
             }
             continue;
         }
@@ -229,8 +234,8 @@ fn update(named: Option<&str>, yes: bool) -> Answer<()> {
             if !agrees("Update it?", yes).inspect_err(|_| drop(core.ask::<Value>("git_drop", json!({ "job": job }))))? {
                 return core.ask::<Value>("git_drop", json!({ "job": job })).map(drop);
             }
-            core.ask::<Value>("git_update", json!({ "job": job, "id": app.id, "agreed": true }))?;
-            println!("{} is at {} now.", app.name, change.to);
+            during(&core, hurry, true, || core.ask::<Value>("git_update", json!({ "job": job, "id": app.id, "agreed": true })))?;
+            println!("{} is at {} now.{}", app.name, change.to, app.waits.as_ref().map_or(String::new(), |w| format!(" {w}")));
             Ok(())
         })();
         if let Err(e) = result {
@@ -242,10 +247,10 @@ fn update(named: Option<&str>, yes: bool) -> Answer<()> {
 }
 
 /// An app again with the code that's in its folder now, and the extensions of it that run.
-fn restart(named: &str) -> Answer<()> {
+fn restart(named: &str, now: bool) -> Answer<()> {
     let core = Client::find(&data_folder()?).ok_or("Cell isn't running. Start it with `cell` or `cell start`")?;
     let (id, name) = find(&core, named)?;
-    let done: Value = core.ask("restart", json!({ "id": id }))?;
+    let done: Value = during(&core, now, false, || core.ask("restart", json!({ "id": id })))?;
     let with: Vec<_> = done["with"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     println!("{name} runs with the code that's in its folder now{}.", if with.is_empty() { String::new() } else { format!(", and so do {}", with.join(", ")) });
     let failed: Vec<_> = done["failed"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -393,14 +398,14 @@ fn tunnel(way: Option<&str>, tunnel: Option<&str>) -> Answer<()> {
     shared(&core)
 }
 
-fn stop() -> Answer<()> {
+fn stop(now: bool) -> Answer<()> {
     let data = data_folder()?;
     let Some(core) = Client::find(&data) else {
         println!("Cell isn't running, with the data in {}.", data.display());
         return Ok(());
     };
     let hello: Hello = core.ask("hello", json!({}))?;
-    core.ask::<Value>("quit", json!({}))?;
+    during(&core, now, false, || core.ask::<Value>("quit", json!({ "now": now })))?;
     println!("Cell has stopped{}.", if hello.running.is_empty() { String::new() } else { format!(", and {} with it", many(hello.running.len(), "app")) });
     Ok(())
 }
@@ -608,7 +613,7 @@ fn copies(app: &str) -> Answer<()> {
     Ok(())
 }
 
-fn restore(app: &str, check: &str) -> Answer<()> {
+fn restore(app: &str, check: &str, now: bool) -> Answer<()> {
     let core = core()?;
     let (id, name) = find(&core, app)?;
     let shown: Value = core.ask("backups", json!({ "id": id }))?;
@@ -617,7 +622,7 @@ fn restore(app: &str, check: &str) -> Answer<()> {
     let [copy] = fits[..] else {
         return Err(format!("{check} isn't one of {name}'s backups. `cell copies {id}` lists them"));
     };
-    let done: Value = core.ask("restore", json!({ "id": id, "by": copy["by"], "check": copy["check"] }))?;
+    let done: Value = during(&core, now, false, || core.ask("restore", json!({ "id": id, "by": copy["by"], "check": copy["check"] })))?;
     println!("{name} has its data from {} again.", local(&copy["made"]));
     if let Some(before) = done["before"]["check"].as_str() {
         println!("What it had until now is a backup too: {before}");
@@ -639,7 +644,8 @@ fn main() -> ExitCode {
     cell_host::init();
     let mut args = std::env::args_os().skip(1);
     let command = args.next().unwrap_or_default();
-    let args: Vec<_> = args.collect();
+    let mut args: Vec<_> = args.collect();
+    let now = ["stop", "restart", "update", "restore"].iter().any(|c| command == *c) && args.iter().position(|a| a == "--now").map(|i| args.remove(i)).is_some();
     let mut words: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let git = ["install", "update"].iter().any(|c| command == *c);
     let yes = git && words.iter().position(|w| w == "--yes").map(|i| words.remove(i)).is_some();
@@ -657,7 +663,7 @@ fn main() -> ExitCode {
         ("run", [app]) => serve::run(app),
         ("start", _) => start(&apps),
         ("install", _) if words.len() == 1 => install(&words[0], yes),
-        ("update", _) if words.len() < 2 => update(words.first().map(String::as_str), yes),
+        ("update", _) if words.len() < 2 => update(words.first().map(String::as_str), yes, now),
         ("secret", _) => {
             let delete = words.iter().position(|w| w == "--delete").map(|i| words.remove(i)).is_some();
             match &words[..] {
@@ -667,9 +673,9 @@ fn main() -> ExitCode {
                 _ => Err("Give an app, or an app and a secret's name. The value isn't part of the command: it's asked for, or read from stdin.".into()),
             }
         }
-        ("restart", [_]) => restart(&words[0]),
+        ("restart", [_]) => restart(&words[0], now),
         ("status", []) => status(),
-        ("stop", []) => stop(),
+        ("stop", []) => stop(now),
         ("tunnel", [] | [_] | [_, _]) => tunnel(word(0), word(1)),
         ("share", []) => running().and_then(|core| shared(&core)),
         ("share", [_] | [_, _]) => share(&words[0], word(1)),
@@ -679,7 +685,7 @@ fn main() -> ExitCode {
         ("check", []) => data_folder().and_then(|data| cell_core::check(&data)),
         ("backup", _) => backup(&words),
         ("copies", [_]) => copies(&words[0]),
-        ("restore", [_, _]) => restore(&words[0], &words[1]),
+        ("restore", [_, _]) => restore(&words[0], &words[1], now),
         _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, install <address>, update [app], secret <app> [name], restart <app>, status, stop, check, backup, copies <app>, or restore <app> <copy>".into()),
     };
     match done {
