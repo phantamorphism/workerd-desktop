@@ -38,7 +38,7 @@ fn now() -> i64 {
 }
 
 fn hash(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text))
+    Sha256::digest(text).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// What lets someone in, to one app. The pass itself is shown once, and only its hash is kept.

@@ -40,6 +40,8 @@ export const crumb = (name, go, props) => [button(name, go, { class: "ui-plain c
 export const title = (text) => h("h2", { class: "ui-title" }, text);
 
 /** The space doesn't break, so that a number and its unit stay on one line. */
+/** The size of a download, as its makers say it: in thousands, and with nothing behind the point that doesn't help. */
+export const large = (n) => n < 999.5e3 ? `${Math.max(1, Math.round(n / 1e3))}\u00a0KB` : n < 999.5e6 ? `${Math.round(n / 1e6)}\u00a0MB` : `${(n / 1e9).toFixed(1)}\u00a0GB`;
 export const bytes = (n) => n < 1024 ? `${n}\u00a0B` : n < 1048576 ? `${Math.round(n / 1024)}\u00a0KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)}\u00a0MB` : `${(n / 1073741824).toFixed(1)}\u00a0GB`;
 
 // --- Dialogs ---

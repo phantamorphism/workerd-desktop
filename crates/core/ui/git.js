@@ -1,8 +1,8 @@
 // Apps from Git: installing one by its address, and new versions of those that are here. What takes a while goes
 // on in a dialog that says how far it is.
 import * as art from "./art.js";
-import { button, field, h, icon, invoke, listen } from "./dom.js";
-import { bringing, isExtension, reach } from "./market.js";
+import { button, field, h, icon, invoke, large, listen } from "./dom.js";
+import { bringing, isExtension, reach, runs } from "./market.js";
 
 /** A name for what's under way, to go on with it or to cancel it. */
 const newJob = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -37,17 +37,23 @@ const bad = (text) => {
   return h("div", { class: "ui-stack", role: "alert" }, h("p", { class: "ui-bad" }, first), more && h("pre", { class: "ui-code" }, more));
 };
 
-/** Where the lines go that a job prints. */
+/** Where the lines go that a job prints, and how far a download is. */
 let hears = null;
-await listen("git", ({ payload: { job, line } }) => { if (hears?.job === job) hears.say(line); });
+await listen("git", ({ payload: { job, line, done, total } }) => { if (hears?.job === job) total ? hears.part(done, total) : hears.say(line); });
 
 /** Something that takes a while. `run` gets its name, and what it throws shows here. */
 async function wait({ title, say, job = newJob(), run, then }) {
   const log = h("ui-log", { class: "ui-mono steps", style: { "--ui-gap": "2px" }, label: "What it prints", hidden: true });
   const stop = button("Cancel", () => { stop.disabled = true; drop(job); });
   // The Escape key would only hide it.
-  const form = show(title, { class: "waits", no: false }, say && h("p", {}, say), h("progress", { "aria-label": title }), log, h("footer", {}, stop));
-  hears = { job, say: (line) => {
+  const far = h("progress", { "aria-label": title }), count = h("p", { class: "ui-soft far", hidden: true });
+  const form = show(title, { class: "waits", no: false }, say && h("p", {}, say), far, count, log, h("footer", {}, stop));
+  hears = { job, part: (done, total) => {
+    [far.max, far.value, count.hidden] = [total, done, false];
+    count.textContent = `${large(done)} of ${large(total)}`;
+  }, say: (line) => {
+    far.removeAttribute("value");
+    count.hidden = true;
     log.hidden = false;
     log.append(h("div", {}, line));
     if (log.childElementCount > 500) log.firstElementChild.remove();
@@ -142,7 +148,7 @@ function choose(got, x, job, does) {
       asksFirst(x) && h("p", {}, "It asks for secrets, so it doesn't start yet. Fill them in, then press Start."),
       reach(x, host), steps(x), comes.draw()],
     got.broken.length > 0 && h("details", {}, h("summary", {}, "Some of it can't be read"), got.broken.map((b) => h("pre", { class: "ui-code" }, b))),
-    h("footer", {}, button("Cancel", () => { no(); close(); }), main(here ? `Open ${here.name}` : x.build.length || x.with.some((w) => w.build.length) ? "Run this and install" : "Install")));
+    h("footer", {}, button("Cancel", () => { no(); close(); }), main(here ? `Open ${here.name}` : [x, ...x.with].some((w) => w.build.length || runs(w)) ? "Run this and install" : "Install")));
 }
 
 const install = (x, job, does, more) => wait({
@@ -150,6 +156,20 @@ const install = (x, job, does, more) => wait({
   run: () => invoke("git_install", { job, folder: x.folder, agreed: true, with: more.map((w) => w.folder) }),
   then: async ({ id, with: came, failed }) => { close(); await does.came(id, x, came, failed); },
 });
+
+/** Gets the programs and the data that an app in a folder needs, as someone saw and agreed to. Gives back whether they're here now. */
+export async function gets(x) {
+  const sure = x.needs.filter((n) => n.sure);
+  let here = !sure.length;
+  if (!here) {
+    await wait({
+      title: `Getting ${sure.map((n) => n.name).join(" and ")}`, say: `${x.name} needs ${sure.length > 1 ? "them" : "it"}.`,
+      run: (job) => invoke("get_programs", { job, dir: x.dir, agreed: sure.map((n) => n.step).filter(Boolean) }),
+      then: () => { here = true; close(); },
+    });
+  }
+  return here;
+}
 
 // --- New versions ---
 
