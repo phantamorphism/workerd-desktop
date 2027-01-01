@@ -18,6 +18,7 @@ mod moved;
 mod needs;
 mod outside;
 pub mod patience;
+pub mod programs;
 pub mod serve;
 mod settings;
 mod template;
@@ -41,6 +42,8 @@ use serde::{Deserialize, Serialize};
 pub use access::Access;
 pub use cell_host::versions;
 pub use apps::{already, plain};
+pub use cell_host::data_folder;
+use cell_host::home;
 pub use web::PAGES;
 use apps::{Entry, Registry};
 use backup::Backups;
@@ -54,21 +57,6 @@ use outside::Outside;
 use settings::Store;
 
 pub type Answer<T> = Result<T, String>;
-
-/// Where everything is kept, unless the environment says otherwise.
-pub fn data_folder() -> Answer<PathBuf> {
-    if let Some(dir) = std::env::var_os("CELL_DATA") {
-        return std::path::absolute(dir).map_err(|e| e.to_string());
-    }
-    let home = home()?;
-    let usual = if cfg!(target_os = "macos") { home.join("Library/Application Support") } else { home.join(".local/share") };
-    let named = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|dir| cfg!(target_os = "linux") && dir.is_absolute());
-    Ok(named.unwrap_or(usual).join("cell"))
-}
-
-fn home() -> Answer<PathBuf> {
-    std::env::home_dir().filter(|dir| dir.is_absolute()).ok_or_else(|| "there is no home folder. Name one for the data in CELL_DATA".into())
-}
 
 /// Where a Mac keeps logs, and Console.app finds them. Elsewhere they go beside the data.
 fn usual_logs(data: &Path) -> Answer<PathBuf> {
@@ -199,6 +187,7 @@ impl Core {
         let host = new_host(&storage, &logs, &events)?;
         let registry = Registry::load(data.join("apps.json"))?;
         Backups::sweep(&storage);
+        programs::tidy();
         let core = Self {
             markets: Markets::load(data.join("markets.json")),
             clones: Clones::open(data.join("git"), &registry.all(), &registry.unread())?,

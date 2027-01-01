@@ -54,6 +54,15 @@ pub struct App {
     /// Native programs that run once for each call, such as one that makes a transcript.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub jobs: BTreeMap<String, Job>,
+    /// How to get the programs that services and jobs need and that aren't in the app's folder, each with the ways to it.
+    /// Cell takes the first that fits the system, shows it, and does nothing before someone agrees. A command starts with
+    /// the name, or has `{program:<name>}` where a script wants to know where it is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub programs: BTreeMap<String, Vec<Way>>,
+    /// Data that those programs read and that isn't in the app's folder, such as a model. It's got in the same ways,
+    /// except with a command. `{file:<name>}` in the command of a service or a job is where it is then.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, Vec<Way>>,
     /// Messages that wait on disk until a worker has dealt with them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub queues: BTreeMap<String, Queue>,
@@ -514,6 +523,8 @@ pub enum Binding {
     Worker(String),
     /// A native service of this app.
     Service(String),
+    /// The key that Cell made for a service of this app, as text. It's another one at each start.
+    Key(String),
     /// A bucket for files. A worker sees what an R2 binding gives it.
     Bucket(Bucket),
     /// A job of this app, to run.
@@ -562,19 +573,178 @@ pub struct Window {
     pub open: bool,
 }
 
+/// One way to get a program, or a file for one: in the app's own folder, as a download, or with a command.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Way {
+    /// The systems that it's for. Without this, it's for all of them.
+    #[serde(default, skip_serializing_if = "On::is_any")]
+    pub on: On,
+    /// Where it is: in the app's folder, or in the archive that `download` names. Of a file for a program that can also
+    /// be a folder, and `.` is all of an archive. A download without this isn't an archive, but the thing itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The address of one version of it, such as a .tar.gz from its makers' releases. Cell keeps it in a folder of its
+    /// own, and deletes it once no app needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download: Option<String>,
+    /// The SHA-256 of that download, in hex. Anything else that comes is thrown away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// How many bytes the download has. Someone sees that before they agree to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    /// About how many bytes an archive takes on the disk once it's unpacked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpacked: Option<u64>,
+    /// A command that installs it, such as `brew install ffmpeg`, for `sh` in the app's folder. What it installs stays
+    /// when the app goes. It can't ask for a password, and sudo isn't allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, expecting = "name a system, such as mac, mac-arm64, linux-x64 or windows, or a list of them")]
+pub enum On {
+    #[default]
+    Any,
+    One(System),
+    Some(Vec<System>),
+}
+
+impl On {
+    fn is_any(&self) -> bool {
+        *self == Self::Any
+    }
+
+    pub(crate) fn fits(&self, here: &[System]) -> bool {
+        match self {
+            Self::Any => true,
+            Self::One(one) => here.contains(one),
+            Self::Some(all) => all.iter().any(|one| here.contains(one)),
+        }
+    }
+}
+
+/// A system, on any chip or on one. Cell doesn't run on Windows yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum System {
+    Mac,
+    MacArm64,
+    MacX64,
+    Linux,
+    LinuxArm64,
+    LinuxX64,
+    Windows,
+    WindowsArm64,
+    WindowsX64,
+}
+
+impl System {
+    /// This one, without its chip and with it.
+    pub const HERE: &[Self] = match (cfg!(target_os = "macos"), cfg!(windows), cfg!(target_arch = "aarch64")) {
+        (true, _, true) => &[Self::Mac, Self::MacArm64],
+        (true, _, false) => &[Self::Mac, Self::MacX64],
+        (_, true, true) => &[Self::Windows, Self::WindowsArm64],
+        (_, true, false) => &[Self::Windows, Self::WindowsX64],
+        (_, _, true) => &[Self::Linux, Self::LinuxArm64],
+        _ => &[Self::Linux, Self::LinuxX64],
+    };
+
+    pub(crate) fn called(self) -> &'static str {
+        match self {
+            Self::Mac => "a Mac",
+            Self::MacArm64 => "a Mac with Apple silicon",
+            Self::MacX64 => "a Mac with an Intel chip",
+            Self::Linux => "Linux",
+            Self::LinuxArm64 => "Linux on ARM",
+            Self::LinuxX64 => "Linux on x64",
+            Self::Windows => "Windows",
+            Self::WindowsArm64 => "Windows on ARM",
+            Self::WindowsX64 => "Windows on x64",
+        }
+    }
+}
+
+impl Way {
+    /// What's wrong with it, and in which field.
+    fn wrong(&self, data: bool) -> Option<(&'static str, String)> {
+        let said = |field, why: &str| Some((field, why.to_owned()));
+        if self.on == On::Some(Vec::new()) {
+            return said(".on", "name a system, or leave this out for all of them");
+        }
+        if self.download.is_some() && self.run.is_some() || (self.download.is_none() && self.run.is_none() && self.file.is_none()) {
+            return said("", "give one of file, download and run");
+        }
+        if data && self.run.is_some() {
+            return said(".run", "a command installs a program. Name a file or a download");
+        }
+        let all = data && self.download.is_some() && self.file.as_deref() == Some(".");
+        if !all && self.file.as_ref().is_some_and(|f| f.is_empty() || Path::new(f).components().any(|c| !matches!(c, Component::Normal(_)))) {
+            return said(".file", "name a file in the app's folder or in the download, like bin/tool");
+        }
+        if self.sha256.is_some() != self.download.is_some() {
+            return said(".sha256", "a download needs its SHA-256, and nothing else does");
+        }
+        if self.sha256.as_ref().is_some_and(|s| s.len() != 64 || !s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))) {
+            return said(".sha256", "give the 64 digits of a SHA-256, in lower case");
+        }
+        if self.bytes.is_some() != self.download.is_some() || self.bytes == Some(0) {
+            return said(".bytes", "say how many bytes the download has. Nothing else needs it");
+        }
+        if self.unpacked.is_some() != (self.download.is_some() && self.file.is_some()) {
+            return said(".unpacked", "say how many bytes an archive, which is a download with a file in it, takes once it's unpacked. Nothing else needs it");
+        }
+        // Without encryption only from this computer itself, as a test does.
+        if self.download.as_ref().is_some_and(|d| !(d.starts_with("https://") || d.starts_with("http://127.0.0.1:")) || !d.chars().all(|c| c.is_ascii_graphic())) {
+            return said(".download", "give an address that starts with https://");
+        }
+        let run = self.run.as_deref()?;
+        if self.file.is_some() {
+            return said(".file", "a command's program is looked up by its name");
+        }
+        // So that what someone reads before they agree is what runs.
+        if run.trim().is_empty() || !run.chars().all(|c| c == ' ' || c.is_ascii_graphic()) {
+            return said(".run", "give one command on one line, in plain characters");
+        }
+        let words = run.split(|c: char| !(c.is_ascii_alphanumeric() || "-_.".contains(c)));
+        if words.into_iter().any(|w| ["sudo", "doas", "su", "pkexec", "osascript"].contains(&w)) {
+            return said(".run", "Cell installs nothing as an administrator, so this can't use sudo or the like");
+        }
+        None
+    }
+}
+
 /// Something that runs beside workerd and answers its workers: a native program, or a Linux container.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Service {
-    /// The program and its arguments. It answers HTTP on a Unix socket, whose path is added at the end.
+    /// The program and its arguments. One that was written for Cell gets the path of its Unix socket at the end, and
+    /// says "ready" when that's open.
+    ///
+    /// Any other server is told where to answer by `{socket}` or `{port}` in an argument, which stand for a path and
+    /// for a free port on this computer. `{data}` is a folder of its own in the app's data, and one that's named in
+    /// there with a `/` at the end is made first. `{key}` is a new random key at each start, for a binding of the kind
+    /// `key` too, and `{app}` is the app's folder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
+    /// For a server that takes settings from its environment. The same can stand in these.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     /// In place of a program, a container that Docker or OrbStack runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<Standing>,
     /// The worker that takes its place on Cloudflare, where native programs don't run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloudflare: Option<Worker>,
+}
+
+impl Service {
+    /// Whether it's a server that wasn't written for Cell.
+    pub fn is_server(&self) -> bool {
+        self.command.iter().chain(self.env.values()).any(|part| part.contains("{socket}") || part.contains("{port}"))
+    }
 }
 
 /// One container that runs as long as the app, or longer.
@@ -878,7 +1048,7 @@ impl App {
     }
 
     /// The commands of the native programs that it runs. Those can do anything that its user can.
-    pub fn programs(&self) -> Vec<&[String]> {
+    pub fn commands(&self) -> Vec<&[String]> {
         self.services.values().map(|s| s.command.as_slice()).filter(|c| !c.is_empty()).chain(self.jobs.values().map(|j| j.command.as_slice())).collect()
     }
 
@@ -975,7 +1145,7 @@ impl App {
     /// its pages aren't.
     pub fn loose(&self) -> Vec<&str> {
         let wide = |n: &Network| matches!(n, Network::Public | Network::All);
-        let free = |but: &str| !self.windows.is_empty() || !self.programs().is_empty() || self.standing().iter().any(|(_, s)| wide(&s.network)) || self.workers.iter().any(|(name, w)| name != but && wide(&w.network));
+        let free = |but: &str| !self.windows.is_empty() || !self.commands().is_empty() || self.standing().iter().any(|(_, s)| wide(&s.network)) || self.workers.iter().any(|(name, w)| name != but && wide(&w.network));
         let mut all: Vec<_> = self.kept().into_iter().filter(|(worker, k)| k.seen && free(worker)).map(|(_, k)| k.name.as_str()).collect();
         all.sort_unstable();
         all.dedup();
@@ -1087,12 +1257,25 @@ impl App {
                 Some(_) if !s.command.is_empty() => {
                     return err(at, "it's a program or a container. Leave out \"command\" or \"container\"".into());
                 }
+                Some(_) if !s.env.is_empty() => {
+                    return err(format!("{at}.env"), "what a container gets goes in its own \"env\"".into());
+                }
                 Some(c) => {
                     if let Err((part, why)) = c.check() {
                         return err(format!("{at}.container{part}"), why);
                     }
                 }
                 None => {}
+            }
+            let parts = || s.command.iter().chain(s.env.values());
+            if !s.is_server() && (!s.env.is_empty() || parts().any(|p| p.contains("{data}") || p.contains("{key}"))) {
+                return err(format!("{at}.command"), "say with {socket} or {port} where it has to answer".into());
+            }
+            if parts().any(|p| p.contains("{socket}")) && parts().any(|p| p.contains("{port}")) {
+                return err(format!("{at}.command"), "use {socket} or {port}, not both".into());
+            }
+            if let Some(name) = s.env.keys().find(|n| !is_identifier(n)) {
+                return err(format!("{at}.env.{name}"), "use letters, digits and _ in a variable's name".into());
             }
             if let Some(w) = &s.cloudflare {
                 self.check_worker(name, w, &format!("{at}.cloudflare"))?;
@@ -1109,6 +1292,29 @@ impl App {
             for (key, secret) in c.env.iter().filter_map(|(key, v)| if let Setting::Secret(s) = v { Some((key, &s.secret)) } else { None }) {
                 if let Some((worker, k)) = self.kept().into_iter().find(|(_, k)| k.name == *secret) {
                     return err(format!("services.{name}.container.env.{key}"), format!("{secret} is only for {} in {worker}, so a container can't have it", k.sites.join(", ")));
+                }
+            }
+        }
+        let parts = || self.services.values().flat_map(|s| s.command.iter().chain(s.env.values())).chain(self.jobs.values().flat_map(|j| &j.command));
+        for (field, ways, data) in [("programs", &self.programs, false), ("files", &self.files, true)] {
+            let stands = if data { "{file:" } else { "{program:" };
+            let named: Vec<&str> = parts().flat_map(|part| part.split(stands).skip(1)).filter_map(|rest| rest.split_once('}')).map(|(name, _)| name).collect();
+            if let Some(name) = named.iter().find(|name| !ways.contains_key(**name)) {
+                return err(field.into(), format!("a command has {stands}{name}}}, and this doesn't say how to get it"));
+            }
+            for (name, ways) in ways {
+                let at = format!("{field}.{name}");
+                if name.is_empty() || name.starts_with(['-', '.']) || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c)) {
+                    return err(at, "use letters, digits, and - _ . + in the name, like ffmpeg or model.onnx".into());
+                }
+                if !named.contains(&name.as_str()) && (data || !self.commands().iter().any(|c| c.first() == Some(name))) {
+                    return err(at, format!("no service or job has {}{stands}{name}}} in its command", if data { "" } else { "a command that starts with this, or " }));
+                }
+                if ways.is_empty() {
+                    return err(at, "give at least one way to get it".into());
+                }
+                if let Some((i, (field, why))) = ways.iter().enumerate().find_map(|(i, way)| Some((i, way.wrong(data)?))) {
+                    return err(format!("{at}[{i}]{field}"), why);
                 }
             }
         }
@@ -1351,6 +1557,9 @@ impl App {
                 Binding::Service(t) if !self.services.contains_key(t) => {
                     return err(at, format!("there is no service \"{t}\""));
                 }
+                Binding::Key(t) if !self.services.get(t).is_some_and(Service::is_server) => {
+                    return err(at, format!("there is no service \"{t}\" that Cell makes a key for"));
+                }
                 Binding::Service(t) if self.services[t].container.as_ref().is_some_and(|c| c.port.is_none()) => {
                     return err(at, format!("the container of \"{t}\" has no \"port\" to call"));
                 }
@@ -1503,6 +1712,7 @@ mod tests {
             (r#"{"workers":{"web":{"bindings":{"J":{"job":"make"}}}}}"#, "app.json, workers.web.bindings.J: there is no job \"make\""),
             (r#"{"services":{"db":{}}}"#, "app.json, services.db.command: name the program to start, or give it a container"),
             (r#"{"services":{"db":{"command":["x"],"container":{"image":"a:1"}}}}"#, "app.json, services.db: it's a program or a container"),
+            (r#"{"services":{"db":{"env":{"A":"b"},"container":{"image":"a:1"}}}}"#, "app.json, services.db.env: what a container gets"),
             (r#"{"services":{"db":{"container":{"image":"postgres"}}}}"#, "app.json, services.db.container.image: give an image with its tag or digest"),
             (r#"{"services":{"db":{"container":{"image":"--privileged:1"}}}}"#, "app.json, services.db.container.image: give an image"),
             (r#"{"services":{"db":{"container":{"image":"localhost:5000/postgres"}}}}"#, "app.json, services.db.container.image: give an image"),

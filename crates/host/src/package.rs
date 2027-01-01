@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::config::{App, FILE, Way};
+use crate::programs::{self, Found, Kind, Need};
 use crate::build;
-use crate::config::{App, FILE};
 
 /// The folder in a published app that holds its workers and config.
 pub(crate) const BUILD: &str = "build";
@@ -21,6 +22,41 @@ pub struct Package {
     pub icon: Option<PathBuf>,
     /// The native programs to ship with it: the name that the published app knows each by, and the file.
     pub programs: BTreeMap<String, PathBuf>,
+}
+
+/// Where something that the app names is, if it can be shipped. Its license goes along, from wherever it came.
+fn shipped(app: &App, kind: Kind, name: &str, found: Found, dir: &Path, out: &Path) -> Result<PathBuf, String> {
+    let at = |why: String| format!("{FILE}, {}.{name}: {why}", if kind == Kind::File { "files" } else { "programs" });
+    let file = match found {
+        Found::Here(file) => file,
+        Found::Get(programs::Step::Download { .. }) => return Err(at(format!("it isn't on this computer yet, so it can't be shipped. `cell get '{}'` gets it", dir.display()))),
+        Found::Get(_) => PathBuf::new(),
+        Found::No(why) => return Err(at(why)),
+    };
+    let fetched = programs::folder()?;
+    let Some(top) = [dir, &fetched].into_iter().find(|top| file.starts_with(top)) else {
+        return Err(at(format!("{} gets it with a command, which a published app can't do yet. Name a download or a file for this system", app.name)));
+    };
+    for folder in file.ancestors().skip(1).take_while(|folder| *folder != top) {
+        for one in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let called = one.file_name().to_string_lossy().to_uppercase();
+            if ["LICENSE", "LICENCE", "NOTICE", "COPYING"].iter().any(|l| called.starts_with(l)) && one.path().is_file() {
+                let to = out.join("licenses").join(name);
+                fs::create_dir_all(&to).and_then(|()| fs::copy(one.path(), to.join(one.file_name()))).map_err(|e| format!("{}: {e}", to.display()))?;
+            }
+        }
+    }
+    Ok(file)
+}
+
+/// A file, or a folder with all that's in it. What a link leads to goes along.
+fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.is_dir() {
+        fs::create_dir_all(to.parent().expect("in a folder"))?;
+        return fs::copy(from, to).map(drop);
+    }
+    fs::create_dir_all(to)?;
+    fs::read_dir(from)?.try_for_each(|entry| entry.and_then(|e| copy(&e.path(), &to.join(e.file_name()))))
 }
 
 /// Writes the app in `dir` to `out`, ready for `Host::start_published`.
@@ -50,6 +86,24 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
     build::build(&app, dir, &out.join(BUILD), esbuild, None, None)?;
     build::copy_assets(&app, dir, |name| out.join(BUILD).join("assets").join(name))?;
     let mut programs = BTreeMap::new();
+    for Need { kind, name, found, .. } in programs::look(&app, dir)?.into_iter().filter(|n| n.sure) {
+        let file = shipped(&app, kind, &name, found, dir, out)?;
+        if kind == Kind::File {
+            let to = Path::new("files").join(&name);
+            copy(&file, &out.join(&to)).map_err(|e| format!("{}: {e}", file.display()))?;
+            app.files.insert(name, vec![Way { file: Some(to.to_string_lossy().into_owned()), ..Way::default() }]);
+            continue;
+        }
+        let commands = app.services.values_mut().map(|s| &mut s.command).chain(app.jobs.values_mut().map(|j| &mut j.command));
+        commands.filter(|c| c.first() == Some(&name)).for_each(|c| c[0] = file.to_string_lossy().into_owned());
+        app.programs.remove(&name);
+        let stands = format!("{{program:{name}}}");
+        if app.services.values().flat_map(|s| s.command.iter().chain(s.env.values())).chain(app.jobs.values().flat_map(|j| &j.command)).any(|part| part.contains(&stands)) {
+            let called = format!("program-{name}");
+            programs.insert(called.clone(), file);
+            app.programs.insert(name, vec![Way { file: Some(called), ..Way::default() }]);
+        }
+    }
     for (name, s) in &mut app.services {
         let shipped = format!("service-{name}");
         let file = dir.join(&s.command[0]);

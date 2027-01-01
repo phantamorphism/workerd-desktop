@@ -1,13 +1,15 @@
 // Milestone 11: an extension that adds a kind of binding to Cell, and two apps that share a bucket through
-// it, by clicking only. Run it with test/ui.sh.
+// it, by clicking only. Run it with test/ui.sh. With "versitygw" after its name it takes that extension, which
+// needs the internet once, for its program.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { launch, shot, windowNamed, x } from "./driver.mjs";
 import { check, coreTree, finish, gone, sleep, temp } from "./lib.mjs";
 
 const manager = resolve("target/debug/Cell"), data = join(temp, "data"), env = { CELL_DATA: data };
-const picture = join(temp, "picture.png"), S = "dev.example.shared-bucket", from = `${S}/bucket`;
+const picture = join(temp, "picture.png"), server = process.argv[2] === "versitygw", S = server ? "dev.example.versitygw" : "dev.example.shared-bucket", from = `${S}/bucket`;
+const [called, kind, about] = server ? ["VersityGW", "VersityGW bucket", "Files for more than one app, on a storage server of your own. The same name means the same files."] : ["Shared bucket", "Shared bucket", "Files for more than one app. The same name means the same files."];
 copyFileSync("examples/notes/icon.png", picture);
 const app = (name) => {
   const dir = join(temp, name), file = join(dir, "app.json");
@@ -18,6 +20,7 @@ const app = (name) => {
 const camera = app("Camera"), album = app("Album");
 const pidOf = (id) => coreTree(join(temp, "data")).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
 
+const programs = join(data, "programs"), got = () => (existsSync(programs) ? readdirSync(programs).filter((f) => f.length === 64) : []);
 let p;
 const launched = async () => { p = await launch(manager, [], env); };
 /** Whether the picture, which is mostly yellow, shows where the app is. */
@@ -38,15 +41,20 @@ try {
   await p.click("css:.choose[data-key='web/b/FILES/kind']");
   const kinds = () => p.run(() => [...document.querySelectorAll(".choices:popover-open [data-value]")].map((o) => o.innerText.trim().replace(/\s*\n\s*/g, ": ")));
   const before = await kinds();
-  check("the list has Cell's own kinds at first", before.length === 17 && !before.some((k) => k.startsWith("Shared")), before.length);
+  check("the list has Cell's own kinds at first", before.length === 17 && !before.some((k) => k.startsWith(kind)), before.length);
   x("windowactivate", await windowNamed("Cell")); await sleep(200); x("key", "Escape");
 
   await p.click("css:[data-page=market]");
-  await p.click("Install Shared bucket");
-  check("the extension says what it adds to Cell first", await p.sees("Install Shared bucket in Cell?") && await p.sees("a kind of binding that any app can use"));
+  await p.click(`Install ${called}`);
+  check("the extension says what it adds to Cell first", await p.sees(`Install ${called} in Cell?`) && await p.sees("a kind of binding that any app can use"));
+  if (server) check("and what it downloads, and from where", await p.sees("from https://github.com/versity/versitygw/releases/") && await p.sees("35\u00a0MB to download, and 77\u00a0MB on this computer") && !existsSync(programs));
+  await sleep(400); // It fades in.
   shot("kinds-install");
   await p.click("css:dialog .ui-main");
-  check("it runs once it's in", await p.sees("1 running", 15000));
+  if (server) { await p.until("on its way", () => p.run(() => /\d+.MB of \d+.MB/.test(document.querySelector("dialog .far")?.innerText ?? "")), 300); shot("kinds-getting"); }
+  check("it runs once it's in", await p.sees("1 running", 60000));
+  await p.until("done", () => p.run((n) => [...document.querySelectorAll("#market button")].some((b) => b.getAttribute("aria-label") === n), `Manage ${called}`)); await sleep(400);
+  shot("kinds-runs");
 
   const share = async (which, others) => {
     await p.click(`css:#side [data-app="${which.id}"]`);
@@ -54,8 +62,10 @@ try {
     await p.click("css:.choose[data-key='web/b/FILES/kind']");
     await sleep(300);
     const now = await kinds();
-    shot(`kinds-list-${which.id.split(".").at(-1)}`);
     await p.run((v) => document.querySelector(`.choices:popover-open [data-value="${v}"]`).scrollIntoView({ block: "nearest" }), from);
+    x("mousemove", "5", "5");
+    await sleep(300);
+    shot(`kinds-list-${which.id.split(".").at(-1)}`);
     await p.click(`css:.choices:popover-open [data-value="${from}"]`);
     await p.fill("[data-key='web/b/FILES/to']", "photos");
     if (others) check("it says who has the same one", await p.sees(`Shared with ${others}`));
@@ -66,7 +76,7 @@ try {
     return now;
   };
   const after = await share(camera);
-  check("its kind is in the list, with its own line", after.length === 18 && after.at(-1) === "Shared bucket: Files for more than one app. The same name means the same files.", after.at(-1));
+  check("its kind is in the list, with its own line", after.length === 18 && after.at(-1) === `${kind}: ${about}`, after.at(-1));
   check("choosing it is saved", JSON.stringify(camera.bucket()) === JSON.stringify({ from, name: "photos" }), JSON.stringify(camera.bucket()));
   await share(album, "Camera");
 
@@ -92,10 +102,10 @@ try {
   check("and is in the second", await shows());
   shot("kinds-album");
   await p.tab("storage");
-  check("whose settings say who keeps it", await p.sees("photos is shared, and Shared bucket keeps it."));
+  check("whose settings say who keeps it", await p.sees(`photos is shared, and ${called} keeps it.`));
   await p.click(`css:#side [data-app="${S}"]`);
   await p.tab("storage");
-  check("the extension has the one copy", await p.until("one", async () => /shared\s+Bucket\s+1.file\s+8.KB/.test(await p.text())));
+  check("the extension has the one copy", await p.until("one", async () => (server ? /server\s+Service\s+\d+.KB/ : /shared\s+Bucket\s+1.file\s+8.KB/).test(await p.text())));
 
   const pids = [camera.id, album.id, S].map(pidOf);
   check("closing Cell stops the extension too", await p.quit("Cell") && await gone(pids));
@@ -116,7 +126,8 @@ try {
   await p.click("Restart");
   await p.tab("logs");
   check("and the app's log says why it gets nothing", await p.sees(`comes from the extension ${S}, which isn't running`, 15000));
-  check("the files stay", existsSync(join(data, "apps", S, "buckets/shared/objects")));
+  check("the files stay", existsSync(join(data, "apps", S, server ? "services/server/files/cell/photos.~" : "buckets/shared/objects")));
+  if (server) check("and its program is deleted", got().length === 0, got().join());
   await p.quit("Cell");
 } catch (e) {
   shot("failure");

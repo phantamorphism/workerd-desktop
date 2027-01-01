@@ -227,14 +227,15 @@ An app runs code that it got or made itself, with the calls of Cloudflare's Work
 that is given nothing reaches nothing, this computer included; code for which nothing is said reaches no more than the
 worker that loads it; none finds Cell's own parts or another app; and whoever installs or updates the app is told before.
 
-## 25. What an app may reach
+## 25. Buckets on a storage server
 
-A worker can be kept to a list of sites, a secret to the site that it's for, and an app can ask another app or use one address
-in the house without getting everything there.
+An extension that runs a storage server and adds its buckets to Cell. MinIO, the first idea, isn't maintained any more, so
+it's VersityGW. What's particular to that is in two places, so that another one that speaks S3 can take over.
 
-**Works when** nothing that only looks like a listed site gets through, and no redirect leads out of the list; a secret for one
-site can't be read in the worker, in the log, in an answer's headers or at any other site; an app gets only what another one
-offers to all, and a switch ends that at once; and someone who adds an app sees all of it first.
+**Works when** two apps that choose the same bucket share its files and get the answers that R2 gives, also for names
+that a disk would mix up; the server listens on no port, and is gone when Cell is, however Cell ended; whatever an app
+was told is saved is there after the server was killed; and a backup made while an app writes goes back whole. Tested with
+VersityGW 1.12.0 on Linux, and without a window on a Mac with either chip.
 
 ## 26. An app that's busy
 
@@ -245,11 +246,29 @@ terminal, and can go ahead or let it go on; what goes on can begin new work agai
 Cell up for no longer than it said it would; and a signal, a shutdown and a crash of Cell wait for nothing and leave
 nothing behind. On a Mac, Quit from the menu and the Dock hasn't been tried yet.
 
+## 27. The programs and files that an app needs
+
+An app says how to get a program that it doesn't keep in its folder, and data for it: a download, a file or a command, for
+each system. Cell shows that with its size, and does it after a yes.
+
+**Works when** one press on Install brings VersityGW and its first bucket; nothing is fetched or run before a yes, in a
+window, a browser or a terminal; only the download with the right checksum is taken; a no, a failure or Cancel adds no app;
+an update that changes a download or a command asks again; a large download that breaks off goes on, and half of one is
+never used; and a download goes with the last app that needs it. Tested
+on Linux, and without a window on a Mac with either chip. The system that's in the format and not built is Windows.
+
+## 27. What an app may reach
+
+A worker can be kept to a list of sites, a secret to the site that it's for, and an app can ask another app or use one address
+in the house without getting everything there.
+
+**Works when** nothing that only looks like a listed site gets through, and no redirect leads out of the list; a secret for one
+site can't be read in the worker, in the log, in an answer's headers or at any other site; an app gets only what another one
+offers to all, and a switch ends that at once; and someone who adds an app sees all of it first.
+
 ## Next
 
-- **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.
-  MinIO, the first idea for a server, isn't maintained any more. A server that wasn't written for Cell
-  needs `services` to give it a port or a socket, a folder for its data and a key.
+- **More kinds from extensions of Cell:** a mounted folder.
 
 ## Later
 

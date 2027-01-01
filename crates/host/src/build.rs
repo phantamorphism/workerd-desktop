@@ -21,6 +21,11 @@ pub fn stand_in_variable(name: &str) -> String {
     format!("STAND_IN_{name}")
 }
 
+/// The same for the key of a service.
+pub fn key_variable(service: &str) -> String {
+    format!("KEY_{service}")
+}
+
 fn quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -306,6 +311,7 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
         Binding::Secret(s) => format!("fromEnvironment = {}", quote(&if s.hidden().is_some() { stand_in_variable(s.name()) } else { secret_variable(s.name()) })),
         Binding::App(to) => format!("service = {}", quote(&format!("host/app/{to}"))),
         Binding::Local(at) => format!("service = {}", quote(&format!("local/{at}"))),
+        Binding::Key(service) => format!("fromEnvironment = {}", quote(&key_variable(service))),
         Binding::Value(Value::String(s)) => format!("text = {}", quote(s)),
         Binding::Value(v) => format!("json = {}", quote(&v.to_string())),
     };
