@@ -1,0 +1,28 @@
+name: versions
+description: Gives every merge a version, and brings in new versions of the projects this one uses, once the tests pass.
+inputs:
+  test:
+    description: What has to pass before anything gets a version
+    required: true
+  owner:
+    description: Whose projects are followed. Every other package is left alone
+    default: ${{ github.repository_owner }}
+  prefix:
+    description: What a tag starts with, before the number
+    default: v
+  updates:
+    description: Whether to look for new versions of the projects this one uses. Without it, always except after a push
+    default: ""
+  token:
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: node "$GITHUB_ACTION_PATH/versions.mjs"
+      env:
+        TEST: ${{ inputs.test }}
+        OWNER: ${{ inputs.owner }}
+        UPDATES: ${{ inputs.updates || github.event_name != 'push' }}
+        PREFIX: ${{ inputs.prefix }}
+        GH_TOKEN: ${{ inputs.token }}
