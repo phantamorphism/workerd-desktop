@@ -18,7 +18,7 @@ use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 
 use crate::apps::{folder, plain};
-use crate::tend::{Cancel, Errand};
+use cell_host::tend::{Cancel, Errand};
 use crate::{Answer, Core};
 
 /// How long a command can take to install a program.

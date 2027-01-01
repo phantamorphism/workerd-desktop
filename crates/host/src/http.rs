@@ -89,6 +89,11 @@ impl Head {
         self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
     }
 
+    /// Every header, with its name in lower case.
+    pub fn all(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.headers.iter().map(|(name, value)| (name.as_str(), value.as_str()))
+    }
+
     /// The body as it comes in, however long it is.
     pub fn stream<R: BufRead>(&self, from: R) -> Body<R> {
         let chunked = self.get("transfer-encoding").is_some_and(|t| t.eq_ignore_ascii_case("chunked"));

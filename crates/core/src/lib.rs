@@ -18,7 +18,6 @@ mod moved;
 pub mod programs;
 pub mod serve;
 mod settings;
-pub mod tend;
 mod template;
 pub mod versions;
 mod web;
@@ -399,6 +398,7 @@ fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>) -> An
             to.tell("log", (id, line));
         }
         cell_host::Event::Schedules { id } => to.tell("schedules", id),
+        cell_host::Event::Containers { id } => to.tell("containers", id),
     })?;
     let to = events.clone();
     host.on_windows(move |app, call| to.ask(app, &call));
