@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::build;
-use crate::config::{Access, App, Binding, FILE, Network, Worker};
+use crate::config::{Access, App, Binding, Bucket, Container, FILE, Image, Network, Worker};
 
 #[derive(Debug, Serialize)]
 pub struct Project {
@@ -19,6 +19,10 @@ pub struct Project {
     pub entry: String,
     /// The secrets that each config needs.
     pub secrets: BTreeMap<String, Vec<String>>,
+    /// The R2 buckets to make before the first deploy.
+    pub buckets: Vec<String>,
+    /// The queues to make before the first deploy.
+    pub queues: Vec<String>,
     /// What's different there.
     pub notes: Vec<String>,
 }
@@ -32,6 +36,17 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     let app = App::load(dir)?;
     if let Some(e) = &app.extends {
         return Err(format!("{} is an extension of {}. Apps are deployed without extensions", app.name, e.app));
+    }
+    if !app.kinds.is_empty() {
+        return Err(format!("{} is an extension of Cell. Apps are deployed without extensions", app.name));
+    }
+    for (name, w) in &app.workers {
+        if let Some((key, _)) = w.bindings.iter().find(|(_, b)| matches!(b, Binding::Added(_))) {
+            return Err(format!("{FILE}, workers.{name}.bindings.{key}: what an extension of Cell adds isn't there, except buckets"));
+        }
+    }
+    if let Some((name, q)) = app.queues.iter().find(|(_, q)| q.topic.as_ref().is_some_and(|t| t.contains('/'))) {
+        return Err(format!("{FILE}, queues.{name}.topic: {} belongs to another app, and apps can't follow each other's topics there", q.topic.as_deref().unwrap_or_default()));
     }
     let io = |e: std::io::Error| format!("{}: {e}", out.display());
     fs::create_dir_all(out).map_err(io)?;
@@ -53,7 +68,9 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     };
     for (name, w) in &app.workers {
         let script_name = script(name);
-        build::worker(&app, dir, name, &out.join(format!("{script_name}.js")), esbuild)?;
+        if !w.main.is_empty() {
+            build::worker(&app, dir, name, &out.join(format!("{script_name}.js")), esbuild, None)?;
+        }
         for class in w.objects.keys() {
             let key = app.storage_key(name, class);
             if key != format!("{name}.{class}") {
@@ -64,29 +81,59 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
         containers(w, dir, &script_name, &mut made.config)?;
         add(script_name.clone(), made)?;
     }
-    if !app.images().is_empty() {
-        notes.push("Containers need a paid Workers plan and an image for linux/amd64, and Docker running when you deploy. Their files are gone when they stop.".into());
+    for (worker, class, c) in app.containers() {
+        notes.push(match &c.image {
+            Some(_) => format!("{class} in {worker} gets a container of the size {}, going by \"memory\" and \"cpus\" in app.json.", size(c)),
+            None => format!("{class} in {worker} says how large its containers are with \"instance\" in start(). \"memory\" and \"cpus\" in app.json mean nothing there."),
+        });
     }
+    if !app.images().is_empty() {
+        notes.push("Containers need a paid Workers plan, Docker running when you deploy, and an image for linux/amd64. What's in them is gone when they stop.".into());
+    }
+    build::copy_assets(&app, dir, |name| out.join("assets").join(script(name)))?;
     for (name, s) in &app.services {
         let Some(w) = &s.cloudflare else {
             return Err(format!("{FILE}, services.{name}: a native program can't run there. Add \"cloudflare\", a worker that takes its place"));
         };
         let script_name = script(name);
-        build::bundle(esbuild, dir, &w.main, &out.join(format!("{script_name}.js")))?;
+        build::bundle(esbuild, dir, &w.main, &out.join(format!("{script_name}.js")), None)?;
         add(script_name.clone(), config(&app, name, w, &script_name, &script, &host))?;
         notes.push(format!("{} answers in place of the native service {name}.", w.main));
     }
-    if app.uses_windows() || !app.points().is_empty() {
+    let topics = format!("{base}-topics");
+    if !app.topics.is_empty() {
+        fs::write(out.join(format!("{topics}.js")), topics_script(&app)).map_err(io)?;
+        let followers = app.queues.iter().filter(|(_, q)| q.topic.is_some());
+        let producers: Vec<_> = followers.map(|(name, _)| json!({ "binding": name, "queue": queue_name(&app, name) })).collect();
+        let config = json!({
+            "name": topics, "main": format!("{topics}.js"), "no_bundle": true, "compatibility_date": app.compatibility_date,
+            "workers_dev": false, "preview_urls": false, "secrets": { "required": [] }, "queues": { "producers": producers },
+        });
+        add(topics.clone(), Script { config, needs: BTreeSet::new() })?;
+        notes.push("There a topic is a Worker that sends each event to the queues that follow it. Nothing is kept for a queue that comes later, and events have no numbers.".into());
+    }
+    if let Some((name, _)) = app.queues.iter().find(|(name, q)| q.consumer.is_none() && !app.queues.values().any(|o| o.dead_letter_queue.as_ref() == Some(name))) {
+        notes.push(format!("The queue {name} has no consumer. There, messages are gone after four days."));
+    }
+    if app.uses_windows() || !app.points().is_empty() || !app.jobs.is_empty() {
         fs::write(out.join(format!("{host}.js")), include_str!("../../../packages/sdk/cloudflare.js")).map_err(io)?;
         let config = json!({
             "name": host, "main": format!("{host}.js"), "no_bundle": true, "compatibility_date": app.compatibility_date,
             "workers_dev": false, "preview_urls": false, "secrets": { "required": [] },
         });
         add(host.clone(), Script { config, needs: BTreeSet::new() })?;
-        notes.push("There are no app windows or extensions: those calls answer false or nothing.".into());
+        if app.uses_windows() || !app.points().is_empty() {
+            notes.push("There are no app windows or extensions: those calls answer false or nothing.".into());
+        }
     }
     if app.workers.values().any(|w| w.network != Network::Public) {
         notes.push("\"network\" in app.json doesn't hold there: every Worker can reach the internet.".into());
+    }
+    if app.workers.values().any(|w| !w.schedules.is_empty()) {
+        notes.push("Schedules are Cron Triggers, at the same times. \"missed\" in app.json means nothing there.".into());
+    }
+    if !app.jobs.is_empty() {
+        notes.push("Jobs are native programs, and those don't run there: create() and get() throw. The nearest thing is a container that a Durable Object starts, which runs here too.".into());
     }
     if app.access == Access::Windows {
         notes.push("On the desktop only the app's own windows can call it. There, anyone with its address can, unless you put something like Cloudflare Access in front.".into());
@@ -99,15 +146,48 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
             secrets.insert(format!("{name}.jsonc"), names.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect());
         }
     }
+    let used: BTreeSet<String> = scripts.values().flat_map(|s| s.config["r2_buckets"].as_array().into_iter().flatten()).filter_map(|b| b["bucket_name"].as_str().map(str::to_owned)).collect();
+    if let Some(name) = used.iter().find(|n| !(3..=63).contains(&n.len())) {
+        return Err(format!("R2 has no bucket called {name}: names there have 3 to 63 letters. Change the bucket's name in {FILE}, or the app's id"));
+    }
+    let queues: Vec<_> = app.queues.keys().map(|name| queue_name(&app, name)).collect();
+    if let Some(name) = queues.iter().find(|n| n.len() > 63) {
+        return Err(format!("{name} is too long for a queue's name. Use a shorter id in {FILE}"));
+    }
     let (configs, circle) = order(&scripts);
     if circle {
         notes.push("Some workers call each other in a circle. The first deploy of one of them fails until the other exists: deploy it once without that binding.".into());
     }
-    Ok(Project { configs: configs.iter().map(|n| format!("{n}.jsonc")).collect(), entry: base, secrets, notes })
+    Ok(Project { configs: configs.iter().map(|n| format!("{n}.jsonc")).collect(), entry: base, secrets, buckets: used.into_iter().collect(), queues, notes })
+}
+
+/// Buckets belong to the whole account there, so the app's id is in the name of its own. One that apps
+/// share here has the same name for all of them there.
+fn bucket_name(app: &App, bucket: &Bucket) -> String {
+    match bucket {
+        Bucket::Own(name) => format!("{}-{name}", app.id.replace('.', "-")),
+        Bucket::Added(a) => a.name.clone(),
+    }
+}
+
+/// Queues belong to the whole account as well.
+fn queue_name(app: &App, queue: &str) -> String {
+    format!("{}-{queue}", app.id.replace('.', "-"))
+}
+
+/// A class for each topic, which passes what it gets on to every queue that follows it.
+fn topics_script(app: &App) -> String {
+    let mut script = String::from(include_str!("../../../packages/sdk/topics.cloudflare.js"));
+    for (i, topic) in app.topics.keys().enumerate() {
+        let followers: Vec<_> = app.queues.iter().filter(|(_, q)| q.topic.as_ref() == Some(topic)).map(|(name, _)| name).collect();
+        script += &format!("export class Topic{i} extends Topic {{ to = {}; }}\n", json!(followers));
+    }
+    script
 }
 
 fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn(&str) -> String, host: &str) -> Script {
     let (mut objects, mut services, mut vars, mut secrets) = (Vec::new(), Vec::new(), serde_json::Map::new(), Vec::new());
+    let (mut buckets, mut producers) = (Vec::new(), Vec::new());
     let mut needs = BTreeSet::new();
     for (key, b) in &w.bindings {
         let mut service = |to: String, entrypoint: Option<&str>| {
@@ -129,9 +209,17 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
                 objects.push(o);
             }
             Binding::Worker(target) | Binding::Service(target) => service(script(target), None),
+            Binding::Bucket(bucket) => buckets.push(json!({ "binding": key, "bucket_name": bucket_name(app, bucket) })),
+            Binding::Queue(queue) => producers.push(json!({ "binding": key, "queue": queue_name(app, queue) })),
+            Binding::Topic(topic) => {
+                let i = app.topics.keys().position(|t| t == topic).expect("checked");
+                service(format!("{}-topics", app.id.replace('.', "-")), Some(&format!("Topic{i}")));
+            }
+            Binding::Job(_) => service(host.to_owned(), Some("Job")),
+            Binding::Assets(_) => {}
             Binding::Windows(_) => service(host.to_owned(), Some("Windows")),
             Binding::Extensions(_) => service(host.to_owned(), Some("Extensions")),
-            Binding::Offered(_) => unreachable!("only extensions have these"),
+            Binding::Offered(_) | Binding::Added(_) => unreachable!("refused before"),
             // The same name in env, so the code reads it the same way.
             Binding::Secret(_) => secrets.push(key.clone()),
             Binding::Value(v) => drop(vars.insert(key.clone(), v.clone())),
@@ -139,18 +227,51 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
     }
     needs.remove(script_name);
     let mut config = json!({
-        "name": script_name, "main": format!("{script_name}.js"), "no_bundle": true, "compatibility_date": app.compatibility_date,
+        "name": script_name, "compatibility_date": app.compatibility_date,
         "workers_dev": name == app.entry(), "preview_urls": false,
     });
+    if !w.main.is_empty() {
+        config["main"] = format!("{script_name}.js").into();
+        config["no_bundle"] = true.into();
+    }
     let mut set = |key: &str, value: Value, empty: bool| {
         if !empty {
             config[key] = value;
         }
     };
+    if let Some(a) = &w.assets {
+        let mut assets = a.theirs();
+        assets["directory"] = format!("./assets/{script_name}").into();
+        if let Some((key, _)) = w.bindings.iter().find(|(_, b)| matches!(b, Binding::Assets(_))) {
+            assets["binding"] = key.as_str().into();
+        }
+        set("assets", assets, false);
+    }
     set("compatibility_flags", json!(w.compatibility_flags), w.compatibility_flags.is_empty());
     set("durable_objects", json!({ "bindings": objects }), objects.is_empty());
     let exports: BTreeMap<_, _> = w.objects.keys().map(|c| (c, json!({ "type": "durable-object", "storage": "sqlite" }))).collect();
     set("exports", json!(exports), exports.is_empty());
+    let consumers: Vec<_> = app.queues.iter().filter(|(_, q)| q.consumer.as_deref() == Some(name)).map(|(queue, q)| {
+        let mut c = json!({ "queue": queue_name(app, queue) });
+        let numbers = [
+            ("max_batch_size", q.max_batch_size), ("max_batch_timeout", q.max_batch_timeout), ("max_concurrency", q.max_concurrency),
+            ("max_retries", q.max_retries), ("retry_delay", q.retry_delay),
+        ];
+        for (key, value) in numbers {
+            if let Some(v) = value {
+                c[key] = v.into();
+            }
+        }
+        if let Some(to) = &q.dead_letter_queue {
+            c["dead_letter_queue"] = queue_name(app, to).into();
+        }
+        c
+    }).collect();
+    let none = producers.is_empty() && consumers.is_empty();
+    set("queues", json!({ "producers": producers, "consumers": consumers }), none);
+    let crons: Vec<_> = w.schedules.iter().map(|s| &s.cron).collect();
+    set("triggers", json!({ "crons": crons }), crons.is_empty());
+    set("r2_buckets", json!(buckets), buckets.is_empty());
     set("services", json!(services), services.is_empty());
     // Also when there are none: without the list, `wrangler dev` gives every Worker all of .dev.vars.
     set("secrets", json!({ "required": secrets }), false);
@@ -165,7 +286,24 @@ fn containers(w: &Worker, dir: &Path, script_name: &str, config: &mut Value) -> 
     let mut all = Vec::new();
     for (class, c) in w.objects.iter().filter_map(|(n, o)| Some((n, o.container.as_ref()?))) {
         let name = format!("{script_name}-{}", class.to_ascii_lowercase());
-        let images: BTreeMap<_, _> = c.images.iter().map(|(n, i)| (n, json!({ "dockerfile": dir.join(&i.dockerfile) }))).collect();
+        let file = |i: &Image| dir.join(&i.dockerfile).to_string_lossy().into_owned();
+        let context = |i: &Image| i.context.as_ref().map(|c| dir.join(c).to_string_lossy().into_owned());
+        // One that the code doesn't name belongs to the class, and those it picks from are for the class to manage.
+        if let Some(i) = &c.image {
+            let mut one = json!({ "name": name, "class_name": class, "image": file(i), "instance_type": size(c) });
+            if let Some(context) = context(i) {
+                one["image_build_context"] = context.into();
+            }
+            all.push(one);
+            continue;
+        }
+        let images: BTreeMap<_, _> = c.images.iter().map(|(n, i)| {
+            let mut image = json!({ "dockerfile": file(i) });
+            if let Some(context) = context(i) {
+                image["build_context"] = context.into();
+            }
+            (n, image)
+        }).collect();
         config["exports"][class]["container"] = name.clone().into();
         all.push(json!({ "name": name, "scheduling_policy": "durable_object", "images": images }));
     }
@@ -173,6 +311,13 @@ fn containers(w: &Worker, dir: &Path, script_name: &str, config: &mut Value) -> 
         config["containers"] = all.into();
     }
     Ok(())
+}
+
+/// The smallest kind of container there that has what this class may use here.
+fn size(c: &Container) -> &'static str {
+    let (memory, cpus) = (c.memory.unwrap_or(0), c.cpus.unwrap_or(0.0));
+    let all = [("lite", 256, 0.0625), ("basic", 1024, 0.25), ("standard-1", 4096, 0.5), ("standard-2", 6144, 1.0), ("standard-3", 8192, 2.0)];
+    all.iter().find(|(_, m, n)| *m >= memory && *n >= cpus).map_or("standard-4", |(name, ..)| name)
 }
 
 /// Each script after the ones it needs. Also says whether some need each other.

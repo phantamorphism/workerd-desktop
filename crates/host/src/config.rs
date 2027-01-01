@@ -1,11 +1,13 @@
 //! `app.json`: what an app is made of.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::cron::Cron;
 
 pub const FILE: &str = "app.json";
 
@@ -26,6 +28,11 @@ pub struct App {
     /// For the marketplace and a published app: a square PNG, 1024 pixels wide or more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// What makes the app ready to run after it's fetched from Git, such as `npm ci`. Each line is run by `sh` in the
+    /// app's folder, once whoever installs it agrees. Without this, that's `npm ci` if there is a package-lock.json
+    /// beside app.json, and nothing otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<Vec<String>>,
     /// The worker that answers the app's windows. Not needed when there is only one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
@@ -35,11 +42,25 @@ pub struct App {
     pub windows: BTreeMap<String, Window>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub services: BTreeMap<String, Service>,
+    /// Native programs that run once for each call, such as one that makes a transcript.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub jobs: BTreeMap<String, Job>,
+    /// Messages that wait on disk until a worker has dealt with them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub queues: BTreeMap<String, Queue>,
+    /// Lists of events, for any number of queues to follow.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub topics: BTreeMap<String, Topic>,
     /// A fixed port. Without one, the app gets a free port and keeps it between runs if it can.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
     #[serde(default)]
     pub access: Access,
+    /// Folders of the app, like `/files/`, that answer whoever reaches its port, also without being one of its windows.
+    /// Only to read, and the app itself checks who may. A page in a sandboxed frame has no session in a browser, so its
+    /// pictures need this.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub public: Vec<String>,
     /// The points where extensions can add something to this app.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepts: Vec<String>,
@@ -49,6 +70,149 @@ pub struct App {
     /// Makes this an extension of another app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extends: Option<Extends>,
+    /// Makes this an extension of Cell itself: kinds of binding that any app can choose while this runs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kinds: BTreeMap<String, Kind>,
+}
+
+/// A native program that runs once for each call, in a folder of its own.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Job {
+    /// The program and its arguments. A run's own arguments come after them, and `{app}` stands for the app's folder.
+    pub command: Vec<String>,
+    /// How many seconds a run has before it's ended. 3600 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<u32>,
+    /// How many megabytes of memory it and what it starts can have before it's ended. Any amount if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<u32>,
+    /// How many runs can go on at once. The others wait. 1 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrency: Option<u32>,
+    /// A queue of this app that gets `{ job, id, status }` when a run is over, however it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<String>,
+    /// How many days a run and its files are kept after that. 7 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_days: Option<u32>,
+}
+
+/// A queue. Its settings are Cloudflare's, and so is what they are when left out.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Queue {
+    /// The worker whose `queue()` gets the messages. Without one they wait here, for example those that another
+    /// queue gave up on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumer: Option<String>,
+    /// Follows a topic: every event in it goes into this queue as well. A topic of this app by its name, or one that
+    /// another app shares, like `dev.example.news/found`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    /// Where in the topic it starts, the first time.
+    #[serde(default, skip_serializing_if = "Start::is_latest")]
+    pub start: Start,
+    /// The most messages in one call of `queue()`, up to 100. 10 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_size: Option<u32>,
+    /// How many seconds a message waits for others to fill the batch, up to 60. 5 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_timeout: Option<u32>,
+    /// How many batches can be out at once, up to 250. 10 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrency: Option<u32>,
+    /// How many times a message is tried again after it failed, up to 100. 3 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u32>,
+    /// How many seconds to wait before that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_delay: Option<u32>,
+    /// The queue for messages that failed every time. Without one they are dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead_letter_queue: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Start {
+    /// What's sent from then on.
+    #[default]
+    Latest,
+    /// Everything that the topic still has.
+    Earliest,
+}
+
+impl Start {
+    fn is_latest(&self) -> bool {
+        *self == Self::Latest
+    }
+}
+
+/// A list of events on disk, each with a number.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Topic {
+    /// How many days an event is kept, for queues that were off or are new. 7 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_days: Option<u32>,
+    /// Lets other apps follow it.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub shared: bool,
+}
+
+/// A kind of binding that an extension adds to Cell. Every app that gives the same name gets the same thing.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Kind {
+    /// What the list of kinds calls it.
+    pub name: String,
+    /// What it is, in a sentence, for whoever chooses from the list.
+    pub about: String,
+    pub gives: Gives,
+    /// The worker of this extension that answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
+    /// In place of a worker, for a kind that gives a bucket: a bucket of this extension that holds them all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bucket: Option<String>,
+}
+
+/// What the worker with the binding sees.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Gives {
+    /// An R2 bucket. The extension's worker answers for the objects in it, over the HTTP that workerd
+    /// describes at `ClusterBucket` in workerd.capnp, at `/<name>/<key>`.
+    Bucket,
+    /// Something to `fetch()`. The extension's worker gets the request at `/<name>/...`.
+    Fetch,
+}
+
+/// Something of a kind that an extension adds.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Added {
+    /// The extension's id and its kind, like `dev.example.store/bucket`.
+    pub from: String,
+    /// Which one. Apps that give the same name share it.
+    pub name: String,
+}
+
+impl Added {
+    /// The extension's id, and the kind in it.
+    pub fn parts(&self) -> (&str, &str) {
+        self.from.split_once('/').unwrap_or((&self.from, ""))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, expecting = "expected a bucket's name, or an object with from and name")]
+pub enum Bucket {
+    /// This app's own, by its name.
+    Own(String),
+    /// One that an extension keeps, which other apps can use too.
+    Added(Added),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -86,7 +250,12 @@ pub enum Access {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Worker {
+    /// The script. A worker with `assets` can do without one: then it only serves those files.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub main: String,
+    /// A folder of files to serve, such as pages with their scripts, pictures and fonts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assets: Option<Assets>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compatibility_flags: Vec<String>,
     /// Durable Object classes that this worker exports. Each has its own SQLite storage.
@@ -96,6 +265,114 @@ pub struct Worker {
     pub bindings: BTreeMap<String, Binding>,
     #[serde(default)]
     pub network: Network,
+    /// When to call this worker's `scheduled()`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<Schedule>,
+}
+
+/// What Cloudflare calls a Worker's static assets. A request for one of the files gets it, and the worker gets the rest.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Assets {
+    /// The folder, in the app's own.
+    pub directory: String,
+    /// What a page gets for a path that isn't a file. Without this the worker answers, or a 404 if there's no script.
+    #[serde(default, skip_serializing_if = "NotFound::is_none")]
+    pub not_found_handling: NotFound,
+    /// Which addresses a page has: by default `/about` for `about.html`, and `/docs/` for `docs/index.html`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html_handling: Option<HtmlHandling>,
+    /// Has the worker answer first, also where there is a file: for everything, or for paths such as `/api/*`.
+    #[serde(default, skip_serializing_if = "WorkerFirst::is_no")]
+    pub run_worker_first: WorkerFirst,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub enum NotFound {
+    #[default]
+    #[serde(rename = "none")]
+    None,
+    /// `index.html`, for a page that reads its own address.
+    #[serde(rename = "single-page-application")]
+    Page,
+    /// The nearest `404.html`.
+    #[serde(rename = "404-page")]
+    Missing,
+}
+
+impl NotFound {
+    fn is_none(&self) -> bool {
+        *self == Self::None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum HtmlHandling {
+    AutoTrailingSlash,
+    ForceTrailingSlash,
+    DropTrailingSlash,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum WorkerFirst {
+    Always(bool),
+    For(Vec<String>),
+}
+
+impl Default for WorkerFirst {
+    fn default() -> Self {
+        Self::Always(false)
+    }
+}
+
+impl WorkerFirst {
+    fn is_no(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Assets {
+    /// The same in the words of Cloudflare's own config.
+    pub(crate) fn theirs(&self) -> Value {
+        let mut all = serde_json::json!({ "not_found_handling": self.not_found_handling });
+        if let Some(h) = self.html_handling {
+            all["html_handling"] = serde_json::json!(h);
+        }
+        if !self.run_worker_first.is_no() {
+            all["run_worker_first"] = serde_json::json!(self.run_worker_first);
+        }
+        all
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Schedule {
+    /// A cron expression as on Cloudflare: minute, hour, day of the month, month and weekday, in UTC. Weekdays are
+    /// 1 to 7 from Sunday, or their names.
+    pub cron: String,
+    /// What to do once the app is back, when its time came while it was off or the computer slept.
+    #[serde(default, skip_serializing_if = "Missed::is_run")]
+    pub missed: Missed,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Missed {
+    /// Run once, for the last of the times that were missed.
+    #[default]
+    Run,
+    /// Wait for the next time.
+    Skip,
+}
+
+impl Missed {
+    fn is_run(&self) -> bool {
+        *self == Self::Run
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -113,15 +390,59 @@ pub struct Object {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Container {
-    /// The images that it can start, by the names they have in `ctx.container.images`.
+    /// The image that it starts when the code doesn't name one, as Cloudflare's library for containers doesn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Image>,
+    /// In place of that, several to choose from: by the names they have in `ctx.container.images`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub images: BTreeMap<String, Image>,
+    /// How many megabytes of memory each can have on this computer. Any amount if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<u32>,
+    /// How many processors each can keep busy on this computer, like 0.5 or 2. All of them if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<f64>,
+    /// How many seconds each has to finish what it's doing when the app stops or is updated. It's told with SIGTERM, and
+    /// no new ones start meanwhile. None if left out. Cloudflare gives 15 minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grace: Option<u32>,
+    /// Lets programs in it mount folders with FUSE, as they always can on Cloudflare. That makes its walls a lot weaker.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fuse: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Image {
-    /// A Dockerfile in the app's folder. The folder that it's in is what it can copy from.
+    /// A Dockerfile in the app's folder.
     pub dockerfile: String,
+    /// The folder that it can copy from, in the app's folder. The one that it's in if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+}
+
+impl Container {
+    fn all(&self) -> impl Iterator<Item = (Option<&str>, &Image)> {
+        self.image.iter().map(|i| (None, i)).chain(self.images.iter().map(|(name, i)| (Some(name.as_str()), i)))
+    }
+}
+
+/// A container image of an app, and whose it is.
+#[derive(Clone, Copy)]
+pub struct ImageOf<'a> {
+    pub worker: &'a str,
+    pub class: &'a str,
+    /// Nothing for the one that needs no name.
+    pub name: Option<&'a str>,
+    pub image: &'a Image,
+}
+
+impl ImageOf<'_> {
+    /// Where in app.json it is.
+    pub fn at(&self) -> String {
+        let image = self.name.map_or("image".into(), |name| format!("images.{name}"));
+        format!("{FILE}, workers.{}.objects.{}.container.{image}", self.worker, self.class)
+    }
 }
 
 /// What a worker's `fetch()` may reach.
@@ -144,6 +465,16 @@ pub enum Binding {
     Worker(String),
     /// A native service of this app.
     Service(String),
+    /// A bucket for files. A worker sees what an R2 binding gives it.
+    Bucket(Bucket),
+    /// A job of this app, to run.
+    Job(String),
+    /// A queue of this app, to send to.
+    Queue(String),
+    /// A topic of this app, to send to. A worker sees the same as with a queue.
+    Topic(String),
+    /// Something else that an extension of Cell adds, to `fetch()`.
+    Added(Added),
     /// A secret, by the name it is stored under.
     Secret(String),
     /// What extensions add at one of this app's points.
@@ -152,6 +483,8 @@ pub enum Binding {
     Offered(String),
     /// This app's own windows, to open and control: always `true`.
     Windows(bool),
+    /// The files in this worker's own `assets`, to `fetch()`: always `true`.
+    Assets(bool),
     /// A plain value. Text arrives as a string, anything else as parsed JSON.
     Value(Value),
 }
@@ -186,11 +519,17 @@ pub struct Service {
 fn root() -> String { "/".into() }
 fn is_root(s: &String) -> bool { s == "/" }
 fn yes() -> bool { true }
+fn is_no(b: &bool) -> bool { !*b }
 fn is_yes(b: &bool) -> bool { *b }
 
 /// A path inside the app, and not another site's address.
 pub fn is_path(s: &str) -> bool {
     s.starts_with('/') && !s.starts_with("//") && !s.starts_with("/\\")
+}
+/// A folder inside the app that isn't all of it, or the host's own.
+fn is_folder(s: &str) -> bool {
+    let plain = |p: &str| !p.starts_with('.') && !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~".contains(c));
+    s.strip_prefix('/').and_then(|s| s.strip_suffix('/')).is_some_and(|s| s.split('/').all(plain))
 }
 pub fn is_name(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -199,6 +538,15 @@ fn is_identifier(s: &str) -> bool {
     !s.starts_with(|c: char| c.is_ascii_digit())
         && !s.is_empty()
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+const BUCKET: &str = "use lower-case letters, digits and dashes in a bucket's name, at most 63";
+/// What R2 allows in a bucket's name. It's also the name of a folder, so it stays lower-case.
+fn is_bucket(s: &str) -> bool {
+    s.len() <= 63
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.is_empty()
+        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 pub fn is_id(s: &str) -> bool {
     !s.is_empty()
@@ -226,6 +574,12 @@ impl App {
         Ok(app)
     }
 
+    /// What to run in `dir`, the app's folder, after it was fetched from Git.
+    pub fn build_steps(&self, dir: &Path) -> Vec<String> {
+        let usual = || if dir.join("package-lock.json").is_file() { vec!["npm ci".to_owned()] } else { Vec::new() };
+        self.build.clone().unwrap_or_else(usual)
+    }
+
     /// The worker that answers the app's windows.
     pub fn entry(&self) -> &str {
         self.entry.as_ref().or_else(|| self.workers.keys().next()).map_or("", String::as_str)
@@ -237,6 +591,30 @@ impl App {
 
     fn bound(&self) -> impl Iterator<Item = &Binding> {
         self.workers.values().flat_map(|w| w.bindings.values())
+    }
+
+    /// Its own buckets: those that its workers use, and those behind the kinds that it adds.
+    pub fn buckets(&self) -> Vec<&str> {
+        let used = self.bound().filter_map(|b| if let Binding::Bucket(Bucket::Own(n)) = b { Some(n.as_str()) } else { None });
+        let mut all: Vec<_> = used.chain(self.kinds.values().filter_map(|k| k.bucket.as_deref())).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// What its workers use of the kinds that extensions add to Cell, and what they get.
+    pub fn added(&self) -> Vec<(&Added, Gives)> {
+        let mut all: Vec<_> = self
+            .bound()
+            .filter_map(|b| match b {
+                Binding::Bucket(Bucket::Added(a)) => Some((a, Gives::Bucket)),
+                Binding::Added(a) => Some((a, Gives::Fetch)),
+                _ => None,
+            })
+            .collect();
+        all.sort_unstable_by_key(|(a, gives)| (*a, *gives == Gives::Fetch));
+        all.dedup();
+        all
     }
 
     /// The points whose extensions a worker asks for.
@@ -255,31 +633,56 @@ impl App {
         all
     }
 
-    /// Whether any worker calls the host.
-    pub fn calls_host(&self) -> bool {
-        self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty()
+    /// The commands of the native programs that it runs. Those can do anything that its user can.
+    pub fn programs(&self) -> Vec<&[String]> {
+        self.services.values().map(|s| s.command.as_slice()).chain(self.jobs.values().map(|j| j.command.as_slice())).collect()
     }
 
-    /// The workers that other apps can reach, through the host.
-    pub fn callable(&self) -> Vec<&str> {
-        let added = self.extends.iter().flat_map(|e| e.adds.iter().map(|a| a.worker.as_str()));
-        let mut all: Vec<_> = self.offers.values().map(String::as_str).chain(added).collect();
+    pub fn has_queues(&self) -> bool {
+        !self.queues.is_empty() || !self.topics.is_empty()
+    }
+
+    /// The topics of other apps that its queues follow, each as the app's id and the topic's name.
+    pub fn follows(&self) -> Vec<(&str, &str)> {
+        let mut all: Vec<_> = self.queues.values().filter_map(|q| q.topic.as_ref()?.split_once('/')).collect();
         all.sort_unstable();
         all.dedup();
         all
     }
 
-    /// Every container image, with where in app.json it is.
-    pub fn images(&self) -> Vec<(String, &str, &Image)> {
-        let mut all = Vec::new();
-        for (name, w) in &self.workers {
-            for (class, o) in &w.objects {
-                for (image, spec) in o.container.iter().flat_map(|c| &c.images) {
-                    all.push((format!("{FILE}, workers.{name}.objects.{class}.container.images.{image}"), image.as_str(), spec));
-                }
-            }
-        }
+    /// Its topics that other apps can follow.
+    pub fn shares(&self) -> impl Iterator<Item = &str> {
+        self.topics.iter().filter(|(_, t)| t.shared).map(|(name, _)| name.as_str())
+    }
+
+    /// Whether any worker, or what Cell adds to the app, calls the host.
+    pub fn calls_host(&self) -> bool {
+        !self.jobs.is_empty() || !self.follows().is_empty() || self.shares().next().is_some() || self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty() || !self.added().is_empty()
+    }
+
+    /// The workers that other apps can reach, through the host.
+    pub fn callable(&self) -> Vec<&str> {
+        let added = self.extends.iter().flat_map(|e| e.adds.iter().map(|a| a.worker.as_str()));
+        let kinds = self.kinds.values().filter_map(|k| k.worker.as_deref());
+        let mut all: Vec<_> = self.offers.values().map(String::as_str).chain(added).chain(kinds).collect();
+        all.sort_unstable();
+        all.dedup();
         all
+    }
+
+    /// Every class that has containers, with its worker.
+    pub fn containers(&self) -> Vec<(&str, &str, &Container)> {
+        self.workers.iter().flat_map(|(worker, w)| w.objects.iter().filter_map(move |(class, o)| Some((worker.as_str(), class.as_str(), o.container.as_ref()?)))).collect()
+    }
+
+    pub fn images(&self) -> Vec<ImageOf<'_>> {
+        self.containers().into_iter().flat_map(|(worker, class, c)| c.all().map(move |(name, image)| ImageOf { worker, class, name, image })).collect()
+    }
+
+    /// The workers that the host calls by a handler of theirs other than `fetch()`.
+    pub fn handlers(&self) -> Vec<&str> {
+        let consumes = |name: &String| self.queues.values().any(|q| q.consumer.as_ref() == Some(name));
+        self.workers.iter().filter(|(name, w)| !w.schedules.is_empty() || consumes(name)).map(|(name, _)| name.as_str()).collect()
     }
 
     /// The names of every secret that a worker asks for.
@@ -324,6 +727,9 @@ impl App {
         {
             return err("version".into(), "use three numbers, like 1.2.0".into());
         }
+        if let Some(i) = self.build.iter().flatten().position(|line| line.trim().is_empty() || line.chars().any(char::is_control)) {
+            return err(format!("build[{i}]"), "give one command on one line".into());
+        }
         if self.workers.is_empty() {
             return err("workers".into(), "an app needs at least one worker".into());
         }
@@ -366,7 +772,13 @@ impl App {
                 if !w.objects.is_empty() || w.bindings.values().any(|b| matches!(b, Binding::Service(_))) {
                     return err(format!("{at}.cloudflare"), "it can't have Durable Objects or call a native service".into());
                 }
+                if w.assets.is_some() {
+                    return err(format!("{at}.cloudflare.assets"), "this is for the app's own workers".into());
+                }
             }
+        }
+        if let Some(folder) = self.public.iter().find(|f| !is_folder(f)) {
+            return err("public".into(), format!("give a folder of the app, like /files/, not \"{folder}\""));
         }
         if let Some(point) = self.accepts.iter().find(|p| !is_name(p)) {
             return err("accepts".into(), format!("use letters, digits, - and _ in a point's name, not \"{point}\""));
@@ -393,6 +805,51 @@ impl App {
                 }
             }
         }
+        for (name, j) in &self.jobs {
+            let at = |field: &str| format!("jobs.{name}{field}");
+            if !is_name(name) {
+                return err(at(""), "use letters, digits, - and _ in a job's name".into());
+            }
+            if j.command.first().is_none_or(String::is_empty) {
+                return err(at(".command"), "name the program to start".into());
+            }
+            for (field, value, most) in [(".timeout", j.timeout, 7 * 86_400), (".memory", j.memory, 1024 * 1024), (".maxConcurrency", j.max_concurrency, 100), (".keepDays", j.keep_days, 3650)] {
+                if value.is_some_and(|v| !(1..=most).contains(&v)) {
+                    return err(at(field), format!("give a number from 1 to {most}"));
+                }
+            }
+            if let Some(q) = j.done.as_ref().filter(|q| !self.queues.contains_key(*q)) {
+                return err(at(".done"), format!("there is no queue \"{q}\". Add it to \"queues\""));
+            }
+        }
+        for (name, t) in &self.topics {
+            if !is_name(name) {
+                return err(format!("topics.{name}"), "use letters, digits, - and _ in a topic's name".into());
+            }
+            if t.keep_days.is_some_and(|d| !(1..=3650).contains(&d)) {
+                return err(format!("topics.{name}.keepDays"), "give a number of days from 1 to 3650".into());
+            }
+        }
+        for (name, q) in &self.queues {
+            self.check_queue(name, q)?;
+        }
+        for (id, k) in &self.kinds {
+            let at = format!("kinds.{id}");
+            if !is_name(id) {
+                return err(at, "use letters, digits, - and _ in a kind's id. Its name can be anything".into());
+            }
+            if k.name.trim().is_empty() || k.about.trim().is_empty() {
+                return err(at, "give it a name, and say in \"about\" what it is. People choose it by those".into());
+            }
+            match (&k.worker, &k.bucket) {
+                (Some(w), None) if !self.workers.contains_key(w) => return err(format!("{at}.worker"), format!("there is no worker \"{w}\"")),
+                (Some(_), None) => {}
+                (None, Some(_)) if k.gives != Gives::Bucket => return err(format!("{at}.bucket"), "only a kind that gives a bucket can be kept in one".into()),
+                (None, Some(b)) if !is_bucket(b) => return err(format!("{at}.bucket"), BUCKET.into()),
+                (None, Some(_)) => {}
+                _ => return err(at, "say what answers: a \"worker\" of this extension, or a \"bucket\"".into()),
+            }
+        }
         for (name, w) in &self.windows {
             let at = format!("windows.{name}");
             if !is_name(name) {
@@ -405,24 +862,104 @@ impl App {
         Ok(())
     }
 
+    fn check_queue(&self, name: &str, q: &Queue) -> Result<(), (String, String)> {
+        let err = |field: &str, why: String| Err((format!("queues.{name}{field}"), why));
+        // What a queue is called on Cloudflare.
+        if !is_bucket(name) {
+            return err("", "use lower-case letters, digits and dashes in a queue's name, at most 63".into());
+        }
+        if let Some(w) = q.consumer.as_ref().filter(|w| !self.workers.contains_key(*w)) {
+            return err(".consumer", format!("there is no worker \"{w}\""));
+        }
+        if let Some(to) = &q.dead_letter_queue {
+            if to == name {
+                return err(".deadLetterQueue", "name another queue".into());
+            }
+            if !self.queues.contains_key(to) {
+                return err(".deadLetterQueue", format!("there is no queue \"{to}\". Add it to \"queues\", as \"{to}\": {{}}"));
+            }
+        }
+        let limits = [
+            (".maxBatchSize", q.max_batch_size, 1, 100), (".maxBatchTimeout", q.max_batch_timeout, 0, 60), (".maxConcurrency", q.max_concurrency, 1, 250),
+            (".maxRetries", q.max_retries, 0, 100), (".retryDelay", q.retry_delay, 0, 86_400),
+        ];
+        for (field, value, least, most) in limits {
+            if value.is_some_and(|v| !(least..=most).contains(&v)) {
+                return err(field, format!("give a number from {least} to {most}"));
+            }
+            if value.is_some() && q.consumer.is_none() {
+                return err(field, "this is for a queue with a consumer".into());
+            }
+        }
+        let Some(topic) = &q.topic else {
+            return if q.start == Start::Latest { Ok(()) } else { err(".start", "this is for a queue that follows a topic".into()) };
+        };
+        if q.consumer.is_none() {
+            return err(".consumer", "name the worker that gets the events".into());
+        }
+        match topic.split_once('/') {
+            None if !self.topics.contains_key(topic) => err(".topic", format!("there is no topic \"{topic}\" in this app. One that another app shares has that app's id before it, like dev.example.news/found")),
+            Some((id, _)) if id == self.id => err(".topic", "leave out this app's own id".into()),
+            Some((id, name)) if !is_id(id) || !is_name(name) => err(".topic", "give the other app's id and its topic, like dev.example.news/found".into()),
+            _ => Ok(()),
+        }
+    }
+
     fn check_worker(&self, name: &str, w: &Worker, at: &str) -> Result<(), (String, String)> {
         let err = |at: String, why: String| Err((at, why));
+        if let Some(a) = &w.assets {
+            // The worker can hand out what's in there, so it has to be the app's own.
+            if a.directory.is_empty() || Path::new(&a.directory).components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
+                return err(format!("{at}.assets.directory"), "name a folder in the app's own folder, like public".into());
+            }
+            if w.main.is_empty() && !a.run_worker_first.is_no() {
+                return err(format!("{at}.assets.runWorkerFirst"), "this worker has no script to run".into());
+            }
+        }
         if w.main.is_empty() {
-            return err(format!("{at}.main"), "name the worker's script".into());
+            let uses = [("objects", w.objects.is_empty()), ("bindings", w.bindings.is_empty()), ("schedules", w.schedules.is_empty())];
+            if w.assets.is_none() {
+                return err(format!("{at}.main"), "name the worker's script".into());
+            }
+            if let Some((what, _)) = uses.iter().find(|(_, none)| !none) {
+                return err(format!("{at}.{what}"), "this is for a worker with a script. Add \"main\"".into());
+            }
+            if let Some((q, _)) = self.queues.iter().find(|(_, q)| q.consumer.as_deref() == Some(name)) {
+                return err(format!("queues.{q}.consumer"), format!("{name} has no script to take messages with"));
+            }
         }
         if let Some(class) = w.objects.keys().find(|c| !is_identifier(c)) {
             return err(format!("{at}.objects.{class}"), "this isn't a class name".into());
         }
         for (class, c) in w.objects.iter().filter_map(|(n, o)| Some((n, o.container.as_ref()?))) {
             let at = format!("{at}.objects.{class}.container");
-            if c.images.is_empty() {
-                return err(format!("{at}.images"), "name at least one image".into());
+            if c.image.is_some() != c.images.is_empty() {
+                return err(at, "give it one \"image\", or several \"images\" with a name for each".into());
             }
             if let Some(name) = c.images.keys().find(|n| !is_id(n)) {
                 return err(format!("{at}.images.{name}"), "use lower-case letters, digits and dashes in an image's name".into());
             }
+            // Docker takes nothing under 6 MB.
+            if c.memory.is_some_and(|m| m < 6) {
+                return err(format!("{at}.memory"), "give a number of megabytes, 6 or more".into());
+            }
+            if c.cpus.is_some_and(|n| !(0.01..=1024.0).contains(&n)) {
+                return err(format!("{at}.cpus"), "give a number of processors, like 0.5 or 2".into());
+            }
+            if c.grace.is_some_and(|s| s > 24 * 60 * 60) {
+                return err(format!("{at}.grace"), "give a number of seconds, at most a day".into());
+            }
             if w.network == Network::None {
                 return err(at, "\"network\": \"none\" doesn't hold for a container, so a worker can't have both".into());
+            }
+        }
+        for (i, s) in w.schedules.iter().enumerate() {
+            let at = format!("{at}.schedules[{i}].cron");
+            if let Err(why) = Cron::parse(&s.cron) {
+                return err(at, why);
+            }
+            if w.schedules[..i].iter().any(|other| other.cron == s.cron) {
+                return err(at, "this worker has the same one already".into());
             }
         }
         for (key, b) in &w.bindings {
@@ -440,6 +977,29 @@ impl App {
                 Binding::Service(t) if !self.services.contains_key(t) => {
                     return err(at, format!("there is no service \"{t}\""));
                 }
+                Binding::Job(t) if !self.jobs.contains_key(t) => return err(at, format!("there is no job \"{t}\"")),
+                Binding::Queue(t) if !self.queues.contains_key(t) => {
+                    return err(at, format!("there is no queue \"{t}\". Add it to \"queues\""));
+                }
+                Binding::Topic(t) if !self.topics.contains_key(t) => {
+                    return err(at, format!("there is no topic \"{t}\". Add it to \"topics\""));
+                }
+                Binding::Bucket(Bucket::Own(t)) if !is_bucket(t) => return err(at, BUCKET.into()),
+                Binding::Bucket(Bucket::Added(a)) | Binding::Added(a) => {
+                    let (id, kind) = a.parts();
+                    if !is_id(id) || !is_name(kind) {
+                        return err(format!("{at}.from"), "give the extension's id and its kind, like dev.example.store/bucket".into());
+                    }
+                    if id == self.id {
+                        return err(format!("{at}.from"), "an extension can't use its own kinds".into());
+                    }
+                    if matches!(b, Binding::Bucket(_)) && !is_bucket(&a.name) {
+                        return err(format!("{at}.name"), BUCKET.into());
+                    }
+                    if !is_name(&a.name) {
+                        return err(format!("{at}.name"), "use letters, digits, - and _ in the name".into());
+                    }
+                }
                 Binding::Extensions(t) if !self.accepts.contains(t) => {
                     return err(at, format!("\"accepts\" doesn't list the point \"{t}\""));
                 }
@@ -447,6 +1007,8 @@ impl App {
                     return err(at, "only an extension is offered something. Add \"extends\" to say what this extends".into());
                 }
                 Binding::Offered(t) if !is_name(t) => return err(at, "name what the other app offers".into()),
+                Binding::Assets(false) => return err(at, "use true, or take the binding out".into()),
+                Binding::Assets(_) if w.assets.is_none() => return err(at, "this worker has no \"assets\"".into()),
                 Binding::Windows(false) => return err(at, "use true, or take the binding out".into()),
                 Binding::Secret(t) if !is_identifier(t) => {
                     return err(at, "use letters, digits and _ in a secret's name".into());
@@ -500,17 +1062,58 @@ mod tests {
             (r#"{"workers":{"web":{"bindings":{"N":{"worker":"api"}}}}}"#, "there is no worker \"api\""),
             (r#"{"workers":{"api":{"main":"b.js"}}}"#, "app.json, entry:"),
             (r#"{"workers":{"web":{"network":"some"}}}"#, "app.json, workers.web.network: unknown variant"),
+            (r#"{"workers":{"web":{"assets":{"directory":"../other"}}}}"#, "app.json, workers.web.assets.directory: name a folder in the app's own folder"),
+            (r#"{"workers":{"web":{"bindings":{"F":{"assets":true}}}}}"#, "app.json, workers.web.bindings.F: this worker has no \"assets\""),
+            (r#"{"workers":{"web":{"main":"","assets":{"directory":"x","runWorkerFirst":true}}}}"#, "app.json, workers.web.assets.runWorkerFirst: this worker has no script"),
+            (r#"{"workers":{"web":{"main":"","assets":{"directory":"x"}}}}"#, "app.json, workers.web.objects: this is for a worker with a script"),
+            (r#"{"workers":{"web":{"main":""}}}"#, "app.json, workers.web.main: name the worker's script"),
+            (r#"{"workers":{"web":{"schedules":[{"cron":"61 * * * *"}]}}}"#, "app.json, workers.web.schedules[0].cron: 61 isn't a minute"),
+            (r#"{"workers":{"web":{"schedules":[{"cron":"0 * * * *"},{"cron":"0 * * * *"}]}}}"#, "app.json, workers.web.schedules[1].cron: this worker has the same"),
+            (r#"{"workers":{"web":{"bindings":{"Q":{"queue":"due"}}}}}"#, "app.json, workers.web.bindings.Q: there is no queue \"due\""),
+            (r#"{"workers":{"web":{"bindings":{"J":{"job":"make"}}}}}"#, "app.json, workers.web.bindings.J: there is no job \"make\""),
+            (r#"{"jobs":{"make":{"command":[]}}}"#, "app.json, jobs.make.command: name the program"),
+            (r#"{"jobs":{"make":{"command":["x"],"timeout":0}}}"#, "app.json, jobs.make.timeout: give a number from 1"),
+            (r#"{"jobs":{"make":{"command":["x"],"done":"due"}}}"#, "app.json, jobs.make.done: there is no queue \"due\""),
+            (r#"{"queues":{"Due":{}}}"#, "app.json, queues.Due: use lower-case"),
+            (r#"{"queues":{"due":{"consumer":"api"}}}"#, "app.json, queues.due.consumer: there is no worker"),
+            (r#"{"queues":{"due":{"consumer":"web","deadLetterQueue":"lost"}}}"#, "app.json, queues.due.deadLetterQueue: there is no queue \"lost\""),
+            (r#"{"queues":{"due":{"consumer":"web","maxBatchSize":101}}}"#, "app.json, queues.due.maxBatchSize: give a number from 1 to 100"),
+            (r#"{"queues":{"due":{"maxRetries":1}}}"#, "app.json, queues.due.maxRetries: this is for a queue with a consumer"),
+            (r#"{"queues":{"due":{"consumer":"web","topic":"found"}}}"#, "app.json, queues.due.topic: there is no topic \"found\" in this app"),
+            (r#"{"topics":{"found":{}},"queues":{"due":{"topic":"found"}}}"#, "app.json, queues.due.consumer: name the worker"),
+            (r#"{"queues":{"due":{"consumer":"web","topic":"dev.example.a/found"}}}"#, "leave out this app's own id"),
+            (r#"{"queues":{"due":{"consumer":"web","start":"earliest"}}}"#, "app.json, queues.due.start: this is for"),
+            (r#"{"topics":{"found":{"keepDays":0}}}"#, "app.json, topics.found.keepDays:"),
             (r#"{"windows":{"main":{"path":"//evil.example"}}}"#, "app.json, windows.main.path:"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"web.Notes"}}}}}"#, "same storage as"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"../x"}}}}}"#, "in storageKey"),
-            (r#"{"workers":{"web":{"objects":{"Notes":{"container":{"images":{}}}}}}}"#, "app.json, workers.web.objects.Notes.container.images: name at least one"),
+            (r#"{"workers":{"web":{"objects":{"Notes":{"container":{"images":{}}}}}}}"#, "app.json, workers.web.objects.Notes.container: give it one"),
             (r#"{"workers":{"web":{"network":"none","objects":{"Notes":{"container":{"images":{"base":{"dockerfile":"Dockerfile"}}}}}}}}"#, "app.json, workers.web.objects.Notes.container: \"network\""),
+            (r#"{"workers":{"web":{"objects":{"Notes":{"container":{"memory":1,"images":{"base":{"dockerfile":"Dockerfile"}}}}}}}}"#, "Notes.container.memory: give a number"),
+            (r#"{"workers":{"web":{"objects":{"Notes":{"container":{"cpus":0,"images":{"base":{"dockerfile":"Dockerfile"}}}}}}}}"#, "Notes.container.cpus: give a number"),
             (r#"{"version":"1.2"}"#, "app.json, version:"),
+            (r#"{"build":["npm ci"," "]}"#, "app.json, build[1]: give one command"),
+            (r#"{"build":["npm ci\nrm x"]}"#, "app.json, build[0]: give one command"),
             (r#"{"services":{"v":{"command":["x"],"cloudflare":{"main":"v.ts","bindings":{"K":{"worker":"api"}}}}}}"#, "app.json, services.v.cloudflare.bindings.K: there is no worker"),
             (r#"{"accepts":["a b"]}"#, "app.json, accepts:"),
+            (r#"{"public":["/files/","/"]}"#, "app.json, public: give a folder of the app, like /files/, not \"/\""),
+            (r#"{"public":["/files"]}"#, "app.json, public:"),
+            (r#"{"public":["//evil.example/"]}"#, "app.json, public:"),
+            (r#"{"public":["/.host/"]}"#, "app.json, public:"),
+            (r#"{"public":["/files/../"]}"#, "app.json, public:"),
+            (r#"{"public":["/%2e/"]}"#, "app.json, public:"),
             (r#"{"offers":{"all":"api"}}"#, "app.json, offers.all: there is no worker \"api\""),
             (r#"{"workers":{"web":{"bindings":{"X":{"extensions":"page"}}}}}"#, "app.json, workers.web.bindings.X: \"accepts\" doesn't list"),
             (r#"{"workers":{"web":{"bindings":{"X":{"offered":"all"}}}}}"#, "only an extension is offered something"),
+            (r#"{"workers":{"web":{"bindings":{"F":{"bucket":"../x"}}}}}"#, "app.json, workers.web.bindings.F: use lower-case letters"),
+            (r#"{"workers":{"web":{"bindings":{"F":{"bucket":7}}}}}"#, "app.json, workers.web.bindings.F.bucket: expected a bucket's name, or an object with from and name"),
+            (r#"{"workers":{"web":{"bindings":{"F":{"bucket":{"from":"dev.example.s","name":"x"}}}}}}"#, "app.json, workers.web.bindings.F.from: give the extension's id and its kind"),
+            (r#"{"workers":{"web":{"bindings":{"F":{"bucket":{"from":"dev.example.s/b","name":"X"}}}}}}"#, "app.json, workers.web.bindings.F.name: use lower-case"),
+            (r#"{"workers":{"web":{"bindings":{"F":{"added":{"from":"dev.example.a/b","name":"x"}}}}}}"#, "an extension can't use its own kinds"),
+            (r#"{"kinds":{"b":{"name":"B","about":"A b.","gives":"bucket"}}}"#, "app.json, kinds.b: say what answers"),
+            (r#"{"kinds":{"b":{"name":"B","about":"A b.","gives":"bucket","worker":"api"}}}"#, "app.json, kinds.b.worker: there is no worker \"api\""),
+            (r#"{"kinds":{"b":{"name":"B","about":"A b.","gives":"fetch","bucket":"b"}}}"#, "app.json, kinds.b.bucket: only a kind that gives a bucket"),
+            (r#"{"kinds":{"b":{"name":"B","about":" ","gives":"bucket","bucket":"b"}}}"#, "app.json, kinds.b: give it a name"),
             (r#"{"extends":{"app":"dev.example.a"}}"#, "app.json, extends.app:"),
             (r#"{"extends":{"app":"dev.example.b","adds":[{"to":"page","worker":"api"}]}}"#, "app.json, extends.adds[0].worker: there is no worker"),
         ] {

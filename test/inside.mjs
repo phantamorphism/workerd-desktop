@@ -3,7 +3,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { launch, shot, windowNamed, x } from "./driver.mjs";
-import { alive, check, finish, sleep, temp, tree } from "./lib.mjs";
+import { alive, check, coreTree, finish, sleep, temp } from "./lib.mjs";
 
 const manager = resolve("target/debug/Cell"), data = join(temp, "data"), env = { CELL_DATA: data };
 
@@ -15,7 +15,7 @@ const PAGE = `<!doctype html><title>x</title><body style="margin:0;background:CO
   socket.onclose = () => drops++;
   addEventListener("keydown", (e) => { if (e.key.length === 1) document.getElementById("t").textContent = typed += e.key; });
   const t = window.__TAURI_INTERNALS__;
-  if (t) for (const [cmd, args] of [["apps", {}], ["settings", {}], ["move_storage", { dir: null }], ["stop", { id: "dev.example.red" }], ["show_window", { which: null, margins: { left: 0, top: 0, right: 0, bottom: 0 }, focus: false }], ["plugin:event|listen", { event: "log", target: { kind: "Any" }, handler: 1 }], ["plugin:webview|reparent", { label: "main", window: "main" }]])
+  if (t) for (const [cmd, args] of [["core", { command: "apps", args: {} }], ["core", { command: "quit", args: {} }], ["move_storage", { dir: null }], ["stop", { id: "dev.example.red" }], ["show_window", { which: null, margins: { left: 0, top: 0, right: 0, bottom: 0 }, focus: false }], ["plugin:event|listen", { event: "log", target: { kind: "Any" }, handler: 1 }], ["plugin:webview|reparent", { label: "main", window: "main" }]])
     t.invoke(cmd, args).then(() => got.push("GOT IN: " + cmd), () => got.push("refused"));
   setInterval(() => fetch("/state", { method: "POST", body: JSON.stringify({ born, typed, drops, got, w: innerWidth, h: innerHeight, path: location.pathname }) }), 100);
 </script>`;
@@ -45,10 +45,10 @@ const app = (name, color, port) => {
   return { dir, id, kept: () => get("/kept"), call: (...a) => get("/call", a), state: async (path = "/") => (await sleep(250), (await get("/state"))[path]) };
 };
 const red = app("red", "#c33", PORT), blue = app("blue", "#36c", PORT + 1);
-const pidOf = (id) => tree(process.pid).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
+const pidOf = (id) => coreTree(join(temp, "data")).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
 
 let p;
-const add = async (dir) => { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); await p.sees("isn't running"); };
+const add = async (dir) => { await p.click("Add app"); await p.fill("dialog .pick input", dir); await p.click("Add"); await p.click("Add and start"); };
 const open = async () => { p = await launch(manager, [], env); return p; };
 let last;
 /** Where apps show, also while another tab has that room. */
@@ -69,7 +69,6 @@ const fits = async (s) => { const at = await stage(); return Math.abs(s.w - at.w
 try {
   await open();
   await add(red.dir);
-  await p.click("Start");
   await p.sees("1 running");
   check("a started app shows inside the manager", (await seen()) === RED && (await windowNamed("The red app", 300)) === null, await seen());
   check("it fills the room there", await fits(await red.state()), JSON.stringify(await red.state()));
@@ -78,7 +77,8 @@ try {
   shot("inside");
 
   await add(join(blue.dir, "app.json"));
-  check("an app can be added by its app.json", await p.sees("blue isn't running"));
+  check("an app can be added by its app.json", await p.sees("2 running"));
+  await p.tab(); await p.click("Stop"); await p.click("Back to blue"); await p.sees("blue isn't running");
   check("one that doesn't run has nothing over its page", (await seen()) !== RED);
   await p.click("Start blue");
   await p.sees("2 running");
@@ -103,7 +103,7 @@ try {
   check("nor is a dialog", (await seen()) !== RED);
   const corner = async () => { const at = await stage(), g = geometry(await windowNamed("Cell")); return pixel(+g.X + at.x + 40, +g.Y + at.y + at.h - 40); };
   const dimmed = await corner();
-  check("and the app stays in view behind it", /^#8[45]2[12]2[12]$/.test(dimmed), dimmed);
+  check("and the app stays in view behind it", /^#B[345](2F|3[01]){2}$/.test(dimmed), dimmed);
   shot("dialog");
   await p.click("Cancel");
   check("which leaves the app there", (await seen()) === RED && await p.run(() => document.querySelector("#stage").childElementCount === 0));
@@ -116,13 +116,13 @@ try {
   await p.until("its size is back", () => p.run(() => innerWidth === 1080));
 
   // The sidebar as a strip of icons.
-  const strip = () => p.run(() => ({ width: document.querySelector("#side").offsetWidth, names: [...document.querySelectorAll("#side nav button")].map((b) => b.title), text: document.querySelector("#side").innerText.replace(/\s/g, "") }));
+  const strip = () => p.run(() => ({ width: document.querySelector("#side").offsetWidth, names: [...document.querySelectorAll("#side nav button")].map((b) => b.title), text: [...document.querySelectorAll("#side .ui-item-text, #side h1")].some((t) => t.offsetWidth > 1) }));
   await p.click("Fold the sidebar");
   check("the sidebar folds, and the app takes the room", (await seen()) === RED && await fits(await red.state()) && (await stage()).x === (await strip()).width && last.x < 70, JSON.stringify(last));
   await type("five");
   const folded = await red.state();
   check("with the page as it was, and the keyboard", folded.born === r.born && folded.drops === 0 && folded.typed === "onethreefive", JSON.stringify(folded));
-  check("names show at the icons", (await strip()).names.join() === "red · Running,blue · Running" && (await strip()).text === "RB", JSON.stringify(await strip()));
+  check("names show at the icons", (await strip()).names.join() === "red · Running,blue · Running" && !(await strip()).text, JSON.stringify(await strip()));
   shot("folded");
   await p.click(`css:[data-app="${blue.id}"]`);
   check("an icon switches to its app", (await seen()) === BLUE);
@@ -202,8 +202,8 @@ try {
   mkdirSync(disk);
   writeFileSync(join(disk, "mine.txt"), "mine");
   await p.click("Move the storage");
-  await p.fill("dialog input", disk);
-  await p.click("css:dialog button.main");
+  await p.fill("dialog .pick input", disk);
+  await p.click("css:dialog .ui-main");
   check("the storage moves, into a folder of its own", await p.until("moved", () => p.run((d) => document.querySelector("[data-folder=storage]")?.textContent === d, join(disk, "cell")), 15000) && !existsSync(join(data, "apps")), await p.run(() => document.querySelector("#settings")?.innerText));
   check("the apps that ran run again", await p.sees("2 running"));
   check("with their data", (await red.kept()) === n + 1 && existsSync(join(disk, "cell", red.id, "objects")));
@@ -212,24 +212,25 @@ try {
 
   await p.click("Open in new window");
   await windowNamed("The red app");
-  check("closing the manager stops everything", await p.quit("Cell"));
+  check("closing the manager and stopping its core leaves nothing", await p.quit("Cell"));
   await open();
   check("a window opens where it last was", (await windowNamed("The red app", 10000)) !== null && await p.sees("2 running", 10000));
   check("from the storage that was chosen", (await red.kept()) === n + 2);
   await p.click("Fold the sidebar");
+  await sleep(500); // it moves there
   await p.click("Settings");
   await p.css("[data-key='set/place']");
   await p.choose("[data-key='set/place']", "own");
   await p.click("css:[data-key='set/resume']");
   await p.click("Move back");
-  await p.click("css:dialog button.main");
+  await p.click("css:dialog .ui-main");
   check("the storage moves back", await p.until("back", async () => existsSync(join(data, "apps", red.id)), 15000) && !existsSync(join(disk, "cell")) && readdirSync(disk).join() === "mine.txt");
   check("apps can open in windows of their own instead", (await windowNamed("The blue app", 10000)) !== null);
-  await p.until("both", () => p.run(() => document.querySelectorAll("#side .dot.running").length === 2), 10000);
+  await p.until("both", () => p.run(() => document.querySelectorAll("#side [data-state=running]").length === 2), 10000);
   await p.quit("Cell");
   await open();
   await sleep(1500);
-  check("and they needn't start with the manager", (await p.run(() => document.querySelectorAll("#side .dot.running").length)) === 0 && (await p.text()).includes("isn't running"));
+  check("and they needn't start with the manager", (await p.run(() => document.querySelectorAll("#side [data-state=running]").length)) === 0 && (await p.text()).includes("isn't running"));
   check("a folded sidebar is still folded next time", (await strip()).width < 70);
   check("what an app printed is in its log file, for this user only", /^\d{4}-.*Z \w+: kept one more$/m.test(readFileSync(log, "utf8")) && (statSync(log).mode & 0o077) === 0);
   await p.quit("Cell");

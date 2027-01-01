@@ -1,0 +1,353 @@
+//! Cell without its window: it keeps the list of apps, runs them, and answers whoever shows them. That's the
+//! desktop window, a page in a browser, or a command in a terminal, and all of them can come and go.
+
+mod access;
+mod apps;
+mod backup;
+pub mod client;
+mod clones;
+mod commands;
+mod events;
+mod git;
+mod login;
+mod logs;
+mod market;
+mod markets;
+mod moved;
+pub mod serve;
+mod settings;
+mod template;
+pub mod versions;
+mod web;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::net::SocketAddr;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread;
+
+use cell_host::{Host, Status, Tools};
+use serde::{Deserialize, Serialize};
+
+pub use access::Access;
+pub use apps::plain;
+pub use web::PAGES;
+use apps::{Entry, Registry};
+use backup::Backups;
+use clones::Clones;
+use markets::Markets;
+pub use events::Event;
+use events::Events;
+use login::Login;
+use logs::Logs;
+use settings::Store;
+
+pub type Answer<T> = Result<T, String>;
+
+/// Where everything is kept, unless the environment says otherwise.
+pub fn data_folder() -> Answer<PathBuf> {
+    if let Some(dir) = std::env::var_os("CELL_DATA") {
+        return std::path::absolute(dir).map_err(|e| e.to_string());
+    }
+    let home = home()?;
+    let usual = if cfg!(target_os = "macos") { home.join("Library/Application Support") } else { home.join(".local/share") };
+    let named = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|dir| cfg!(target_os = "linux") && dir.is_absolute());
+    Ok(named.unwrap_or(usual).join("cell"))
+}
+
+fn home() -> Answer<PathBuf> {
+    std::env::home_dir().filter(|dir| dir.is_absolute()).ok_or_else(|| "there is no home folder. Name one for the data in CELL_DATA".into())
+}
+
+/// Where a Mac keeps logs, and Console.app finds them. Elsewhere they go beside the data.
+fn usual_logs(data: &Path) -> Answer<PathBuf> {
+    if cfg!(target_os = "macos") && std::env::var_os("CELL_DATA").is_none() {
+        return Ok(home()?.join("Library/Logs/cell"));
+    }
+    Ok(data.join("logs"))
+}
+
+/// Writes a file in one step, so that nobody can read half of it.
+fn replace(file: &Path, bytes: &[u8]) -> Answer<()> {
+    let temp = file.with_extension(format!("tmp-{}", std::process::id()));
+    fs::write(&temp, bytes).and_then(|()| fs::rename(&temp, file)).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        format!("{}: {e}", file.display())
+    })
+}
+
+/// What a core says about itself to whoever finds it. That may be another version, which has to understand
+/// enough to take over, so anything that's missing here gets its default.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Hello {
+    pub pid: u32,
+    /// Where its program is, and with which others it runs. Cores before this was added don't say.
+    pub program: Option<PathBuf>,
+    pub workerd: PathBuf,
+    pub esbuild: PathBuf,
+    /// Tells one build of the core from another.
+    pub build: String,
+    pub data: PathBuf,
+    pub name: Option<String>,
+    /// Whether it goes on with nothing running and nobody watching.
+    pub kept: bool,
+    /// Where a browser finds it, if it listens at all, and the address to give one.
+    pub listens: Option<SocketAddr>,
+    pub address: Option<String>,
+    /// Whether a desktop window is open on it.
+    pub window: bool,
+    /// The file that secrets are in, where there is no keychain.
+    pub secrets_file: Option<PathBuf>,
+    /// The apps that run now, by id.
+    pub running: BTreeMap<String, String>,
+}
+
+/// Whether this build can read what's there and run what it needs. An update asks before the core that works has
+/// to end, so this changes nothing.
+pub fn check(data: &Path) -> Answer<()> {
+    Store::load(data.join("settings.json"), data.join("apps"), data.join("logs")).and_then(|store| kept_in(&store))?;
+    Registry::load(data.join("apps.json"))?;
+    let Tools { workerd, esbuild } = Tools::from_env();
+    for program in [workerd, esbuild] {
+        let said = Command::new(&program).arg("--version").output().map_err(|e| format!("{}: {e}", program.display()))?;
+        if !said.status.success() {
+            return Err(format!("{} doesn't run here. {}", program.display(), String::from_utf8_lossy(&said.stderr).trim()));
+        }
+    }
+    Ok(())
+}
+
+/// Where the apps' data is. An unplugged disk must not look like a lot of apps with no data.
+fn kept_in(store: &Store) -> Answer<PathBuf> {
+    let storage = store.storage();
+    if store.get().storage.is_some() && !storage.exists() {
+        return Err(format!("The apps' data is in {}, which isn't there. Connect that disk and try again.", storage.display()));
+    }
+    Ok(storage)
+}
+
+pub struct Core {
+    data: PathBuf,
+    name: Option<String>,
+    build: String,
+    registry: Registry,
+    clones: Clones,
+    markets: Markets,
+    store: Store,
+    logs: Arc<Mutex<Logs>>,
+    /// The host that runs the apps. Another one takes its place when the storage moves.
+    hosting: RwLock<Arc<Host>>,
+    events: Arc<Events>,
+    access: Access,
+    backups: Backups,
+    kept: AtomicBool,
+    login: Login,
+    listens: Mutex<Option<SocketAddr>>,
+    closed: AtomicBool,
+    /// Ends the program, once everything has stopped.
+    end: Sender<()>,
+}
+
+impl Core {
+    fn new(data: PathBuf, name: Option<String>, kept: bool, end: Sender<()>) -> Answer<Arc<Self>> {
+        let logs_folder = usual_logs(&data)?;
+        // The one before the core and its window were two programs.
+        if UnixStream::connect(data.join(moved::SOCKET)).is_ok() {
+            return Err("An older Cell is still open. Close its window, and open Cell again.".into());
+        }
+        if std::env::var_os("CELL_DATA").is_none() {
+            moved::bring_over(&data, &logs_folder)?;
+        }
+        fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
+        let access = Access::load(&data, name.as_deref())?;
+        let store = Store::load(data.join("settings.json"), data.join("apps"), logs_folder)?;
+        let storage = kept_in(&store)?;
+        let login = Login::of(&data)?;
+        login.refresh();
+        let (logs, events) = (Arc::new(Mutex::new(Logs::default())), Arc::new(Events::default()));
+        let host = new_host(&storage, &logs, &events)?;
+        let registry = Registry::load(data.join("apps.json"))?;
+        Backups::sweep(&storage);
+        let core = Self {
+            markets: Markets::load(data.join("markets.json")),
+            clones: Clones::open(data.join("git"), &registry.all(), &registry.unread())?,
+            registry,
+            build: client::build_of(&std::env::current_exe().map_err(|e| e.to_string())?)?,
+            hosting: RwLock::new(host),
+            kept: kept.into(),
+            backups: Backups::new(&data, name.as_deref())?,
+            listens: Mutex::default(),
+            closed: false.into(),
+            data, name, store, logs, events, access, login, end,
+        };
+        core.follow();
+        Ok(Arc::new(core))
+    }
+
+    fn host(&self) -> Arc<Host> {
+        self.hosting.read().unwrap().clone()
+    }
+
+    /// Saves logs as the settings say.
+    fn follow(&self) {
+        let now = self.store.get();
+        Logs::set(&self.logs, now.save_logs.then(|| self.store.logs()), now.log_megabytes);
+    }
+
+    fn is_up(&self, id: &str) -> bool {
+        matches!(self.host().status(id), Status::Running { .. } | Status::Starting)
+    }
+
+    /// Whether an app that fell over is about to start again.
+    fn comes_back(&self, id: &str) -> bool {
+        matches!(self.host().status(id), Status::Failed { again: Some(_), .. })
+    }
+
+    fn up(&self) -> Vec<Entry> {
+        self.registry.all().into_iter().filter(|e| self.is_up(&e.id)).collect()
+    }
+
+    fn run(&self, entry: &Entry) -> Answer<()> {
+        let host = self.host();
+        if let Some(before) = entry.git.as_ref().and_then(|g| g.before.as_ref()).filter(|_| !self.is_up(&entry.id)) {
+            self.try_out(entry, before)?;
+            return self.registry.set_on(&entry.id, true);
+        }
+        let id = host.start_as(&self.start_of(entry))?;
+        if id != entry.id {
+            host.stop(&id);
+            return Err(format!("app.json, id: it was {} when the app was added, and names its data", entry.id));
+        }
+        self.registry.set_on(&id, true)
+    }
+
+    /// Runs each of these on its own, so that a slow one doesn't keep the others waiting.
+    fn run_all(self: &Arc<Self>, entries: Vec<Entry>) {
+        for entry in entries {
+            let core = self.clone();
+            thread::spawn(move || {
+                // One that doesn't start says so on its own page.
+                if let Err(e) = core.run(&entry) {
+                    eprintln!("{}: {e}", entry.name);
+                }
+            });
+        }
+    }
+
+    /// Shows an app to whoever watches, and starts it if it doesn't run. Adds it to the list first, if it has to.
+    fn open(&self, dir: Option<&Path>) -> Answer<Option<String>> {
+        let Some(dir) = dir else {
+            self.events.tell("given", ());
+            return Ok(None);
+        };
+        let entry = self.registry.listed(dir)?;
+        self.events.tell("given", &entry.id);
+        if !self.is_up(&entry.id) {
+            self.run(&entry)?;
+        }
+        Ok(Some(entry.id))
+    }
+
+    /// Stops these at the same time. Each says so first, and then whoever shows it closes its page, which
+    /// makes stopping quick.
+    fn stop_all(&self, entries: &[Entry]) {
+        let host = self.host();
+        thread::scope(|scope| {
+            for entry in entries {
+                let host = &host;
+                scope.spawn(move || host.stop(&entry.id));
+            }
+        });
+    }
+
+    /// Moves every app's data to another folder, or back to the usual one. Every app stops for it, and
+    /// those that ran start again. Gives back where the old copy is, if one had to stay.
+    fn move_storage(self: &Arc<Self>, dir: Option<PathBuf>) -> Answer<Option<PathBuf>> {
+        let to = match dir {
+            Some(dir) => settings::room_in(&dir, "cell")?,
+            None => self.store.usual_storage().to_owned(),
+        };
+        let from = self.store.storage();
+        if to == from {
+            return Ok(None);
+        }
+        let ran = self.up();
+        self.stop_all(&ran);
+        let moved = self.backups.while_still(|| -> Answer<_> {
+            let mut host = self.hosting.write().unwrap();
+            host.close();
+            let moved = settings::move_folder(&from, &to).and_then(|aside| match self.store.change(|s| s.storage = Some(to.clone())) {
+                Ok(_) => Ok(aside),
+                Err(e) => {
+                    // The settings still name the old folder, so it has to be there.
+                    let _ = fs::rename(aside.as_ref().unwrap_or(&to), &from);
+                    Err(e)
+                }
+            });
+            *host = new_host(&self.store.storage(), &self.logs, &self.events).map_err(|e| format!("{e}. Open Cell again to go on."))?;
+            moved
+        });
+        thread::scope(|scope| {
+            for entry in &ran {
+                scope.spawn(move || self.run(entry));
+            }
+        });
+        moved
+    }
+
+    fn hello(&self) -> Hello {
+        let listens = *self.listens.lock().unwrap();
+        let Tools { workerd, esbuild } = Tools::from_env();
+        Hello {
+            program: std::env::current_exe().ok(),
+            workerd,
+            esbuild,
+            pid: std::process::id(),
+            build: self.build.clone(),
+            data: self.data.clone(),
+            name: self.name.clone(),
+            kept: self.kept.load(Ordering::Relaxed),
+            address: listens.map(|at| self.access.address(at.port())),
+            listens,
+            secrets_file: cell_host::secrets::file().map(Path::to_owned),
+            window: self.events.has_window(),
+            running: self.up().into_iter().map(|e| (e.id, e.name)).collect(),
+        }
+    }
+
+    /// Stops every app, and waits for it. They start again with the next core, if the settings say so.
+    fn close(&self) {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            self.events.tell("quit", ());
+        }
+        self.backups.stop(None);
+        self.host().close();
+    }
+
+    /// Whether anyone would miss it if it ended now.
+    fn in_use(&self) -> bool {
+        self.kept.load(Ordering::Relaxed) || self.events.watched() || self.clones.busy() || self.backups.busy() || self.registry.all().iter().any(|e| self.is_up(&e.id) || self.comes_back(&e.id))
+    }
+}
+
+fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>) -> Answer<Arc<Host>> {
+    let (to, files) = (events.clone(), logs.clone());
+    let host = Host::new(Tools::from_env(), storage, move |event| match event {
+        cell_host::Event::Status { id, status } => to.tell("status", (id, status)),
+        cell_host::Event::Log { id, line } => {
+            files.lock().unwrap().write(&id, &line);
+            to.tell("log", (id, line));
+        }
+        cell_host::Event::Schedules { id } => to.tell("schedules", id),
+        cell_host::Event::Containers { id } => to.tell("containers", id),
+    })?;
+    let to = events.clone();
+    host.on_windows(move |app, call| to.ask(app, &call));
+    Ok(Arc::new(host))
+}

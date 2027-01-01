@@ -13,17 +13,18 @@ write(join(modules, "esbuild/package.json"), `{"main":"main.js"}`);
 write(join(modules, "esbuild/main.js"), "");
 write(join(modules, `@esbuild/${system}/package.json`), "{}");
 const cli = join(modules, "@phantamorphism/cell/cli.mjs"), data = join(temp, "data"), work = join(realpathSync(temp), "work");
-const env = { ...process.env, CELL_DATA: data };
+const env = { ...process.env, CELL_DATA: data, DISPLAY: ":0" };
 mkdirSync(work);
 const run = (...args) => { const r = spawnSync("node", [cli, ...args], { cwd: work, env, encoding: "utf8" }); return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() }; };
 
 let r = run();
 check("a system without programs is told so", r.code === 1 && r.err.includes(`no Cell for ${system}`), r.err);
 write(join(modules, `@phantamorphism/cell-${system}/package.json`), "{}");
-for (const name of ["Cell", "shell"]) {
+for (const name of ["Cell", "shell", "cell-core"]) {
   write(join(modules, `@phantamorphism/cell-${system}/bin/${name}`), `#!/bin/sh
-if [ -n "$HANG" ]; then echo $$; exec sleep 60; fi
+if [ -n "$HANG" ] && [ ${name} != cell-core ]; then echo $$; exec sleep 60; fi
 echo "${name}|$*|$CELL_WORKERD|$CELL_ESBUILD"
+[ -z "$SAY" ] || echo "$CELL_DATA|$CELL_PORT|$CELL_LISTEN|$CELL_NAME"
 exit \${CODE:-0}
 `, 0o755);
 }
@@ -36,6 +37,20 @@ check("a folder opens in the manager", r.out === `Cell|${work}/app|${tools}`, r.
 check("so does its app.json", run("app/app.json").out === r.out);
 r = run("app", "--standalone");
 check("--standalone runs it by itself", r.out === `shell|${work}/app|${tools}` && run("--standalone", "app").out === r.out, r.out);
+
+for (const c of ["status", "stop", "start"]) check(`cell ${c} asks the core`, run(c).out === `cell-core|${c}|${tools}`, run(c).out);
+check("install and update hand on what they were given", run("install", "a/b", "--yes").out === `cell-core|install a/b --yes|${tools}` && run("update").out === `cell-core|update|${tools}` && run("update", "Chat").out === `cell-core|update Chat|${tools}`, run("install", "a/b").out);
+check("start takes an app too", run("start", "app").out === `cell-core|start ${work}/app|${tools}`);
+check("--headless needs no window", run("--headless").out === `cell-core|open|${tools}` && run("app", "--headless").out === `cell-core|open ${work}/app|${tools}`);
+check("also for one app by itself", run("app", "--headless", "--standalone").out === `cell-core|run ${work}/app|${tools}`);
+check("backup names an app as Cell does, and passes on what it's told", run("backup", "notes", "--to", "/there", "--every", "6").out === `cell-core|backup notes --to /there --every 6|${tools}` && run("backup").out === `cell-core|backup|${tools}`, run("backup", "notes", "--to", "/there").out);
+check("so do copies and restore", run("copies", "notes").out === `cell-core|copies notes|${tools}` && run("restore", "notes", "abcd").out === `cell-core|restore notes abcd|${tools}`);
+env.DISPLAY = ""; env.WAYLAND_DISPLAY = "";
+if (process.platform === "linux") check("a machine without a screen gets that by itself", run("app").out === `cell-core|open ${work}/app|${tools}` && run("app", "--standalone").out === `cell-core|run ${work}/app|${tools}`);
+env.DISPLAY = ":0";
+env.SAY = "1";
+check("options reach the core", run("--headless", "--port", "4500", "--listen", "0.0.0.0", "--data", "here", "--name", "a").out.endsWith(`\n${work}/here|4500|0.0.0.0|a`));
+delete env.SAY;
 
 write(join(work, "Hello World.ts"), "export default {}");
 write(join(work, "other/Hello World.ts"), "export default {}");
@@ -50,6 +65,9 @@ write(join(work, "notes.txt"), "");
 for (const [args, says] of [
   [["nowhere"], "there is no such file or folder"], [["other"], "other has no app.json"], [["notes.txt"], "isn't an app.json or a worker"],
   [["app", "other"], "one app at a time"], [["--standalone"], "Name the app to run"], [["--wat"], "Unknown option '--wat'"],
+  [["status", "app"], "takes no app"], [["start", "app", "--standalone"], "is for the manager's apps"], [["--headless", "--port", "x"], "give a number"],
+  [["install"], "Give the address of a Git repository"], [["app", "--yes"], "--yes is for cell install"],
+  [["copies"], "Name the app"], [["restore", "notes"], "Name the app and the backup"], [["app", "--to", "x"], "goes with cell backup"],
 ]) {
   r = run(...args);
   check(`${args.join(" ")}: ${says}`, r.code === 2 && r.err.includes(says) && !r.out, r.err.split("\n")[0]);

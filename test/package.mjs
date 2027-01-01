@@ -4,9 +4,10 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { shot, typeInto, windowNamed, x } from "./driver.mjs";
-import { check, finish, gone, sleep, temp, tree } from "./lib.mjs";
+import { buckets, check, finish, gone, queues, site, sleep, temp, tree } from "./lib.mjs";
 
-const made = /^Made (.+)$/m.exec(execFileSync("node", ["scripts/package.mjs", "examples/notes"], { stdio: ["ignore", "pipe", "ignore"] }).toString())[1];
+const make = (dir) => /^Made (.+)$/m.exec(execFileSync("node", ["scripts/package.mjs", dir], { stdio: ["ignore", "pipe", "ignore"] }).toString())[1];
+const made = make("examples/notes");
 const root = join(temp, "installed"), home = join(temp, "home");
 mkdirSync(home);
 execFileSync("dpkg-deb", ["-x", made, root]);
@@ -16,8 +17,9 @@ check("it holds no source and no esbuild", !files.some((f) => /\.ts$|esbuild/.te
 const app = files.find((f) => f.endsWith("app/app.json"));
 check("and names nothing outside it", !readFileSync(join(root, app), "utf8").includes("target/"));
 
-const run = (...args) => {
-  const p = spawn(join(root, "usr/bin/notes"), args, { cwd: home, env: { ...process.env, HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
+const run = (...args) => start("notes", args);
+const start = (program, args = []) => {
+  const p = spawn(join(root, "usr/bin", program), args, { cwd: home, env: { ...process.env, HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
   p.log = "";
   p.stderr.on("data", (d) => (p.log += d));
   p.exited = new Promise((r) => p.on("exit", r));
@@ -48,6 +50,38 @@ try {
   const stored = readdirSync(process.env.XDG_DATA_HOME, { recursive: true }).map(String).find((f) => /web\.Notes\/[0-9a-f]{64}\.sqlite$/.test(f));
   const rows = new DatabaseSync(join(process.env.XDG_DATA_HOME, stored), { readOnly: true }).prepare("SELECT text FROM notes").all();
   check("its note is there after a restart", rows.length === 1 && rows[0].text === "from a package", stored);
+
+  // Another one, with buckets.
+  p.kill();
+  await p.exited;
+  execFileSync("dpkg-deb", ["-x", make("test/bucket"), root]);
+  p = start("bucket");
+  check("a published app with buckets opens", (await windowNamed("Bucket", 15000)) !== null, p.log);
+  const kept = readdirSync(process.env.XDG_DATA_HOME, { recursive: true }).map(String), port = kept.find((f) => /dev\.example\.bucket\/port$/.test(f));
+  const wrong = await buckets(`http://127.0.0.1:${readFileSync(join(process.env.XDG_DATA_HOME, port), "utf8")}`);
+  check("and they do what R2 does", wrong.length === 0, wrong.join("\n"));
+
+  // And one with queues.
+  p.kill();
+  await p.exited;
+  execFileSync("dpkg-deb", ["-x", make("test/queue"), root]);
+  p = start("queue");
+  check("a published app with queues opens", (await windowNamed("Queue", 15000)) !== null, p.log);
+  const at = readdirSync(process.env.XDG_DATA_HOME, { recursive: true }).map(String).find((f) => /dev\.example\.queue\/port$/.test(f));
+  const origin = `http://127.0.0.1:${readFileSync(join(process.env.XDG_DATA_HOME, at), "utf8")}`, got = await queues((path, opts) => fetch(origin + path, opts)), right = JSON.parse(readFileSync("test/queue/expected.json"));
+  const not = Object.keys(right).filter((k) => JSON.stringify(got[k]) !== JSON.stringify(right[k]));
+  check("and they work as on Cloudflare", not.length === 0, not.join());
+
+  // And one with folders of files.
+  p.kill();
+  await p.exited;
+  execFileSync("dpkg-deb", ["-x", make("test/site"), root]);
+  p = start("site");
+  check("a published app with files of its own opens", (await windowNamed("Files", 15000)) !== null || (await windowNamed("Site", 1000)) !== null, p.log);
+  const file = readdirSync(process.env.XDG_DATA_HOME, { recursive: true }).map(String).find((f) => /dev\.example\.site\/port$/.test(f));
+  const served = await site(`http://127.0.0.1:${readFileSync(join(process.env.XDG_DATA_HOME, file), "utf8")}`), want = JSON.parse(readFileSync("test/site/expected.json"));
+  const differs = Object.keys(want).filter((k) => JSON.stringify(served[k]) !== JSON.stringify(want[k]));
+  check("and it serves them as on Cloudflare", differs.length === 0, differs.join());
 } catch (e) {
   check("the test ran to its end", false, e.stack);
 }

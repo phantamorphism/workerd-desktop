@@ -1,7 +1,7 @@
 // The manager's edits to app.json that touch more than one place.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import * as cfg from "../crates/manager/ui/config.js";
+import * as cfg from "../crates/core/ui/config.js";
 
 for (const name of readdirSync("examples").filter((n) => !n.includes("."))) {
   const file = `examples/${name}/app.json`, text = readFileSync(file, "utf8"), app = JSON.parse(text);
@@ -46,6 +46,21 @@ const app = () => ({
   assert.deepEqual([a.accepts, a.workers.api.bindings.X], [["verb", "page"], { extensions: "verb" }]);
   assert.ok(!("accepts" in cfg.tidy({ accepts: [], offers: {} })));
 }
+{
+  const a = { ...app(), queues: { due: { consumer: "web", deadLetterQueue: "lost" }, lost: {}, news: { topic: "found", consumer: "api", start: "latest", maxRetries: undefined } }, topics: { found: { shared: false } } };
+  a.workers.api.bindings = { D: { queue: "due" }, L: { queue: "lost" }, F: { topic: "found" } };
+  assert.ok(cfg.renameQueue(a, "lost", "aside") && cfg.renameTopic(a, "found", "seen") && cfg.renameWorker(a, "web", "site"));
+  assert.ok(!cfg.renameQueue(a, "due", "aside") && !cfg.renameTopic(a, "seen", ""));
+  assert.deepEqual(cfg.tidy(a).queues, { due: { consumer: "site", deadLetterQueue: "aside" }, aside: {}, news: { topic: "seen", consumer: "api" } });
+  assert.deepEqual([a.topics, a.workers.api.bindings], [{ seen: {} }, { D: { queue: "due" }, L: { queue: "aside" }, F: { topic: "seen" } }]);
+}
+{
+  const a = { ...app(), jobs: { say: { command: ["x"], done: "over", timeout: undefined } }, queues: { over: {} } };
+  a.workers.api.bindings = { J: { job: "say" } };
+  assert.ok(cfg.renameJob(a, "say", "write") && cfg.renameQueue(a, "over", "ended") && !cfg.renameJob(a, "write", ""));
+  assert.deepEqual([cfg.tidy(a).jobs, a.workers.api.bindings], [{ write: { command: ["x"], done: "ended" } }, { J: { job: "write" } }]);
+}
+assert.deepEqual(cfg.tidy({ workers: { w: { main: "", assets: { directory: "x", notFoundHandling: "none" } }, v: { main: "v.js", assets: undefined } } }), { workers: { w: { assets: { directory: "x" } }, v: { main: "v.js" } } });
 for (const v of ["plain", "", "8080", "true", "{x", '"quoted"', "-", 8080, true, null, { a: [1, "b"] }, ["x"]]) {
   assert.deepEqual(cfg.readValue(cfg.showValue(v)), v, `the value ${JSON.stringify(v)} should survive the form`);
 }

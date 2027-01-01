@@ -10,4 +10,5 @@ tauri-build.workspace = true
 [dependencies]
 cell-desktop.workspace = true
 cell-host.workspace = true
+cell-palette.workspace = true
 tauri.workspace = true

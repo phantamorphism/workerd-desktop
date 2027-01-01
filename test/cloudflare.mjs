@@ -2,14 +2,15 @@
 // It needs no account. Wrangler isn't a dependency of this repo: npx fetches it, or set WRANGLER.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { check, finish, sleep, temp } from "./lib.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { buckets, check, finish, queues, site, sleep, temp } from "./lib.mjs";
 
 const wrangler = process.env.WRANGLER ? [process.env.WRANGLER] : ["npx", "--yes", "wrangler@4.177.0"];
 const env = { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" };
-const make = (name) => {
-  const said = execFileSync("node", ["scripts/cloudflare.mjs", `examples/${name}`]).toString();
+const make = (name, dir = `examples/${name}`) => {
+  const said = execFileSync("node", ["scripts/cloudflare.mjs", dir]).toString();
   return { out: `dist/cloudflare/${name}`, said, configs: [...said.matchAll(/wrangler deploy -c (\S+)/g)].map((m) => m[1]) };
 };
 const deploys = (p) => p.configs.map((c) => spawnSync(wrangler[0], [...wrangler.slice(1), "deploy", "--dry-run", "-c", c], { cwd: p.out, env }))
@@ -39,6 +40,50 @@ try {
   const refused = spawnSync("node", ["scripts/cloudflare.mjs", "examples/chat-tools"]);
   check("an extension isn't deployed on its own", refused.status === 1 && /is an extension of/.test(refused.stderr));
   check("both apps pass a dry run", deploys(notes) && deploys(chat));
+
+  const bucket = make("bucket", "test/bucket"), files = make("files");
+  check("it says which buckets to make first", files.said.includes("npx wrangler r2 bucket create dev-example-files-files ") && files.said.indexOf("bucket create") < files.said.indexOf("wrangler deploy"));
+  check("apps with buckets pass a dry run", deploys(bucket) && deploys(files));
+  const shared = join(temp, "shared"), binding = (b) => writeFileSync(join(shared, "app.json"), readFileSync("examples/files/app.json", "utf8").replace('{ "bucket": "files" }', JSON.stringify(b)));
+  cpSync("examples/files", shared, { recursive: true });
+  binding({ bucket: { from: "dev.example.shared-bucket/bucket", name: "photos" } });
+  check("a bucket that apps share has the same name for all of them", make("shared", shared).said.includes("npx wrangler r2 bucket create photos "));
+  binding({ added: { from: "dev.example.greeter/hello", name: "en" } });
+  const none = spawnSync("node", ["scripts/cloudflare.mjs", shared]);
+  check("what isn't there is refused", none.status === 1 && /what an extension of Cell adds isn't there, except buckets/.test(none.stderr));
+  const clock = make("clock", "test/clock"), read = (f) => JSON.parse(readFileSync(join(clock.out, f)));
+  check("schedules are Cron Triggers", read("dev-example-clock.jsonc").triggers.crons.join() === "* * * * *,0 0 1 1 *" && read("dev-example-clock-late.jsonc").triggers.crons.join() === "30 2 * * *" && clock.said.includes("Cron Triggers"));
+  check("and pass a dry run", deploys(clock));
+  const b = await dev(bucket, 8851, "dev-example-bucket.jsonc");
+  stops.push(b.stop);
+  const wrong = await buckets(b.origin);
+  check("the same code gets the same answers from buckets there", wrong.length === 0, wrong.join("\n"));
+
+  const queue = make("queue", "test/queue");
+  check("it says which queues to make first", queue.said.includes("npx wrangler queues create dev-example-queue-main ") && queue.said.includes("sends each event to the queues that follow it"));
+  check("an app with queues passes a dry run", deploys(queue));
+  const other = spawnSync("node", ["scripts/cloudflare.mjs", "test/follower"]);
+  check("one that follows another app's topic is refused", other.status === 1 && /apps can't follow each other's topics there/.test(other.stderr));
+  const q = await dev(queue, 8861, "dev-example-queue.jsonc");
+  stops.push(q.stop);
+  const answers = await queues((path, opts) => fetch(q.origin + path, opts)), right = JSON.parse(readFileSync("test/queue/expected.json"));
+  const not = Object.keys(right).filter((k) => !isDeepStrictEqual(answers[k], right[k]));
+  check("the same code gets the same from queues there", not.length === 0, not.map((k) => `${k} is ${JSON.stringify(answers[k])}`).join("\n"));
+
+  const files2 = make("site", "test/site");
+  check("an app with folders of files passes a dry run", deploys(files2));
+  const s = await dev(files2, 8881, "dev-example-site.jsonc");
+  stops.push(s.stop);
+  const served = await site(s.origin), want = JSON.parse(readFileSync("test/site/expected.json"));
+  const differs = Object.keys(want).filter((k) => !isDeepStrictEqual(served[k], want[k]));
+  check("and they're served the same there", differs.length === 0, differs.map((k) => `${k} is ${JSON.stringify(served[k])}`).join("\n"));
+
+  const job = make("job", "test/job");
+  check("it says that jobs don't run there", job.said.includes("create() and get() throw"));
+  const j = await dev(job, 8871, "dev-example-job.jsonc");
+  stops.push(j.stop);
+  const threw = await (await fetch(`${j.origin}/WORK/create`, { method: "POST", body: "{}" })).json();
+  check("and a worker that starts one hears why", /native programs don't run on Cloudflare/.test(threw.threw), JSON.stringify(threw));
 
   const n = await dev(notes, 8831, "dev-example-notes.jsonc");
   stops.push(n.stop);

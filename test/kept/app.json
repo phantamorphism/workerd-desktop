@@ -1,0 +1,20 @@
+{
+  "id": "dev.example.kept",
+  "name": "Kept",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "src/web.js",
+      "objects": { "Ledger": {} },
+      "bindings": {
+        "LEDGER": { "object": "Ledger" },
+        "FILES": { "bucket": "files" },
+        "LATER": { "queue": "later" },
+        "NEWS": { "topic": "news" }
+      }
+    }
+  },
+  "queues": { "later": {}, "reader": { "topic": "news", "consumer": "web", "maxBatchTimeout": 0, "start": "earliest" } },
+  "topics": { "news": { "shared": true } },
+  "access": "local"
+}

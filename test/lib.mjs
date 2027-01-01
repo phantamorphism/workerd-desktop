@@ -1,10 +1,12 @@
-import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { request } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 
 const require = createRequire(import.meta.url);
 export const workerd = require("workerd").default;
@@ -35,6 +37,109 @@ export const tree = (root) => {
   (function add(pid) { for (const p of all) if (p.parent === pid) { out.push(p); add(p.pid); } })(root);
   return out;
 };
+
+/** The core that runs with this data, if one does. It's a program of its own, so it's in nobody's tree. */
+export const corePid = (data) => { try { return JSON.parse(readFileSync(join(data, "core.json"))).pid; } catch { return null; } };
+/** That core and everything that it runs. */
+export const coreTree = (data) => { const pid = corePid(data); return pid ? [{ pid, args: "" }, ...tree(pid)] : []; };
+
+/** The core with no window, and what it starts with: `name` is its folder of data. */
+export const core = resolve("target/debug/cell-core");
+export const coreEnv = (name, more) => ({ ...process.env, CELL_WORKERD: workerd, CELL_ESBUILD: esbuild, CELL_DATA: join(temp, name), CELL_SECRETS: "file", ...more });
+export const addressIn = (text) => /http:\S+/.exec(text)?.[0];
+/** A core in the foreground, as in a container. */
+export const serve = async (env, ...apps) => {
+  const p = spawn(core, ["serve", ...apps], { env, stdio: ["ignore", "pipe", "inherit"] });
+  p.code = new Promise((r) => p.on("exit", r));
+  p.address = await new Promise((r) => { let s = ""; p.stdout.on("data", (d) => { s += d; if (s.includes("\n")) r(addressIn(s)); }); p.on("exit", () => r(null)); });
+  return p;
+};
+
+/** What `test` gives once it gives something, or nothing after so many tries. */
+export const until = async (test, tries = 150) => { for (let i = 0; i < tries; i++) { const it = await test(); if (it) return it; await sleep(100); } return null; };
+
+/** A core with its own data, and what one does with it. */
+export function cell(name, more) {
+  const env = coreEnv(name, { CELL_NAME: name, ...more }), data = join(temp, name);
+  const it = {
+    data, live: (id) => join(data, "apps", id),
+    async start(...apps) { it.p = await serve(env, ...apps); },
+    async stop() { it.p.kill("SIGTERM"); await it.p.code; },
+    async kill() { const all = coreTree(data).map((p) => p.pid); process.kill(all[0], "SIGKILL"); await it.p.code; await gone(all); },
+    ask: (command, args = {}) => new Promise((done, no) => {
+      const r = request({ socketPath: JSON.parse(readFileSync(join(data, "core.json"))).socket, method: "POST", path: `/api/${command}` }, (a) => {
+        let s = "";
+        a.on("data", (d) => { s += d; }).on("end", () => (a.statusCode === 200 ? done(JSON.parse(s)) : done({ error: JSON.parse(s) })));
+      });
+      r.on("error", no).end(JSON.stringify(args));
+    }),
+    cli: (...args) => new Promise((done) => execFile(core, args, { env: { ...env, ...it.says } }, (e, out, err) => done({ code: e?.code ?? 0, out, err }))),
+    async app(id) {
+      const url = await until(async () => { const u = await it.ask("window_url", { id, path: "/" }); return typeof u === "string" && u; });
+      const r = await fetch(url, { redirect: "manual" }), headers = { cookie: r.headers.get("set-cookie").split(";")[0] }, origin = new URL(url).origin;
+      return (path, opts = {}) => fetch(origin + path, { headers, ...opts }).then((r) => r.json());
+    },
+    status: async (id) => (await it.ask("apps")).find((a) => a.id === id)?.status.state,
+    copies: async (id) => (await it.ask("backups", { id })).copies,
+  };
+  return it;
+}
+
+/** What test/bucket says about its buckets, and whether that's what R2 does. */
+export async function buckets(origin) {
+  const r = await fetch(`${origin}/ask`), said = await r.text();
+  const got = r.ok ? JSON.parse(said) : { failed: said }, right = JSON.parse(readFileSync("test/bucket/expected.json"));
+  return Object.keys({ ...right, ...got }).filter((k) => !isDeepStrictEqual(got[k], right[k])).map((k) => `${k} is ${JSON.stringify(got[k])}`);
+}
+
+/** What an app's queues do with messages, asked through test/queue. The same here and on Cloudflare. */
+/** What test/site answers. The same everywhere, and test/site/expected.json is what `wrangler dev` said. */
+export async function site(origin) {
+  const all = {};
+  for (const path of ["/", "/index.html", "/app.js", "/style.css", "/fonts/own.woff2", "/about", "/about.html", "/old", "/none", "/_headers", "/api/hidden.txt", "/api/page", "/api/none", "/docs/", "/docs/guide", "/docs/guide/", "/docs/none"]) {
+    const r = await fetch(origin + path, { redirect: "manual" }), body = Buffer.from(await r.arrayBuffer());
+    all[path] = [r.status, r.headers.get("content-type"), r.headers.get("location"), r.headers.get("x-from"), body.length, body.includes(0) ? "" : body.toString().trim().split("\n").find((l) => /title|^[^<]/.test(l)) ?? ""];
+  }
+  const tag = (await fetch(`${origin}/app.js`)).headers.get("etag");
+  all.again = (await fetch(`${origin}/app.js`, { headers: { "if-none-match": tag } })).status;
+  all.posted = (await fetch(`${origin}/app.js`, { method: "POST", body: "x" })).status;
+  return all;
+}
+
+export async function queues(get) {
+  const send = (what) => get("/", { method: "POST", body: JSON.stringify(what) }).then((r) => r.json()), log = () => get("/").then((r) => r.json());
+  /** Sends, and waits for so many messages to have been handled, or for the time to be up. */
+  const see = async (what, n, wait = 12000) => {
+    await get("/clear", { method: "POST" });
+    const said = await send(what);
+    let all = [];
+    for (const end = Date.now() + wait; Date.now() < end; await sleep(100)) { all = (await log()).filter((b) => b.queue); if (all.reduce((t, b) => t + b.messages.length, 0) >= n) break; }
+    await sleep(300);
+    return { said, all: (await log()).filter((b) => b.queue) };
+  };
+  const bodies = (all) => all.flatMap((b) => b.messages.map((m) => [b.queue, m.body, m.attempts])), got = {};
+  let r = await see({ to: "MAIN", all: [{ body: { a: 1 } }, { body: "text", contentType: "text" }, { body: "bytes", contentType: "bytes" }] }, 3);
+  got.formats = bodies(r.all);
+  got.batches = r.all.length;
+  got.metrics = r.said.metrics;
+  r = await see({ to: "MAIN", body: "odd", options: { contentType: "v8" } }, 1);
+  got.v8 = bodies(r.all);
+  r = await see({ to: "MAIN", body: "later", options: { delaySeconds: 2 } }, 1);
+  got.delay = r.all[0]?.messages[0].old >= 2000;
+  r = await see({ to: "MAIN", all: [{ body: { do: "ack" } }, { body: { do: "retry", delay: 1 } }, { body: { n: 3 } }] }, 4);
+  got.retry = bodies(r.all);
+  got.retryDelay = r.all[1]?.at - r.all[0]?.at >= 1000;
+  r = await see({ to: "MAIN", all: [{ body: { do: "throw" } }, { body: { n: 2 } }, { body: { n: 3 } }] }, 12);
+  const counts = {};
+  for (const [queue, body] of bodies(r.all)) counts[`${queue} ${JSON.stringify(body)}`] = (counts[`${queue} ${JSON.stringify(body)}`] ?? 0) + 1;
+  got.thrown = Object.entries(counts).sort();
+  got.attempts = r.all.filter((b) => b.queue === "main").map((b) => b.messages[0].attempts);
+  got.tooLarge = "error" in (await send({ to: "MAIN", body: "x".repeat(130_000) }));
+  got.tooMany = "error" in (await send({ to: "MAIN", all: Array.from({ length: 101 }, (_, n) => ({ body: n })) }));
+  r = await see({ to: "FOUND", all: [{ body: 1 }, { body: 2 }, { body: 3 }] }, 6);
+  got.topic = ["index", "notify"].map((q) => r.all.filter((b) => b.queue === q).flatMap((b) => b.messages.map((m) => m.body)).sort());
+  return got;
+}
 
 /** A host with no windows, driven over its stdin. */
 export async function host(state = join(temp, "state")) {

@@ -9,8 +9,8 @@ workflows with one app format:
 - **Single app:** publish one app as its own desktop app.
 - **General purpose:** a running app that you deploy things into and install extensions in.
 
-**Where it stands:** all nine are done on Linux. The manager has opened on a Mac, and nothing else
-has been tried there. Nothing has been deployed to a real Cloudflare account, only to `wrangler dev`.
+**Where it stands:** all of these are done on Linux. The manager runs on a Mac with apps in it, and publishing
+an app hasn't been tried there. Nothing has been deployed to a real Cloudflare account, only to `wrangler dev`.
 
 Each milestone is done when its "works when" line is true and a test in this repo shows it.
 
@@ -91,13 +91,104 @@ first source is `examples`, and the others are folders.
 **Works when**, by clicking only, you can find an app and an extension, see what each can reach, install
 and open them, and add a source that is still there the next time.
 
+## 10. A service any app can bind to: buckets
+
+An app names a bucket in `app.json`, and its worker gets an R2 bucket. workerd's own R2 answers, with the
+files in the app's folder of data, so a published app has it as well.
+
+**Works when** the same worker gets the same answers from its buckets on the desktop and under
+`wrangler dev`, a worker without the binding and another app reach none of it, files survive a restart
+and a crash halfway through a write, and the manager can add a bucket and shows what's in it.
+
+## 11. Extensions of Cell that add kinds of binding
+
+An extension adds a kind to the list that every app's bindings are chosen from. It runs in its own process,
+and apps that give the same name share what's behind it.
+
+**Works when**, by clicking only, you can install an extension, choose its kind in two apps with the same
+name and see in one what the other saved, with their code unchanged, a bucket from an extension passes the
+same questions as Cell's own, and nothing of it is left running after a quit.
+
+## 12. The core without a window
+
+The part that runs the apps is a program of its own. The window, a browser and the command are ways to reach it,
+and each can come and go. It runs in the background, in the foreground or in a container, and one app can also run
+by itself with neither a window nor the core.
+
+**Works when** apps go on as they were while the window closes, crashes and opens again, two worktrees of one app
+run in two containers in the same browser with their own code and data, nobody gets in without the token and no
+app's page can reach the manager, a machine with no webview can build and run it, and nothing is left running
+after `cell stop`, Quit or a crash.
+
+## 13. Things that happen by themselves
+
+A worker's `scheduled()` is called when `app.json` says so, an app that falls over comes back, and Cell can start
+when its user logs in.
+
+**Works when** a schedule runs on time, again after a failure, and once after the app was off; the manager shows
+when it's next and how it went, and can run it now; and an app whose process is killed is back with its data and its
+schedules, after a pause that grows when it keeps falling over.
+Starting at login has only been tried in parts: what the system runs, and the files that say so.
+
+## 14. Queues and topics
+
+A worker leaves messages for another, and events for whoever follows them, in this app or another one. They're on
+disk until someone has dealt with them.
+
+**Works when** the same worker gets the same from its queues on the desktop, in a published app and under `wrangler dev`,
+no message is lost when the app is killed with some of them out, never more batches are out than `app.json` says, an
+app that was off gets every event of another app once and in order, and the manager shows what each queue holds.
+
+## 15. Jobs
+
+A worker starts a native program for one piece of work, gives it files and gets files back.
+
+**Works when** a run gets its files and parameters and the worker gets what it made, one that takes too long or too
+much memory is ended with everything it started, no more run at once than `app.json` says, nothing is left running
+when the app stops or is killed, the app hears of a run that ended while it was off, and the manager shows how far
+each one is and can stop it.
+Jobs in containers wait for the choice of how Cell runs containers.
+
+## 16. A folder of files
+
+A worker serves a folder, so a page can have as many scripts, pictures and fonts as it likes.
+
+**Works when** a page in the manager loads its script, style and font from the folder, every path gets the same answer
+from Cell, from a published app and under `wrangler dev`, and nothing outside the folder can be read through it.
+
+## 17. Backups
+
+Every app's data has copies in another folder or in a bucket on S3 or R2, made while the app runs, and one app can go back to any of them.
+
+**Works when** each copy that's made during heavy writing opens without damage and has all that was answered by then,
+nothing is sent twice, a copy with a part missing or broken is refused before anything happens to the app, Cell can be
+killed at any moment of a restore and the app has the one or the other whole, what was replaced can be had back, and
+another Cell with the same place can take an app over. In a bucket all of that holds when the server fails now and
+then, and the bucket's key is only in the keychain. Cell's settings show when an app has gone without one for days. Tried with two servers that speak S3, not with Amazon or Cloudflare.
+
+## 18. Apps from Git
+
+An app is installed from a repository by its address, and Cell says when there is a new version. What a repository needs
+for that is in [docs/git.md](docs/git.md).
+
+**Works when**, by clicking only and from the command, someone can install an app, see first what it reaches and runs, and
+update it; a new version that can't be built, doesn't start or answers with an error leaves the old one running with its
+data; a hostile repository runs nothing before a yes, takes in no file of whoever installs it and shows nobody's password;
+and no Git and no build is left running after a cancel or a crash. Tested on Linux, against repositories on the same
+computer.
+
+## 19. Marketplaces in Git
+
+A repository with a list of others is a source in the marketplace.
+
+**Works when** adding one runs and installs nothing, each app shows what it reaches from its own repository before it's
+installed, a list can't lead to files of whoever adds it, and the last list is still there with no network.
+
 ## Next
 
-- **Sources that aren't on this computer,** such as a Git repository or a list on the web. Each kind is a
-  variant of `Source` in `crates/manager/src/market.rs`. What it brings has to be downloaded, checked
-  and updated, which a folder doesn't need.
-- **Plugins for the manager** that bring services which any app can bind to, such as an object store
-  or a mounted folder.
+- **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.
+  MinIO, the first idea for a server, isn't maintained any more. A server that wasn't written for Cell
+  needs `services` to give it a port or a socket, a folder for its data and a key.
 
 ## Later
 

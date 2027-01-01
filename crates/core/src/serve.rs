@@ -1,0 +1,266 @@
+//! The life of the program that runs without a window: as Cell's core, or with one app by itself.
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::Write;
+use std::net::IpAddr;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cell_host::{App, Event, Host, Status, Tools, secrets};
+use serde_json::json;
+
+use crate::client::{FOUND, Found};
+use crate::web::{Inside, serve_port, serve_socket};
+use crate::{Access, Answer, Core, data_folder};
+
+/// How long a core with nothing to do waits for someone, before it ends.
+const IDLE: Duration = Duration::from_secs(10);
+/// The longest path of a socket that every system takes.
+const SOCKET_PATH: usize = 100;
+
+fn named(variable: &str) -> Option<String> {
+    std::env::var(variable).ok().filter(|v| !v.is_empty())
+}
+
+/// The address and port that the environment asks for, and whether it asks at all.
+fn asked_address() -> Answer<(bool, IpAddr, Option<u16>)> {
+    let (to, port) = (named("CELL_LISTEN"), named("CELL_PORT"));
+    Ok((
+        to.is_some() || port.is_some(),
+        to.map_or(Ok(IpAddr::from([127, 0, 0, 1])), |a| a.parse()).map_err(|_| "--listen: give an address, such as 0.0.0.0")?,
+        port.map(|p| p.parse::<u16>().ok().filter(|p| *p != 0).ok_or("--port: give a number up to 65535")).transpose()?,
+    ))
+}
+
+/// Keeps secrets in a file, when the environment asks for that.
+fn place_secrets(data: &Path) {
+    match named("CELL_SECRETS").as_deref() {
+        None | Some("keychain") => {}
+        Some("file") => secrets::keep_in(data.join("secrets.json")),
+        Some(file) => secrets::keep_in(std::path::absolute(file).unwrap_or_else(|_| file.into())),
+    }
+}
+
+/// Call this before anything starts a thread. From then on, a signal to end is news for `on_signal`.
+pub fn hold_signals() {
+    // SAFETY: plain system calls on a set that lives here.
+    unsafe {
+        let set = signals();
+        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const set, std::ptr::null_mut());
+    }
+}
+
+fn signals() -> libc::sigset_t {
+    // SAFETY: sigemptyset makes the set that it's given.
+    unsafe {
+        let mut set = std::mem::zeroed();
+        libc::sigemptyset(&raw mut set);
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            libc::sigaddset(&raw mut set, signal);
+        }
+        set
+    }
+}
+
+/// Runs `end` on the first signal to end. One that comes a while later ends the program at once, and its
+/// supervisor then stops what it ran. Ctrl-C can come twice: from the terminal, and from the `cell` command.
+pub fn on_signal(end: impl FnOnce() + Send + 'static) {
+    fn wait() {
+        let (set, mut signal) = (signals(), 0);
+        // SAFETY: both live until this returns.
+        unsafe { libc::sigwait(&raw const set, &raw mut signal) };
+    }
+    thread::spawn(move || {
+        wait();
+        let first = Instant::now();
+        thread::spawn(move || {
+            while first.elapsed() < Duration::from_secs(1) {
+                wait();
+            }
+            std::process::exit(1);
+        });
+        end();
+    });
+}
+
+fn lock(file: &Path) -> Answer<Option<File>> {
+    let at = |e: std::io::Error| format!("{}: {e}", file.display());
+    let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(file).map_err(at)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(at(e)),
+    }
+}
+
+/// A socket in the data folder, or where that path is too long, in a folder of its own.
+fn open_socket(data: &Path) -> Answer<(PathBuf, UnixListener)> {
+    let mut socket = data.join("core.sock");
+    if socket.as_os_str().len() > SOCKET_PATH {
+        socket = cell_host::socket_dir()?.join("core.sock");
+    }
+    let at = |e: std::io::Error| format!("{}: {e}", socket.display());
+    // This core has the lock, so a socket that's there is left over.
+    let _ = fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).map_err(at)?;
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(at)?;
+    Ok((socket, listener))
+}
+
+/// Runs the core because its user logged in. If one runs already, this has nothing to do, and saying so as an
+/// error would only have the system try again.
+pub fn serve_login() -> Answer<()> {
+    let data = data_folder()?;
+    if fs::create_dir_all(&data).is_ok() && lock(&data.join("core.lock"))?.is_none() {
+        return Ok(());
+    }
+    begin(Vec::new(), true, true)
+}
+
+/// Runs the core until it's told to stop. `apart` is for one that another program starts and leaves: it says
+/// how that went in one line, and ends by itself once it has nothing to do.
+pub fn serve(apps: Vec<PathBuf>, apart: bool) -> Answer<()> {
+    begin(apps, apart, !apart || named("CELL_KEEP").is_some())
+}
+
+fn begin(apps: Vec<PathBuf>, apart: bool, kept: bool) -> Answer<()> {
+    let data = data_folder()?;
+    let (asked, to, port) = asked_address()?;
+    let (end, ended) = mpsc::channel();
+    let start = |end: Sender<()>| -> Answer<_> {
+        fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
+        let lock = lock(&data.join("core.lock"))?.ok_or_else(|| format!("Cell runs already, with the data in {}", data.display()))?;
+        place_secrets(&data);
+        let core = Core::new(data.clone(), named("CELL_NAME"), kept, end)?;
+        let (socket, listener) = open_socket(&data)?;
+        serve_socket(listener, core.clone());
+        let address = if asked || !apart { Some(core.listen(to, port)?) } else { None };
+        let found = json!(Found { socket: socket.clone(), pid: std::process::id() }).to_string();
+        crate::replace(&data.join(FOUND), found.as_bytes())?;
+        Ok((lock, core, socket, address))
+    };
+    let started = start(end.clone());
+    if apart {
+        println!("{}", json!(started.as_ref().map(drop)));
+        // Whoever started this stops listening now.
+        if let Ok(nowhere) = OpenOptions::new().write(true).open("/dev/null") {
+            // SAFETY: both are open files of this process.
+            unsafe { libc::dup2(nowhere.as_raw_fd(), libc::STDOUT_FILENO) };
+        }
+    }
+    let (_lock, core, socket, address) = started?;
+    if let Some(address) = address {
+        println!("Cell runs. In a browser: {address}\nWhoever has that address can do anything here that you can. Ctrl-C stops Cell and its apps.");
+    }
+
+    let closing = core.clone();
+    on_signal(move || {
+        closing.close();
+        let _ = end.send(());
+    });
+    let given: Vec<_> = apps.iter().filter_map(|dir| core.registry.listed(dir).inspect_err(|e| eprintln!("{e}")).ok()).collect();
+    let resume = core.store.get().resume;
+    core.run_all(core.registry.all().into_iter().filter(|e| (resume && e.on) || given.iter().any(|g| g.id == e.id)).collect());
+    let copying = core.clone();
+    thread::spawn(move || copying.watch_backups());
+    let watching = core.clone();
+    let folder = socket.parent().filter(|f| *f != data).map(Path::to_owned);
+    thread::spawn(move || watch(&watching, folder.as_deref()));
+
+    let _ = ended.recv();
+    let _ = fs::remove_file(data.join(FOUND));
+    let _ = fs::remove_file(&socket);
+    if let Some(folder) = socket.parent().filter(|f| *f != data) {
+        let _ = fs::remove_dir(folder);
+    }
+    Ok(())
+}
+
+/// Ends a core that nobody uses, so that none is left behind.
+fn watch(core: &Arc<Core>, sockets: Option<&Path>) {
+    let (mut used, mut touched) = (Instant::now(), Instant::now());
+    let daily = core.clone();
+    thread::spawn(move || loop {
+        // Not at once, so that it doesn't slow down the apps that start now.
+        thread::sleep(Duration::from_secs(60));
+        daily.clones.tidy();
+        // A list that's slow to come holds up nothing else.
+        let lists = daily.clone();
+        thread::spawn(move || lists.check_markets_daily());
+        daily.check_daily();
+    });
+    loop {
+        thread::sleep(Duration::from_secs(1));
+        if core.in_use() {
+            used = Instant::now();
+        } else if used.elapsed() > IDLE {
+            core.close();
+            let _ = core.end.send(());
+            return;
+        }
+        if let Some(folder) = sockets.filter(|_| touched.elapsed() > Duration::from_secs(60 * 60)) {
+            cell_host::touch(folder);
+            touched = Instant::now();
+        }
+    }
+}
+
+struct Alone {
+    host: Arc<Host>,
+    access: Access,
+}
+
+impl Inside for Alone {
+    fn host(&self) -> Arc<Host> {
+        self.host.clone()
+    }
+    fn access(&self) -> &Access {
+        &self.access
+    }
+    fn core(&self) -> Option<&Arc<Core>> {
+        None
+    }
+}
+
+/// Runs one app in this process until it's told to stop, apart from any core and with its own data. What the
+/// app prints goes to stdout, and everything else to stderr.
+pub fn run(dir: &Path) -> Answer<()> {
+    let app = App::load(dir)?;
+    let all = data_folder()?;
+    let data = if std::env::var_os("CELL_DATA").is_some() { all.clone() } else { all.with_file_name(&app.id) };
+    place_secrets(&all);
+    let (_, to, port) = asked_address()?;
+    let (end, ended) = mpsc::channel();
+    let failed = end.clone();
+    let host = Arc::new(Host::new(Tools::from_env(), &data, move |event| match event {
+        Event::Log { line, .. } if line.source == "worker" => drop(writeln!(std::io::stdout(), "{}", line.text)),
+        Event::Log { line, .. } => eprintln!("{}: {}", line.source, line.text),
+        Event::Status { status: Status::Failed { reason, again: None }, .. } => drop(failed.send(Err(reason))),
+        Event::Status { .. } | Event::Schedules { .. } | Event::Containers { .. } => {}
+    })?);
+    on_signal(move || drop(end.send(Ok(()))));
+    let result = (|| {
+        host.start(dir)?;
+        let access = Access::load(&host.state_dir(&app.id), named("CELL_NAME").as_deref())?;
+        let listener = access.bind(to, port)?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let mut windows: Vec<_> = app.windows.iter().filter(|(_, w)| w.open).map(|(name, w)| (name.as_str(), w.path.as_str())).collect();
+        if windows.is_empty() {
+            windows.push(("main", "/"));
+        }
+        for (name, path) in &windows {
+            let which = if windows.len() > 1 { format!(", {name}") } else { String::new() };
+            eprintln!("{}{which}: http://{}:{port}{}", app.name, access.name(&app.id), host.way_in(&app.id, path)?.1);
+        }
+        serve_port(listener, Arc::new(Alone { host: host.clone(), access }));
+        ended.recv().unwrap_or(Ok(()))
+    })();
+    host.close();
+    result
+}

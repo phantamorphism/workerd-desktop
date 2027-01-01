@@ -4,7 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownWindows, shot, windowNamed, x } from "./driver.mjs";
-import { check, finish, gone, sleep, temp, tree } from "./lib.mjs";
+import { check, coreTree, finish, gone, sleep, temp, tree } from "./lib.mjs";
 
 const home = join(temp, "home"), project = join(temp, "project");
 mkdirSync(home);
@@ -24,12 +24,14 @@ for (const [args, title, manager] of [[["."], "Npm", true], [["hello.ts"], "hell
   const w = await windowNamed(title, 20000), main = await windowNamed("Cell", manager ? 8000 : 500);
   await sleep(500);
   shot(`npm-${args.length}-${title}`);
-  const all = tree(p.pid), repo = all.filter((t) => t.args.includes(resolve("."))).map((t) => t.args);
+  const all = [...tree(p.pid), ...coreTree(join(home, "data"))], repo = all.filter((t) => t.args.includes(resolve("."))).map((t) => t.args);
   check(`npx @phantamorphism/cell ${args.join(" ")}`, w !== null && (main !== null) === manager, w ? "" : p.log);
   check("  runs nothing from the repo", all.length >= 4 && !repo.length, repo.join(" | "));
   x("windowactivate", main ?? w);
   await sleep(300);
   x("key", "alt+F4");
-  check("  and leaves nothing when it's closed", (await code) === 0 && await gone(all.map((t) => t.pid)));
+  const closed = (await code) === 0;
+  if (manager) execFileSync("npx", ["--no-install", "@phantamorphism/cell", "stop"], { cwd: project, env: { ...process.env, CELL_DATA: join(home, "data"), HOME: home } });
+  check(`  and leaves nothing when it's ${manager ? "stopped" : "closed"}`, closed && await gone(all.map((t) => t.pid)));
 }
 finish();

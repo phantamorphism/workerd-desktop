@@ -1,0 +1,90 @@
+// The manager's own settings. Each change is saved as it's made.
+import * as backups from "./backups.js";
+import { $, ask, bar, button, bytes, check, code, desktop, facts, field, folderForm, h, invoke, problem, title } from "./dom.js";
+
+/** `all` gives the apps, and `told` runs when something changed that the side shows. */
+let now = null, notice = null, all = () => [], told = () => {};
+export const load = async () => { [now] = await Promise.all([invoke("settings"), backups.load()]); };
+
+async function change(edit) {
+  notice = null;
+  // At once, so that another change on the heels of this one doesn't undo it.
+  const s = now.settings = { ...now.settings, ...edit };
+  try { await invoke("change_settings", { place: s.place, resume: s.resume, saveLogs: s.saveLogs, updates: s.updates, logMegabytes: s.logMegabytes }); } catch (e) { notice = String(e); }
+  await again();
+}
+
+async function again() {
+  await load();
+  $("settings")?.replaceWith(column());
+  told();
+}
+
+const tell = async (what) => { try { notice = null; await what(); } catch (e) { notice = String(e); } await again(); };
+const yesOrNo = (key, label, hint) => check(`set/${key}`, label, now.settings[key], (on) => change({ [key]: on }), { hint });
+const folder = (what, path, size, ...buttons) => h("div", { class: "ui-card place" },
+  h("div", { class: "ui-grow" }, h("code", { class: "ui-mono", "data-folder": what }, path), h("small", {}, size)),
+  h("div", { class: "ui-row" }, desktop && button("Show", () => tell(() => invoke("reveal", { what })), { "aria-label": `Show the ${what} folder` }), buttons));
+
+function moveStorage(dir) {
+  return invoke("move_storage", { dir });
+}
+async function moved(aside) {
+  await again();
+  if (aside) ask({ title: "The data was copied", say: `The new folder is on another disk. The old copy is still in ${aside}, and you can delete it once all is well.`, no: "Close" });
+}
+
+const part = (name, about, ...what) => h("section", { class: "split" }, h("header", {}, h("div", {}, h("h3", {}, name), h("small", {}, about))), h("div", { class: "ui-stack" }, what));
+
+function column() {
+  const s = now.settings, { login } = now;
+  const where = h("select", { class: "ui-input", "data-key": "set/place", onchange: (e) => change({ place: e.target.value }) },
+    h("option", { value: "inside" }, "Inside Cell"), h("option", { value: "own" }, "In their own windows"));
+  where.value = s.place;
+  return h("div", { class: "column", id: "settings" },
+    h("header", { class: "top" }, h("h1", { class: "ui-head" }, "Settings")),
+    problem(notice),
+    part("Apps", null,
+      desktop && field("Where apps open", where, "A window that you move goes on opening where you put it."),
+      yesOrNo("resume", "Start the apps that were running when Cell opens"),
+      yesOrNo("updates", "Look once a day for what's new in Git: versions of apps, and marketplaces")),
+    part("Storage", "Every app's Durable Objects, as SQLite files.",
+      folder("storage", now.storage, bytes(now.storageBytes),
+        button("Move", () => folderForm({
+          title: "Move the storage", say: "Every app stops while its data moves. Those that run now start again after it.",
+          label: "New folder", action: "Move", run: moveStorage, then: moved,
+        }), { "aria-label": "Move the storage" }),
+        now.storageMoved && button("Move back", () => ask({
+          title: "Move the storage back?", say: "It goes to the usual folder. Every app stops while its data moves, and those that run now start again.", yes: "Move back",
+          then: () => tell(async () => { await moved(await moveStorage(null)); }),
+        })))),
+    part("Backups", "Copies of every app's data, somewhere else.", backups.part(all(), tell)),
+    part("Logs", "What apps print, one file for each app.",
+      yesOrNo("saveLogs", "Save what apps print"),
+      s.saveLogs && folder("logs", now.logs, bytes(now.logsBytes),
+        button("Change", () => folderForm({
+          title: "Change the log folder", say: "New lines go there from now on. The files so far stay where they are.",
+          label: "New folder", action: "Change", run: (dir) => invoke("move_logs", { dir }), then: again,
+        }), { "aria-label": "Change the log folder" }),
+        now.logsMoved && button("Use the usual folder", () => tell(() => invoke("move_logs", { dir: null })))),
+      s.saveLogs && field("Start a new file at, in MB", h("input", { type: "number", class: "ui-input", min: 1, max: 1000, "data-key": "set/logMegabytes", value: s.logMegabytes, onchange: (e) => change({ logMegabytes: Math.min(1000, Math.max(1, Math.round(+e.target.value) || 10)) }) }), "The last full file is kept beside the new one.")),
+    part("In the background", desktop ? "Apps go on when you close this window. Stop everything, or Quit, ends them and Cell itself." : "Apps go on when you close this page.",
+      check("set/login", "Start when I log in", login.on, (on) => tell(() => invoke("start_at_login", { on })), {
+        disabled: !!login.missing && !login.on,
+        hint: login.missing ?? (login.on ? ["Cell starts without its window, and the apps that ran last start with it", !s.resume && ", once you turn that on above", ". ", code(login.file), " does it."] : "Without its window. The apps that ran last start with it."),
+      }),
+      facts(["Process", String(now.pid)], ["In a browser", now.address ? code(now.address.split("#")[0]) : "Not open"]),
+      h("div", { class: "ui-row" },
+        desktop && button("Open in a browser", () => tell(() => invoke("browse"))),
+        button("Stop everything", () => ask({
+          title: "Stop Cell?", say: "Every app stops, and so does Cell. The apps that run now start again when you open it.", yes: "Stop everything",
+          then: () => invoke("quit"),
+        })))),
+    part("workerd", "What runs the apps, in one process for each.",
+      facts(["Version", now.workerdVersion.replace(/^workerd /, "") || "It doesn't say"], ["Program", code(now.workerd)])));
+}
+
+export function draw(apps, then) {
+  [all, told] = [apps, then];
+  return [bar(title("Settings")), h("div", { id: "scroll" }, column())];
+}

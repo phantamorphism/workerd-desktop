@@ -1,0 +1,119 @@
+/* How Cell lays out its pages. The pieces, colors, letters and sizes are Palette's: see palette/palette.css. */
+:root { --gap: var(--ui-space-2); --round: var(--ui-round-card) }
+html, body { height: 100% }
+h1, h2, h3, h4, p { margin: 0 }
+#sheet { position: relative; min-height: 0 }
+main#main { height: 100%; position: relative; display: flex; flex-direction: column }
+
+/* An app has all the room up to the window's edges, so its page needs no round corners, which nothing can give a
+   webview on every system. */
+ui-shell > * { --ui-space-2: var(--gap); --ui-round-card: var(--round) }
+ui-shell.covered { --ui-space-2: var(--gap) 0 0; --ui-round-card: var(--round) 0 0; --ui-time-move: 0s }
+#stage { flex: 1; display: flex; min-height: 0; overflow: hidden } #stage > img { flex: none; align-self: flex-start }
+#frames { position: absolute; pointer-events: none }
+#frames iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; color-scheme: light; pointer-events: auto } #frames .away { visibility: hidden; pointer-events: none }
+
+/* ---- The side ---- */
+#side { display: flex; flex-direction: column; height: 100%; padding: var(--ui-space-2) }
+#side header { display: flex; align-items: center; gap: 2px; min-height: 44px; padding-inline-start: 8px }
+#side nav { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--ui-line) transparent }
+#side .ui-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px } #side ui-avatar { --ui-avatar: 20px }
+#side .ui-item { position: relative } #side .extension { padding-inline-start: 36px } #side .extension ui-avatar { --ui-avatar: 16px }
+#side .ui-item > ui-icon[name=out] { width: 13px; height: 13px } #side .stopped ui-avatar { opacity: .55 }
+#side .ui-is-off { display: none } #side footer { padding-top: var(--ui-space-2) } #side .ui-item > ui-icon:first-child { margin: 0 2px }
+#total { display: block; padding: 4px 8px 6px; color: var(--ui-faint); font-size: var(--ui-size-small); font-variant-numeric: tabular-nums } #total:empty { display: none }
+.ui-dot { width: 7px; height: 7px; border: 0; background: var(--ui-mark) }
+/* Folded, it's a strip of icons. */
+[data-side=strip] #side { padding-inline: 8px } [data-side=strip] #side header { flex-direction: column-reverse; padding: 4px 0 8px }
+[data-side=strip] #side .ui-item { min-height: 40px } [data-side=strip] #side ui-avatar { --ui-avatar: 26px }
+[data-side=strip] #side .extension { min-height: 30px; padding: 0 } [data-side=strip] #side .extension ui-avatar { --ui-avatar: 18px }
+[data-side=strip] #side nav { scrollbar-width: none } [data-side=strip] #side .ui-item > ui-icon[name=out] { display: none }
+[data-side=strip] #side .ui-item > .ui-dot { position: absolute; inset: auto 5px 5px auto; width: 9px; height: 9px; box-shadow: 0 0 0 2px var(--ui-surface) } [data-side=strip] #side .extension > .ui-dot { inset: auto 9px 4px auto; width: 8px; height: 8px }
+
+/* ---- The bar ---- */
+#bar { flex: none } #bar ui-avatar { --ui-avatar: 20px; margin-inline-end: 4px } #bar > .ui-title { flex: 0 1 auto } #bar > .ui-title + :not(.ui-grow) { margin-inline-start: auto }
+#bar > ui-icon { color: var(--ui-mark); width: 13px; height: 13px } #bar > .crumb { margin-inline: -6px -8px } #bar > .ui-input { width: 220px }
+#bar > .ui-grow { margin-inline-start: var(--ui-space-2) } .strip .closed { font-style: italic } .strip ui-icon { width: 11px; height: 11px; margin-inline-start: 5px; color: var(--ui-mark) }
+/* The side's own button does this, unless the side isn't there. */
+ui-shell:not([data-side=none]) #bar > [data-ui-fold] { display: none } ui-shell:not([data-side=none]) #bar { padding-inline-start: var(--ui-space-4) }
+
+/* ---- A page of Cell's own ---- */
+#scroll { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; scrollbar-width: thin; scrollbar-color: var(--ui-line) transparent }
+.column { flex: none; width: min(824px, 100%); margin: 0 auto; padding: var(--ui-space-3) var(--ui-space-6) var(--ui-space-6) } .column.wide { width: min(1080px, 100%) }
+.top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-space-3) } .top > .ui-head { flex: 1 1 auto; min-width: 0 }
+.column > :is(.problem, .trouble) { margin-top: var(--ui-space-4) } #problem :is(.problem, .trouble) { margin: 0 var(--ui-space-3) var(--ui-space-3) }
+.problem > .ui-grow { white-space: pre-wrap; max-height: 160px; overflow: auto; font: 12px/1.6 var(--ui-mono) }
+section { margin-top: var(--ui-space-6) } section > header { display: flex; align-items: center; gap: var(--ui-space-2); min-height: 28px; margin-bottom: var(--ui-space-3) } section > header > :first-child { flex: 1; min-width: 0 }
+section h3 { font-size: calc(var(--ui-size-title) + 2px); font-weight: var(--ui-weight-strong); letter-spacing: -.01em; overflow-wrap: anywhere } section > h3 { margin-bottom: var(--ui-space-3) } section h4 { margin: var(--ui-space-5) 0 var(--ui-space-2); font-size: var(--ui-size-text); font-weight: var(--ui-weight-strong) }
+section > header small { color: var(--ui-faint); font-size: var(--ui-size-small); overflow-wrap: anywhere } small { font-size: var(--ui-size-small) }
+.hint { max-width: 68ch; margin-top: var(--ui-space-2); color: var(--ui-faint); font-size: var(--ui-size-small); text-wrap: pretty }
+.add { margin-top: var(--ui-space-2) }
+/* Over the sections of one sort, where a tab has two. */
+.part { font-size: calc(var(--ui-size-title) + 6px); font-weight: var(--ui-weight-strong); letter-spacing: -.016em } .part + .hint { margin-top: var(--ui-space-1) } button + .part { margin-top: calc(var(--ui-space-6) * 1.5) } .part + .hint + section { margin-top: var(--ui-space-5) } .part + .hint + button { margin-top: var(--ui-space-4) }
+.inside { display: flex; align-items: center; gap: var(--ui-space-2); min-height: 28px; margin: calc(-1 * var(--ui-space-2)) 0 var(--ui-space-3) } .inside small { min-width: 0; color: var(--ui-faint) }
+
+/* ---- The settings of an app ---- */
+#head { padding-bottom: var(--ui-space-2) } .where { display: flex; align-items: center; gap: 7px; margin-top: 6px; color: var(--ui-soft) } .where code { min-width: 0; margin-inline-start: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-faint) } .where span { flex: none }
+#tabrow { position: sticky; top: 0; z-index: 1; padding-block: var(--ui-space-2); background: var(--ui-page) } #tabs { margin-inline: -11px } #tabs > [role=tablist] { flex-wrap: wrap }
+.body { padding-top: var(--ui-space-3) } .body > section:first-child { margin-top: var(--ui-space-2) } .body > section + button { margin-top: var(--ui-space-6) }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--ui-space-4) var(--ui-space-3); align-items: end } .grid .ui-input:not(.ui-mono) { font-size: var(--ui-size-text) } .grid .ui-check { align-self: end; padding-bottom: 7px }
+/* Rows of fields, with what each one is over the first. */
+.rows { display: grid; gap: 6px } .row { display: grid; gap: 6px; align-items: center } .row > * { min-width: 0 } .row > .ui-only { justify-self: end } .row select.ui-input { width: 100% }
+.row.head { color: var(--ui-faint); font-size: var(--ui-size-small) } .row .ui-input { font-size: var(--ui-size-text) } .row .ui-mono { font-size: 12.5px } .row small { display: block; color: var(--ui-faint) } .row small.ui-bad, .row small .ui-bad { color: var(--ui-bad) }
+.row.binding { grid-template-columns: minmax(110px, 1fr) 150px minmax(130px, 1.4fr) 28px } .row.schedule { grid-template-columns: minmax(100px, 1fr) minmax(150px, 1fr) minmax(190px, 1.7fr) 28px }
+.row.object { grid-template-columns: minmax(130px, 1fr) minmax(180px, 2fr) 28px } .row.secret { grid-template-columns: minmax(110px, 1fr) 56px minmax(140px, 1.5fr) 56px 64px }
+.row.installed { grid-template-columns: 8px 1fr auto auto; gap: 10px } .row.point { grid-template-columns: minmax(130px, 260px) 28px } .row.offer { grid-template-columns: minmax(130px, 1fr) minmax(130px, 1fr) 28px }
+.row.adds { grid-template-columns: minmax(90px, 1fr) minmax(90px, 1fr) minmax(170px, 3fr) 28px } .rows.adds { margin-top: var(--ui-space-4) }
+.row.image { grid-template-columns: minmax(130px, 1fr) minmax(180px, 2fr) 76px } .row.image > small:last-child { text-align: end } .row.box { grid-template-columns: minmax(130px, 1fr) minmax(110px, 1fr) minmax(110px, 1fr) 28px }
+.row.run { grid-template-columns: minmax(150px, 1fr) minmax(180px, 2fr) 64px } .row > :is(small, span) > small { color: var(--ui-faint) } .runs > small { color: var(--ui-faint) }
+.row.copy { grid-template-columns: minmax(0, 1fr) 72px auto; gap: 10px; padding-block: 2px } .row.copy > small { text-align: end; font-variant-numeric: tabular-nums } .said { margin-bottom: var(--ui-space-3) } .said p { text-wrap: pretty } #backups > .going { padding: 0 } #backups > .problem { margin-bottom: var(--ui-space-3) }
+.going { display: flex; align-items: center; gap: var(--ui-space-2); padding-inline-start: 6px } .going small { flex: 1 }
+.ui-table td > small { display: block; color: var(--ui-faint) } .ui-table td > code { white-space: nowrap } .ui-table .path { width: 45%; padding-inline: var(--ui-space-5) 0 } .ui-table .ui-number { white-space: nowrap } .ui-table .path > code { white-space: normal; color: var(--ui-soft) }
+/* What fills the rest of the page. */
+.fill { flex: 1 0 280px; display: flex; flex-direction: column; gap: var(--ui-space-2); padding-bottom: var(--ui-space-5) } .fill > header { display: flex; align-items: center; min-height: 28px } .fill > header p { flex: 1 }
+.fill > ui-log, .fill > .file { flex: 1 1 0; min-height: 0; resize: none } .file { padding: 14px var(--ui-space-4); line-height: 1.6; tab-size: 2; font-size: 12.5px }
+#log { --ui-gap: 2px; border-radius: var(--ui-round); background: color-mix(in srgb, var(--ui-text) 3%, transparent); box-shadow: inset 0 0 0 1px var(--ui-line); font: 12px/1.6 var(--ui-mono) } #log > p { font-family: var(--ui-font) }
+#log > div { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: var(--ui-space-3) } #log b { font-weight: 400; color: var(--ui-faint); overflow: hidden; text-overflow: ellipsis } #log span { white-space: pre-wrap; overflow-wrap: anywhere } #log .host span { color: var(--ui-wait) }
+/* What isn't saved yet floats over the foot of the page, which makes room for it. */
+.save { position: absolute; z-index: 2; inset: auto 0 var(--ui-space-4); display: flex; align-items: center; gap: var(--ui-space-2); width: fit-content; max-width: min(640px, calc(100% - 48px)); min-height: 44px; margin: 0 auto; padding: 7px 8px 7px 16px; border-radius: 22px; background: var(--ui-field); box-shadow: var(--ui-shadow) }
+.save p { flex: 1; min-width: 0; margin-inline-end: var(--ui-space-4); max-height: 120px; overflow: auto; overflow-wrap: anywhere } main:has(.save) .body { padding-bottom: 84px } .body :is(input, select, button) { scroll-margin-top: 52px } main:has(.save) #scroll { scroll-padding-bottom: 76px }
+
+/* ---- A list where each choice says what it is ---- */
+.choose { text-align: start; cursor: pointer; padding-inline-end: 26px; background-image: linear-gradient(45deg, transparent 50%, var(--ui-soft) 50%), linear-gradient(-45deg, transparent 50%, var(--ui-soft) 50%); background-size: 4px 4px; background-repeat: no-repeat; background-position: right 15px top calc(50% + 1px), right 11px top calc(50% + 1px) }
+.choose span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.choices { width: 420px; max-width: calc(100vw - 16px) } .choices button { padding-block: 6px } .choices b { display: block; font-weight: var(--ui-weight-control) } .choices small { display: block; line-height: 1.4; text-wrap: pretty }
+
+/* ---- Cell's settings ---- */
+.split { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--ui-space-2) var(--ui-space-6); padding-top: var(--ui-space-5); margin-top: var(--ui-space-5); border-top: 1px solid var(--ui-line) } .top + .split { border: 0; margin-top: var(--ui-space-2) }
+.split > header { align-items: start; margin: 0 } .split small { display: block; margin-top: 2px } .split ui-field { max-width: 280px } .split .ui-check small { margin-top: 0 }
+.place { display: flex; flex-wrap: wrap; align-items: center; padding: var(--ui-space-3) var(--ui-space-3) var(--ui-space-3) var(--ui-space-4) } .place > .ui-grow { flex: 1 1 220px; overflow-wrap: anywhere } .place small { color: var(--ui-faint) }
+@media (max-width: 860px) { .split { grid-template-columns: minmax(0, 1fr) } }
+
+/* ---- The marketplace ---- */
+#market .top { margin-bottom: var(--ui-space-2) } .ui-card { grid-template-rows: auto 1fr auto } .what { display: flex; align-items: center; gap: var(--ui-space-3) } .what ui-avatar { --ui-avatar: 40px } .what > div { min-width: 0 } .what .ui-cover { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.ui-card footer small { display: flex; align-items: center; gap: 5px } .ui-card footer ui-icon { width: 14px; height: 14px; color: var(--ui-ok) }
+#market .hero { flex-wrap: nowrap; gap: var(--ui-space-4); margin-bottom: var(--ui-space-4) } .hero ui-avatar { --ui-avatar: 64px } .hero > div:not(.ui-row) { flex: 1; min-width: 0 } .hero .ui-row { flex: none } .says { max-width: 60ch; font-size: calc(var(--ui-size-read) + 1px); text-wrap: pretty } .says + p { margin-top: var(--ui-space-2) }
+.broken { margin-top: var(--ui-space-3); color: var(--ui-soft) } .broken pre { margin-top: var(--ui-space-2); white-space: pre-wrap; overflow-wrap: anywhere } #shelves > .ui-empty { margin-top: 10vh }
+
+/* ---- Apps from Git ---- */
+.ui-card .from { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .broken.old { margin: 0 0 var(--ui-space-3) }
+.count { flex: none; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--ui-accent); color: var(--ui-on-accent); font-size: 11px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums }
+[data-side=strip] #side .count { position: absolute; inset: 2px 2px auto auto; min-width: 16px; line-height: 16px } .update { flex: none }
+.row.mine { grid-template-columns: 32px minmax(0, 1fr) auto auto; gap: var(--ui-space-3); padding: 10px 0; border-bottom: 1px solid var(--ui-line) } .row.mine ui-avatar { --ui-avatar: 32px } .row.mine b, .ui-dialog .what b { font-weight: var(--ui-weight-strong) } .row.mine > div { overflow-wrap: anywhere }
+.ui-dialog .what small { display: block; color: var(--ui-faint); overflow-wrap: anywhere } .several { max-height: 190px; overflow: auto } .ui-dialog [role=alert] > .ui-code { max-height: 200px }
+.ui-dialog .ui-code, .row.mine .ui-code { white-space: pre-wrap; overflow-wrap: anywhere } details > .ui-code { margin-top: var(--ui-space-2) } details > summary { cursor: pointer }
+.steps { height: 180px; border-radius: var(--ui-round); background: color-mix(in srgb, var(--ui-text) 3%, transparent); box-shadow: inset 0 0 0 1px var(--ui-line); color: var(--ui-soft); font-size: 12px } .steps div { white-space: pre-wrap; overflow-wrap: anywhere }
+progress { width: 100%; height: 4px; accent-color: var(--ui-focus) } ul.plain { margin: 0; padding-inline-start: 18px; display: grid; gap: 4px }
+
+/* ---- Nothing to show, and dialogs ---- */
+.ui-empty { max-width: 560px } .ui-empty > .ui-head { --ui-size-head: 28px } .ui-empty > p { max-width: 44ch } .ui-empty > ui-avatar { --ui-avatar: 52px; margin-bottom: var(--ui-space-2) } #stage > .ui-empty { min-width: 0; max-height: 100%; overflow: auto }
+.wrong { max-width: 100%; margin: var(--ui-space-2) 0 0; text-align: start; color: var(--ui-bad) }
+.instead { min-height: 100%; align-content: center; margin: 0 auto } .instead form { display: flex; gap: var(--ui-space-2); width: min(420px, 100%); margin-top: var(--ui-space-3) } .instead .ui-button { min-height: var(--ui-size-field) }
+ui-field[hidden] { display: none } .pick:has(> .ui-button) { grid-template-columns: minmax(0, 1fr) auto } .pick > :not(.ui-input, .ui-button) { grid-column: 1 / -1 } .ui-dialog .ui-code { max-height: 55vh } .ui-dialog .ui-segmented { --ui-size-control: 28px; justify-self: start }
+.shopping { gap: var(--ui-space-3); padding: 10px 12px; box-shadow: inset 0 0 0 1px var(--ui-line); color: var(--ui-text) } .shopping small { white-space: normal }
+
+@media (max-width: 720px) {
+  .column { padding-inline: var(--ui-space-4) } #market .hero { flex-wrap: wrap } #bar > .ui-input { width: 120px; flex-shrink: 1 }
+  /* A row of fields is one field under the other, and its button stays at the end. */
+  .row:is(.binding, .schedule, .object, .secret, .offer, .adds) { grid-template-columns: minmax(0, 1fr) auto; padding: var(--ui-space-2) 0; border-bottom: 1px solid var(--ui-line) } .row:is(.binding, .schedule, .object, .offer, .adds) > :not(:last-child) { grid-column: 1 } .row > .ui-only { grid-area: 1 / 2 } .row.head { display: none }
+}

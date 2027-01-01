@@ -29,10 +29,20 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
     if let Some(e) = &app.extends {
         return Err(format!("{} is an extension of {}, so it can't run on its own", app.name, e.app));
     }
-    if let Some((at, ..)) = app.images().first() {
-        return Err(format!("{at}: a published app can't bring its containers along yet"));
+    if let Some((a, _)) = app.added().first() {
+        return Err(format!("{} uses {} from {}, an extension that a published app can't bring along yet", app.name, a.name, a.from));
     }
-    build::build(&app, dir, &out.join(BUILD), esbuild, None)?;
+    if let Some((id, topic)) = app.follows().first() {
+        return Err(format!("{} follows {topic} of {id}, and a published app runs without other apps", app.name));
+    }
+    if !app.kinds.is_empty() {
+        return Err(format!("{} is an extension of Cell, so it can't run on its own", app.name));
+    }
+    if let Some(i) = app.images().first() {
+        return Err(format!("{}: a published app can't bring its containers along yet", i.at()));
+    }
+    build::build(&app, dir, &out.join(BUILD), esbuild, None, None)?;
+    build::copy_assets(&app, dir, |name| out.join(BUILD).join("assets").join(name))?;
     let mut programs = BTreeMap::new();
     for (name, s) in &mut app.services {
         let shipped = format!("service-{name}");
@@ -44,7 +54,20 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
         s.command[0] = shipped;
         s.cloudflare = None;
     }
+    for (name, j) in &mut app.jobs {
+        let shipped = format!("job-{name}");
+        let file = dir.join(&j.command[0]);
+        if Path::new(&j.command[0]).components().count() < 2 || !file.is_file() {
+            return Err(format!("{FILE}, jobs.{name}.command: {} isn't a program in or near the app's folder, so it can't be shipped", j.command[0]));
+        }
+        if j.command.iter().any(|part| part.contains("{app}")) {
+            return Err(format!("{FILE}, jobs.{name}.command: {{app}} stands for the app's folder, which isn't in a published app. Only the program itself is"));
+        }
+        programs.insert(shipped.clone(), file);
+        j.command[0] = format!("./{shipped}");
+    }
     app.schema = None;
+    app.build = None;
     let icon = app.icon.take().map(|i| dir.join(i));
     if let Some(icon) = icon.as_ref().filter(|i| !i.is_file()) {
         return Err(format!("{FILE}, icon: there is no file {}", icon.display()));

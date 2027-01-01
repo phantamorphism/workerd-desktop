@@ -4,23 +4,31 @@
 //! Commands come in on stdin and events go out on stdout, one JSON object per line.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::CString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::engine::{self, Session, Sweep};
+use crate::engine;
 
 const DRAIN: Duration = Duration::from_secs(3);
 const SERVICE_START: Duration = Duration::from_secs(10);
+/// How often to say that a folder of sockets is in use. macOS clears what nothing has touched for three
+/// days out of its temporary folder, and apps can run for longer.
+const TOUCH: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long an app can be held still. It goes on by itself after that, whatever the host is doing.
+const HOLD: Duration = Duration::from_secs(120);
 /// The descriptor that workerd reports its port on. High, so it's clear of what Rust uses.
 const CONTROL_FD: i32 = 100;
 
@@ -29,6 +37,9 @@ const CONTROL_FD: i32 = 100;
 pub(crate) enum Order {
     Start(Box<Spec>),
     Stop { id: String },
+    /// Stops workerd in its tracks, with nothing closed and nothing lost, until `Release`.
+    Hold { id: String },
+    Release { id: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,8 +59,14 @@ pub(crate) struct Spec {
     pub cwd: PathBuf,
     pub services: BTreeMap<String, Vec<String>>,
     pub has_objects: bool,
-    /// For an app that has containers.
-    pub containers: Option<Session>,
+    pub has_buckets: bool,
+    pub has_queues: bool,
+    /// The folders of files that workers serve.
+    pub assets: BTreeMap<String, PathBuf>,
+    /// For what workerd calls experimental: its R2, and one worker calling another's `scheduled()`.
+    pub experimental: bool,
+    /// What this run's containers are labelled with, for an app that can have some.
+    pub containers: Option<String>,
     pub env: BTreeMap<String, String>,
 }
 
@@ -59,6 +76,10 @@ pub(crate) enum Report {
     Started { id: String, pid: u32 },
     Listening { id: String, port: u16 },
     Log { id: String, source: String, line: String },
+    /// Whether it's still now.
+    Held { id: String, still: bool },
+    /// It goes on. `still` says whether it was still all along.
+    Released { id: String, still: bool },
     /// The app is down. `reason` is set when nobody asked for it.
     Stopped { id: String, reason: Option<String> },
 }
@@ -84,12 +105,39 @@ impl Drop for Guard {
     }
 }
 
+/// Says that a folder, and what's right inside it, is in use.
+pub fn touch(folder: &Path) {
+    let inside = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
+    for path in inside.chain([folder.to_owned()]) {
+        if let Ok(path) = CString::new(path.into_os_string().into_vec()) {
+            // SAFETY: the path ends in a zero, and no times means now.
+            unsafe { libc::utimes(path.as_ptr(), std::ptr::null()) };
+        }
+    }
+}
+
 /// Takes a folder away when its owner returns.
-pub(crate) struct RemoveDir(pub PathBuf);
+struct RemoveDir(PathBuf);
 
 impl Drop for RemoveDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Takes an app's containers away when its owner returns.
+struct ClearUp<'a> {
+    spec: &'a Spec,
+    /// workerd fell over by itself. The next one takes them up, and the host says when there won't be one.
+    leaves: bool,
+}
+
+impl Drop for ClearUp<'_> {
+    fn drop(&mut self) {
+        if let (Some(session), Some(state), false) = (&self.spec.containers, self.spec.state.parent(), self.leaves) {
+            // The host takes the note away, once nothing that it was asked for can still be on its way.
+            engine::clear_up(state, session, false);
+        }
     }
 }
 
@@ -121,7 +169,7 @@ fn open_lock(file: &Path) -> io::Result<File> {
 /// Locks an app's data. workerd holds the same lock, as its stdin. There is one supervisor per
 /// state folder, so if the lock is taken, its holder is a workerd whose supervisor was killed: its
 /// process id is in the file, and it's stopped before the data is opened again.
-fn lock(state: &Path) -> io::Result<File> {
+pub(crate) fn lock(state: &Path) -> io::Result<File> {
     fs::create_dir_all(state)?;
     let mut file = open_lock(&state.join("lock"))?;
     if !try_lock(&file)? {
@@ -156,14 +204,45 @@ fn write_holder(mut file: &File, pid: Option<u32>, sockets: &Path) -> io::Result
     write!(file, "{}", sockets.display())
 }
 
+/// Picks what's for people out of all that workerd says: its warnings and errors, and from what it says only for
+/// information, the errors that workers didn't catch.
+#[derive(Default)]
+struct Errors {
+    /// Whether the lines up to the next message belong to one that's left out.
+    skips: bool,
+}
+
+impl Errors {
+    fn pick(&mut self, line: String) -> Option<String> {
+        // Messages start with the place in workerd's source, like workerd/io/worker.c++:3213: info: ...
+        let (place, rest) = line.split_once(": ").unwrap_or_default();
+        let starts = place.rsplit_once(':').is_some_and(|(file, n)| file.contains(".c++") && n.parse::<u32>().is_ok());
+        if !starts {
+            // The rest of a message that's left out is where in workerd it was.
+            self.skips &= ["stack: ", "details: "].iter().any(|s| line.starts_with(s));
+            return (!self.skips).then_some(line);
+        }
+        self.skips = rest.starts_with("info: ");
+        if !self.skips {
+            return Some(line);
+        }
+        let error = rest.strip_prefix("info: uncaught exception; source = ")?.split_once("; stack = ")?.1.to_owned();
+        self.skips = false;
+        Some(format!("Uncaught {error}"))
+    }
+}
+
 fn forward(id: &str, source: &str, from: impl Read + Send + 'static, last: Option<Arc<Mutex<Vec<String>>>>) -> thread::JoinHandle<()> {
     let (id, source) = (id.to_owned(), source.to_owned());
+    // Only workerd's own messages are kept for when it ends.
+    let mut errors = last.is_some().then(Errors::default);
     thread::spawn(move || {
         let mut from = BufReader::new(from);
         let mut bytes = Vec::new();
         while matches!(from.read_until(b'\n', &mut bytes), Ok(n) if n > 0) {
             let line = String::from_utf8_lossy(&bytes).trim_end().to_owned();
             bytes.clear();
+            let Some(line) = errors.as_mut().map_or(Some(line.clone()), |e| e.pick(line)) else { continue };
             if let Some(last) = &last {
                 let mut last = last.lock().unwrap();
                 if last.len() == 8 {
@@ -214,21 +293,36 @@ fn start_service(spec: &Spec, name: &str, command: &[String]) -> Result<(Guard, 
 
 enum Change {
     Stop,
+    Hold,
+    Release,
     WorkerdGone,
+}
+
+/// Stops a child in its tracks and waits until all of its threads have. Whatever it was writing is written by then.
+fn hold(pid: u32) -> bool {
+    // SAFETY: the child hasn't been waited on, so the id is still its own.
+    unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
+    let end = Instant::now() + DRAIN;
+    while Instant::now() < end {
+        // SAFETY: plain system call on a struct that lives here. WNOWAIT leaves the child for whoever waits for its end.
+        let (told, code) = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let what = libc::WSTOPPED | libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            (libc::waitid(libc::P_PID, pid as libc::id_t, &raw mut info, what) == 0 && info.si_pid() != 0, info.si_code)
+        };
+        if told {
+            return code == libc::CLD_STOPPED;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    false
 }
 
 /// Runs one app until it's told to stop or workerd ends. An error is why it isn't running any more.
 fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result<(), String> {
     let _sockets = RemoveDir(spec.sockets.clone());
+    let mut containers = ClearUp { spec, leaves: false };
     let lock = lock(&spec.state).map_err(|e| e.to_string())?;
-    // Before workerd, so that it's done after workerd is gone.
-    let _containers = match &spec.containers {
-        Some(session) => {
-            engine::serve(&spec.sockets, session.engine.clone()).map_err(|e| e.to_string())?;
-            Some(Sweep::new(spec.state.parent().unwrap_or(&spec.state), session).map_err(|e| e.to_string())?)
-        }
-        None => None,
-    };
     let mut services = Vec::new();
     for (name, command) in &spec.services {
         services.push(start_service(spec, name, command)?);
@@ -236,15 +330,26 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
 
     let mut cmd = Command::new(&spec.workerd);
     cmd.arg("serve");
+    // Without this, an error that a worker doesn't catch is known to nobody. `Errors` leaves out the rest.
+    cmd.arg("--verbose");
     if spec.config.extension().is_some_and(|e| e == "bin") {
         cmd.arg("-b");
     }
     cmd.arg(&spec.config).arg("--control-fd").arg(CONTROL_FD.to_string());
     cmd.arg("--socket-addr").arg(format!("main=127.0.0.1:{}", spec.port));
-    if spec.has_objects {
-        let objects = spec.state.join("objects");
-        fs::create_dir_all(&objects).map_err(|e| e.to_string())?;
-        cmd.arg("--directory-path").arg(format!("objects={}", objects.display()));
+    for (name, _) in [("objects", spec.has_objects), ("buckets", spec.has_buckets), ("queues", spec.has_queues)].into_iter().filter(|(_, has)| *has) {
+        let dir = spec.state.join(name);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        cmd.arg("--directory-path").arg(format!("{name}={}", dir.display()));
+    }
+    // Their places are in the config, and it's the same wherever the app is.
+    let links = spec.state.join("assets");
+    let _ = fs::remove_dir_all(&links);
+    for (name, dir) in &spec.assets {
+        fs::create_dir_all(&links).and_then(|()| symlink(dir, links.join(name))).map_err(|e| format!("{}: {e}", links.display()))?;
+    }
+    if spec.experimental {
+        cmd.arg("--experimental");
     }
     for name in spec.services.keys() {
         cmd.arg("--external-addr").arg(format!("service/{name}=unix:{}", socket_path(&spec.sockets, name).display()));
@@ -296,8 +401,37 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
         let _ = gone.send(Change::WorkerdGone);
     });
 
-    let result = match changes.recv() {
+    // SAFETY: the child is waited on only after this, so the id is still its own.
+    let go_on = || unsafe { libc::kill(pid as i32, libc::SIGCONT) };
+    let mut still = false;
+    let change = loop {
+        match changes.recv_timeout(if still { HOLD } else { TOUCH }) {
+            Err(RecvTimeoutError::Timeout) if still => {
+                go_on();
+                still = false;
+            }
+            Err(RecvTimeoutError::Timeout) => touch(&spec.sockets),
+            Ok(Change::Hold) => {
+                still = hold(pid);
+                if !still {
+                    go_on();
+                }
+                report(&Report::Held { id: spec.id.clone(), still });
+            }
+            Ok(Change::Release) => {
+                go_on();
+                report(&Report::Released { id: spec.id.clone(), still: std::mem::take(&mut still) });
+            }
+            change => break change,
+        }
+    };
+    if still {
+        // It can't hear that it should stop until it goes on.
+        go_on();
+    }
+    let result = match change {
         Ok(Change::WorkerdGone) => {
+            containers.leaves = true;
             let status = workerd.0.wait().map_err(|e| e.to_string())?;
             let _ = err.join();
             let why = last.lock().unwrap().join("\n");
@@ -326,7 +460,6 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
 
 /// The supervisor's whole life. `state` is the folder that this supervisor is the only one for.
 pub(crate) fn supervise(state: &Path, sockets: &Path) -> io::Result<()> {
-
     fs::create_dir_all(state)?;
     let _sockets = RemoveDir(sockets.to_owned());
     let mut only = open_lock(&state.join("supervisor.lock"))?;
@@ -340,10 +473,21 @@ pub(crate) fn supervise(state: &Path, sockets: &Path) -> io::Result<()> {
         let _ = fs::remove_dir_all(&last);
     }
     write_holder(&only, None, sockets)?;
-    engine::sweep_old(state);
     println!("ready");
+    let in_use = sockets.to_owned();
+    thread::spawn(move || {
+        loop {
+            thread::sleep(TOUCH);
+            touch(&in_use);
+        }
+    });
 
     type Running = HashMap<String, (Sender<Change>, thread::JoinHandle<()>)>;
+    let tell = |running: &Running, id: &str, change| {
+        if let Some((tx, _)) = running.get(id) {
+            let _ = tx.send(change);
+        }
+    };
     let mut running: Running = HashMap::new();
     for line in io::stdin().lines() {
         match serde_json::from_str(&line?).map_err(io::Error::other)? {
@@ -360,11 +504,9 @@ pub(crate) fn supervise(state: &Path, sockets: &Path) -> io::Result<()> {
                 });
                 running.insert(id, (tx, thread));
             }
-            Order::Stop { id } => {
-                if let Some((tx, _)) = running.get(&id) {
-                    let _ = tx.send(Change::Stop);
-                }
-            }
+            Order::Stop { id } => tell(&running, &id, Change::Stop),
+            Order::Hold { id } => tell(&running, &id, Change::Hold),
+            Order::Release { id } => tell(&running, &id, Change::Release),
         }
     }
     for (tx, _) in running.values() {
@@ -373,5 +515,24 @@ pub(crate) fn supervise(state: &Path, sockets: &Path) -> io::Result<()> {
     for (_, thread) in running.into_values() {
         let _ = thread.join();
     }
+    // And those of an app that was about to start again.
+    engine::clear_up_all(state);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worker_s_error_is_told_and_workerd_s_own_talk_is_not() {
+        let mut errors = Errors::default();
+        let said = "workerd/io/worker.c++:3213: info: uncaught exception; source = Uncaught (in promise); stack = Error: no\n    at Object.scheduled (file:///bundle/web.js:32:52)\n\
+            workerd/io/io-context.c++:739: info: uncaught exception; exception = workerd/jsg/value.h:1503: failed: jsg.Error: no\ndetails: 0xe8\nstack: /x/workerd@51d01b0\n\
+            Did you remember to export a scheduled() function?\nkj/async-io.c++:12: error: broken\nstack: /x/workerd@1";
+        let told: Vec<_> = said.lines().filter_map(|l| errors.pick(l.to_owned())).collect();
+        assert_eq!(told, [
+            "Uncaught Error: no", "    at Object.scheduled (file:///bundle/web.js:32:52)", "Did you remember to export a scheduled() function?", "kj/async-io.c++:12: error: broken", "stack: /x/workerd@1",
+        ]);
+    }
 }

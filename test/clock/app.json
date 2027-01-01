@@ -1,0 +1,17 @@
+{
+  "id": "dev.example.clock",
+  "name": "Clock",
+  "compatibilityDate": "2026-12-01",
+  "entry": "web",
+  "workers": {
+    "web": {
+      "main": "src/web.js",
+      "objects": { "Runs": {} },
+      "bindings": {
+        "RUNS": { "object": "Runs" }
+      },
+      "schedules": [{ "cron": "* * * * *" }, { "cron": "0 0 1 1 *", "missed": "skip" }]
+    },
+    "late": { "main": "src/late.js", "schedules": [{ "cron": "30 2 * * *" }] }
+  }
+}

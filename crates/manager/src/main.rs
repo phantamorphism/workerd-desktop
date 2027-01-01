@@ -1,697 +1,427 @@
-//! Runs many apps side by side, and edits them. The library does the running.
+//! Cell's desktop window: the manager's page, and the apps in webviews over it. The core, a program of its
+//! own, has the list of apps and runs them, so they go on when this window closes.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod given;
-mod logs;
-mod market;
-mod moved;
-mod settings;
-mod template;
+mod kept;
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
 
-use cell_desktop::{Home, Margins, Opened, Place, Windows};
-use cell_host::config::{Extends, FILE, Network};
-use cell_host::{App, Event, Host, LogLine, Status, Tools, secrets};
-use serde::{Deserialize, Serialize};
-use tauri::ipc::Response;
+use cell_core::client::Client;
+use cell_core::{Event, Hello, data_folder};
+use cell_desktop::{Apps, Home, Margins, Opened, Place, Windows};
+use cell_host::{App, Status, WindowCall};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tauri::ipc::{InvokeResponseBody, Response};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_dialog::DialogExt;
-
-use logs::Logs;
-use settings::{Settings, Store};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 type Answer<T> = Result<T, String>;
 
-/// The label of the manager's window, and of its own page in it.
+/// The label of this window, and of the manager's page in it.
 const MAIN: &str = "main";
+/// How long an answer waits for what happened before it.
+const CATCH_UP: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Entry {
-    dir: PathBuf,
-    /// Kept from when app.json could last be read, so a broken one can still be stopped and fixed.
-    id: String,
-    name: String,
-    /// Whether it was running when the manager last closed. If so, it starts again with it.
-    on: bool,
-    /// Windows that someone moved, and where to. The others go where the settings say.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    places: BTreeMap<String, Place>,
+/// The core, and how much of what happened there has been dealt with here.
+#[derive(Clone)]
+struct Core {
+    client: Client,
+    seen: Arc<(Mutex<u64>, Condvar)>,
 }
 
-/// The apps that the manager knows, kept in one file.
-struct Registry {
-    file: PathBuf,
-    entries: Mutex<Vec<Entry>>,
-}
-
-impl Registry {
-    fn load(file: PathBuf) -> Answer<Self> {
-        let entries = match fs::read(&file) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(format!("{}: {e}", file.display())),
-        };
-        Ok(Self { file, entries: Mutex::new(entries) })
+impl Core {
+    fn ask<T: DeserializeOwned>(&self, command: &str, args: Value) -> Answer<T> {
+        self.client.ask(command, args)
     }
 
-    fn change<T>(&self, f: impl FnOnce(&mut Vec<Entry>) -> Answer<T>) -> Answer<T> {
-        let mut entries = self.entries.lock().unwrap();
-        let mut next = entries.clone();
-        let result = f(&mut next)?;
-        replace(&self.file, serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?.as_bytes())?;
-        *entries = next;
-        Ok(result)
+    /// Runs a command for the page. By the time it has the answer, the windows are as the answer says: an
+    /// app that started has its windows, for example.
+    fn say(&self, command: &str, args: &Value) -> Answer<Response> {
+        let said = self.client.say(command, args)?;
+        let (seen, changed) = &*self.seen;
+        drop(changed.wait_timeout_while(seen.lock().unwrap(), CATCH_UP, |seen| *seen < said.n));
+        Ok(Response::new(if said.json { InvokeResponseBody::Json(String::from_utf8_lossy(&said.body).into_owned()) } else { InvokeResponseBody::Raw(said.body) }))
     }
 
-    fn all(&self) -> Vec<Entry> {
-        self.entries.lock().unwrap().clone()
+    fn saw(&self, n: u64) {
+        *self.seen.0.lock().unwrap() = n;
+        self.seen.1.notify_all();
     }
 
-    /// Only folders that were added can be read, written or run.
-    fn find(&self, id: &str) -> Answer<Entry> {
-        self.all().into_iter().find(|e| e.id == id).ok_or_else(|| format!("{id} isn't in the list"))
-    }
-
-    fn edit(&self, id: &str, f: impl Fn(&mut Entry)) -> Answer<()> {
-        self.change(|all| {
-            all.iter_mut().filter(|e| e.id == id).for_each(f);
-            Ok(())
-        })
-    }
-
-    fn set_on(&self, id: &str, on: bool) -> Answer<()> {
-        self.edit(id, |e| e.on = on)
+    fn running(&self) -> BTreeMap<String, String> {
+        self.ask::<Hello>("hello", json!({})).map(|h| h.running).unwrap_or_default()
     }
 }
 
-/// The host that runs the apps. Another one takes its place when the storage moves.
-struct Hosting(RwLock<Arc<Host>>);
-
-impl Hosting {
-    fn get(&self) -> Arc<Host> {
-        self.0.read().unwrap().clone()
+impl Apps for Core {
+    fn window_url(&self, id: &str, path: &str) -> Answer<String> {
+        self.ask("window_url", json!({ "id": id, "path": path }))
+    }
+    fn state_dir(&self, id: &str) -> Answer<PathBuf> {
+        self.ask("state_dir", json!({ "id": id }))
     }
 }
 
-/// Apps show inside the manager's window.
-struct Inside(AppHandle);
+/// Apps show inside this window.
+struct Inside {
+    handle: AppHandle,
+    core: Core,
+}
 
-impl Inside {
-    fn tell(&self, event: &str, what: impl Serialize + Clone) {
-        let _ = self.0.emit_to(EventTarget::webview(MAIN), event, what);
-    }
+fn tell(handle: &AppHandle, event: &str, what: impl Serialize + Clone) {
+    let _ = handle.emit_to(EventTarget::webview(MAIN), event, what);
 }
 
 impl Home for Inside {
     fn window(&self) -> &str {
         MAIN
     }
-
     fn place(&self, id: &str, name: &str) -> Place {
-        let moved = self.0.state::<Registry>().find(id).ok().and_then(|e| e.places.get(name).copied());
-        moved.unwrap_or_else(|| self.0.state::<Store>().get().place)
+        self.core.ask("place", json!({ "id": id, "name": name })).unwrap_or(Place::Inside)
     }
-
     fn changed(&self, id: &str) {
-        self.tell("windows", id);
+        tell(&self.handle, "windows", id);
     }
-
     fn wanted(&self, id: &str, name: &str) {
-        self.tell("wanted", (id, name));
+        tell(&self.handle, "wanted", (id, name));
     }
-
     fn returned(&self, id: &str, name: &str) {
-        let _ = self.0.state::<Registry>().edit(id, |e| {
-            e.places.remove(name);
-        });
+        let _ = self.core.ask::<Value>("set_place", json!({ "id": id, "name": name, "place": null }));
     }
 }
 
-/// Writes a file in one step, so that nobody can read half of it.
-fn replace(file: &Path, bytes: &[u8]) -> Answer<()> {
-    let temp = file.with_extension(format!("tmp-{}", std::process::id()));
-    fs::write(&temp, bytes).and_then(|()| fs::rename(&temp, file)).map_err(|e| {
-        let _ = fs::remove_file(&temp);
-        format!("{}: {e}", file.display())
-    })
-}
+/// Whether the core goes on, or has been told to end already, when this program ends.
+struct Leaves(AtomicBool);
 
-/// What an app is to other apps and to lists of apps, from its app.json.
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Links {
-    accepts: Vec<String>,
-    extends: Option<Extends>,
-    /// What it calls of the app it extends.
-    uses: Vec<String>,
-    /// Whether it has a picture of its own.
-    icon: bool,
-}
-
-impl Links {
-    fn of(app: App) -> Self {
-        let uses = app.uses().into_iter().map(str::to_owned).collect();
-        Self { uses, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
-    }
-}
-
-#[derive(Serialize)]
-struct Listed {
-    #[serde(flatten)]
-    entry: Entry,
-    #[serde(flatten)]
-    links: Links,
-    status: Status,
-}
+// --- What the page can ask. Everything but windows and this computer's own dialogs is for the core ---
 
 #[tauri::command(async)]
-fn apps(registry: State<Registry>, host: State<Hosting>) -> Vec<Listed> {
-    let list = |entry: Entry| Listed {
-        status: host.get().status(&entry.id),
-        links: App::load(&entry.dir).map(Links::of).unwrap_or_default(),
-        entry,
-    };
-    registry.all().into_iter().map(list).collect()
+fn core(command: String, args: Value, core: State<Core>) -> Answer<Response> {
+    core.say(&command, &args)
 }
 
-/// Someone may give the file rather than its folder.
-fn folder(dir: &Path) -> Answer<PathBuf> {
-    let dir = if dir.file_name().is_some_and(|f| f == FILE) { dir.parent().unwrap_or(dir) } else { dir };
-    dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))
-}
-
-/// What a folder holds, to show before it's added.
-#[derive(Serialize)]
-struct Found {
-    dir: PathBuf,
-    id: String,
-    name: String,
-    description: Option<String>,
-    version: Option<String>,
-    /// Whether it opens windows, so that there's something to see.
-    windows: bool,
-    #[serde(flatten)]
-    links: Links,
-    /// The widest network access that any of its workers has.
-    network: Network,
-    services: Vec<String>,
-    /// Whether any of its objects has a container.
-    containers: bool,
-    secrets: Vec<String>,
-}
-
+/// Stops an app. Its windows go first, since an open page would keep it waiting.
 #[tauri::command(async)]
-fn look(dir: PathBuf) -> Answer<Found> {
-    let dir = folder(&dir)?;
-    let app = App::load(&dir)?;
-    let has = |n| app.workers.values().any(|w| w.network == n);
-    Ok(Found {
-        dir,
-        description: app.description.clone(),
-        version: app.version.clone(),
-        windows: !app.windows.is_empty(),
-        id: app.id.clone(),
-        name: app.name.clone(),
-        network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
-        services: app.services.values().map(|s| s.command.join(" ")).collect(),
-        containers: !app.images().is_empty(),
-        secrets: app.secrets(),
-        links: Links::of(app),
-    })
-}
-
-#[tauri::command(async)]
-fn add(dir: PathBuf, registry: State<Registry>) -> Answer<String> {
-    let dir = folder(&dir)?;
-    let app = App::load(&dir)?;
-    registry.change(|all| {
-        if let Some(same) = all.iter().find(|e| e.id == app.id) {
-            return Err(if same.dir == dir {
-                format!("{} is in the list already", app.name)
-            } else {
-                format!("{} has the same id, {}. Two apps with one id would share their data.", same.dir.display(), app.id)
-            });
-        }
-        all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new() });
-        Ok(app.id)
-    })
-}
-
-#[tauri::command(async)]
-fn create(dir: PathBuf, name: String, registry: State<Registry>) -> Answer<String> {
-    let made = template::write(&dir, &name)?;
-    add(made, registry)
-}
-
-/// Takes an app off the list. Its folder and its data stay.
-#[tauri::command(async)]
-fn forget(id: String, windows: State<Arc<Windows>>, registry: State<Registry>, host: State<Hosting>) -> Answer<()> {
+fn stop(id: String, windows: State<Arc<Windows>>, core: State<Core>) -> Answer<Response> {
     windows.close_all(&id);
-    host.get().stop(&id);
-    registry.change(|all| {
-        all.retain(|e| e.id != id);
-        Ok(())
-    })
+    core.say("stop", &json!({ "id": id }))
 }
 
 #[tauri::command(async)]
-fn read(id: String, registry: State<Registry>) -> Answer<String> {
-    let file = registry.find(&id)?.dir.join(FILE);
-    fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))
-}
-
-/// What's wrong with an app.json, if anything.
-#[tauri::command(async)]
-fn check(id: String, text: String) -> Option<String> {
-    match App::parse(&text) {
-        Err(e) => Some(e),
-        Ok(app) if app.id != id => Some(format!("{FILE}, id: it names the app's data and secrets, so it has to stay {id}")),
-        Ok(_) => None,
-    }
-}
-
-/// Saves app.json, unless someone else changed it since `base` was read.
-#[tauri::command(async)]
-fn write(id: String, base: String, text: String, registry: State<Registry>) -> Answer<()> {
-    if let Some(problem) = check(id.clone(), text.clone()) {
-        return Err(problem);
-    }
-    let file = registry.find(&id)?.dir.join(FILE);
-    let now = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    if now != base {
-        return Err("changed-on-disk".into());
-    }
-    replace(&file, text.as_bytes())?;
-    let name = App::parse(&text)?.name;
-    registry.change(|all| {
-        all.iter_mut().filter(|e| e.id == id).for_each(|e| e.name = name.clone());
-        Ok(())
-    })
-}
-
-fn run(handle: &AppHandle, entry: &Entry) -> Answer<()> {
-    let host = handle.state::<Hosting>().get();
-    let id = host.start(&entry.dir)?;
-    if id != entry.id {
-        host.stop(&id);
-        return Err(format!("{FILE}, id: it was {} when the app was added, and names its data", entry.id));
-    }
-    handle.state::<Arc<Windows>>().open_all(&App::load(&entry.dir)?)
-}
-
-#[tauri::command(async)]
-fn start(id: String, app: AppHandle, registry: State<Registry>) -> Answer<()> {
-    run(&app, &registry.find(&id)?)?;
-    registry.set_on(&id, true)
-}
-
-#[tauri::command(async)]
-fn stop(id: String, windows: State<Arc<Windows>>, registry: State<Registry>, host: State<Hosting>) -> Answer<()> {
+fn forget(id: String, windows: State<Arc<Windows>>, core: State<Core>) -> Answer<Response> {
     windows.close_all(&id);
-    host.get().stop(&id);
-    registry.set_on(&id, false)
+    core.say("forget", &json!({ "id": id }))
+}
+
+#[tauri::command(async)]
+fn move_storage(dir: Option<PathBuf>, windows: State<Arc<Windows>>, core: State<Core>) -> Answer<Response> {
+    // What their webviews keep moves too.
+    for id in core.running().keys() {
+        windows.close_all(id);
+    }
+    core.say("move_storage", &json!({ "dir": dir }))
 }
 
 /// Brings a window to the front, or opens one that app.json lists.
 #[tauri::command(async)]
-fn open_window(id: String, name: String, app: AppHandle, registry: State<Registry>, windows: State<Arc<Windows>>) -> Answer<()> {
+fn open_window(id: String, name: String, windows: State<Arc<Windows>>, core: State<Core>) -> Answer<()> {
     if windows.list(&id).iter().any(|w| w.name == name) {
         return windows.focus(&id, &name);
     }
-    let spec = App::load(&registry.find(&id)?.dir)?;
-    let window = spec.windows.get(&name).ok_or_else(|| format!("there is no window \"{name}\""))?;
-    windows.open(&spec, &name, window, Inside(app).place(&id, &name), true)
+    let app: App = core.ask("app", json!({ "id": id }))?;
+    let window = app.windows.get(&name).ok_or_else(|| format!("there is no window \"{name}\""))?;
+    windows.open(&app, &name, window, core.ask("place", json!({ "id": id, "name": name }))?, true)
 }
 
 /// Each app's open windows.
 #[tauri::command(async)]
-fn windows(registry: State<Registry>, windows: State<Arc<Windows>>) -> HashMap<String, Vec<Opened>> {
-    registry.all().into_iter().map(|e| (e.id.clone(), windows.list(&e.id))).collect()
+fn windows(windows: State<Arc<Windows>>, core: State<Core>) -> HashMap<String, Vec<Opened>> {
+    core.running().into_keys().map(|id| (id.clone(), windows.list(&id))).collect()
 }
 
-/// Shows one window inside the manager, in what these margins leave, or none.
+/// Shows one window inside this one, in what these margins leave, or none.
 #[tauri::command(async)]
 fn show_window(which: Option<(String, String)>, margins: Margins, focus: bool, windows: State<Arc<Windows>>) -> Answer<()> {
     windows.show(which.as_ref().map(|(id, name)| (id.as_str(), name.as_str())), margins, focus)
 }
 
-/// What a window inside the manager shows now, to stand in for it behind a dialog.
+/// What a window inside this one shows now, to stand in for it behind a dialog.
 #[tauri::command(async)]
 fn picture(id: String, name: String, windows: State<Arc<Windows>>) -> Answer<Response> {
     windows.picture(&id, &name).map(Response::new)
 }
 
-/// Moves an open window into the manager or out of it. It opens there from then on.
+/// Moves an open window into this one or out of it. It opens there from then on.
 #[tauri::command(async)]
-fn place_window(id: String, name: String, place: Place, registry: State<Registry>, windows: State<Arc<Windows>>) -> Answer<()> {
+fn place_window(id: String, name: String, place: Place, windows: State<Arc<Windows>>, core: State<Core>) -> Answer<()> {
     windows.put(&id, &name, place)?;
-    registry.edit(&id, |e| {
-        e.places.insert(name.clone(), place);
-    })
-}
-
-#[tauri::command(async)]
-fn logs(id: String, host: State<Hosting>) -> Vec<LogLine> {
-    host.get().logs(&id)
-}
-
-#[tauri::command(async)]
-fn memory(host: State<Hosting>) -> HashMap<String, u64> {
-    host.get().memory()
-}
-
-/// Which of these secrets have a value. The values themselves never go to the page.
-#[tauri::command(async)]
-fn secrets(id: String, names: Vec<String>, registry: State<Registry>) -> Answer<HashMap<String, bool>> {
-    registry.find(&id)?;
-    names.into_iter().map(|name| secrets::get(&id, &name).map(|v| (name, v.is_some()))).collect()
-}
-
-#[tauri::command(async)]
-fn set_secret(id: String, name: String, value: String, registry: State<Registry>) -> Answer<()> {
-    registry.find(&id)?;
-    secrets::set(&id, &name, &value)
-}
-
-#[tauri::command(async)]
-fn delete_secret(id: String, name: String, registry: State<Registry>) -> Answer<()> {
-    registry.find(&id)?;
-    secrets::delete(&id, &name)
-}
-
-#[derive(Serialize)]
-struct Stored {
-    worker: String,
-    class: String,
-    objects: usize,
-    bytes: u64,
-    folder: PathBuf,
-}
-
-/// What each Durable Object class has on disk.
-#[tauri::command(async)]
-fn storage(id: String, registry: State<Registry>, host: State<Hosting>) -> Answer<Vec<Stored>> {
-    let app = App::load(&registry.find(&id)?.dir)?;
-    let root = host.get().state_dir(&id).join("objects");
-    let mut all = Vec::new();
-    for (worker, w) in &app.workers {
-        for class in w.objects.keys() {
-            let folder = root.join(app.storage_key(worker, class));
-            let (mut objects, mut bytes) = (0, 0);
-            for file in fs::read_dir(&folder).into_iter().flatten().flatten() {
-                let name = file.file_name().to_string_lossy().into_owned();
-                bytes += file.metadata().map_or(0, |m| m.len());
-                objects += usize::from(name.ends_with(".sqlite") && name != "metadata.sqlite");
-            }
-            all.push(Stored { worker: worker.clone(), class: class.clone(), objects, bytes, folder });
-        }
-    }
-    Ok(all)
-}
-
-/// The workerd config that the app last started with.
-#[tauri::command(async)]
-fn generated(id: String, registry: State<Registry>, host: State<Hosting>) -> Answer<Option<String>> {
-    registry.find(&id)?;
-    Ok(fs::read_to_string(host.get().state_dir(&id).join("build/workerd.capnp")).ok())
+    core.ask::<Value>("set_place", json!({ "id": id, "name": name, "place": place })).map(drop)
 }
 
 /// Asks for a folder, or for an app by its app.json.
 #[tauri::command(async)]
 fn pick(app_file: bool, app: AppHandle) -> Option<PathBuf> {
     let ask = app.dialog().file();
-    let picked = if app_file { ask.set_title("Choose an app.json").add_filter(FILE, &["json"]).blocking_pick_file() } else { ask.blocking_pick_folder() };
+    let picked = if app_file { ask.set_title("Choose an app.json").add_filter("app.json", &["json"]).blocking_pick_file() } else { ask.blocking_pick_folder() };
     picked?.into_path().ok()
 }
 
-/// The settings, and what they come to on this computer.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Shown {
-    settings: Settings,
-    storage: PathBuf,
-    storage_bytes: u64,
-    storage_moved: bool,
-    logs: PathBuf,
-    logs_bytes: u64,
-    logs_moved: bool,
-    workerd: PathBuf,
-    workerd_version: String,
-}
-
-#[tauri::command(async)]
-fn settings(store: State<Store>) -> Shown {
-    let (storage, logs, workerd) = (store.storage(), store.logs(), Tools::from_env().workerd);
-    let version = Command::new(&workerd).arg("--version").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
-    Shown {
-        settings: store.get(),
-        storage_bytes: settings::size(&storage),
-        storage_moved: storage != store.usual_storage(),
-        logs_bytes: settings::size(&logs),
-        logs_moved: logs != store.usual_logs(),
-        storage,
-        logs,
-        workerd,
-        workerd_version: version.unwrap_or_default(),
+fn open_outside(what: &str, args: &[&std::ffi::OsStr]) -> Answer<()> {
+    match Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).args(args).status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("can't show {what}: {status}")),
+        Err(e) => Err(format!("can't show {what}: {e}")),
     }
 }
 
-fn follow(store: &Store, logs: &Mutex<Logs>) {
-    let now = store.get();
-    Logs::set(logs, now.save_logs.then(|| store.logs()), now.log_megabytes);
-}
-
+/// Shows a folder or a file of Cell's in the Finder, or whatever shows files here.
 #[tauri::command(async)]
-fn change_settings(place: Place, resume: bool, save_logs: bool, log_megabytes: u32, store: State<Store>, logs: State<Arc<Mutex<Logs>>>) -> Answer<()> {
-    store.change(|s| (s.place, s.resume, s.save_logs, s.log_megabytes) = (place, resume, save_logs, log_megabytes))?;
-    follow(&store, &logs);
-    Ok(())
-}
-
-/// Whether the sidebar is folded to a strip. Apart from the other settings, since those take a while
-/// to read, and the page needs this one before it draws.
-#[tauri::command(async)]
-fn folded(store: State<Store>) -> bool {
-    store.get().folded
-}
-
-#[tauri::command(async)]
-fn fold(folded: bool, store: State<Store>) -> Answer<()> {
-    store.change(|s| s.folded = folded).map(drop)
-}
-
-/// Sends logs somewhere else from now on, or back to the usual folder. The files so far stay.
-#[tauri::command(async)]
-fn move_logs(dir: Option<PathBuf>, store: State<Store>, logs: State<Arc<Mutex<Logs>>>) -> Answer<()> {
-    if let Some(dir) = &dir {
-        if !dir.is_absolute() {
-            return Err("give the whole path of the folder".into());
-        }
-        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    store.change(|s| s.logs = dir)?;
-    follow(&store, &logs);
-    Ok(())
-}
-
-/// Moves every app's data to another folder, or back to the usual one. Every app stops for it, and
-/// those that ran start again. Gives back where the old copy is, if one had to stay.
-#[tauri::command(async)]
-fn move_storage(dir: Option<PathBuf>, app: AppHandle, registry: State<Registry>, store: State<Store>, windows: State<Arc<Windows>>, hosting: State<Hosting>) -> Answer<Option<PathBuf>> {
-    let to = match dir {
-        Some(dir) => settings::room_in(&dir, "cell")?,
-        None => store.usual_storage().to_owned(),
-    };
-    let from = store.storage();
-    if to == from {
-        return Ok(None);
-    }
-    let up = |e: &Entry| matches!(hosting.get().status(&e.id), Status::Running { .. } | Status::Starting);
-    let ran: Vec<_> = registry.all().into_iter().filter(up).collect();
-    // Before the lock, since closing a window waits for the main thread and that may want the host.
-    for entry in &ran {
-        windows.close_all(&entry.id);
-    }
-    let moved = {
-        let mut host = hosting.0.write().unwrap();
-        host.close();
-        let moved = settings::move_folder(&from, &to).and_then(|aside| match store.change(|s| s.storage = Some(to.clone())) {
-            Ok(_) => Ok(aside),
-            Err(e) => {
-                // The settings still name the old folder, so it has to be there.
-                let _ = fs::rename(aside.as_ref().unwrap_or(&to), &from);
-                Err(e)
-            }
-        });
-        *host = new_host(&app, &store.storage()).map_err(|e| format!("{e}. Open Cell again to go on."))?;
-        windows.attach(&host);
-        moved
-    };
-    for entry in ran {
-        // One that doesn't start says so on its own page.
-        let _ = run(&app, &entry);
-    }
-    moved
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum Shows {
-    Storage,
-    Logs,
-    /// One app's log.
-    Log(String),
-}
-
-/// Shows a folder or a file of the manager's in the Finder, or whatever shows files here.
-#[tauri::command(async)]
-fn reveal(what: Shows, registry: State<Registry>, store: State<Store>) -> Answer<()> {
-    let at = match what {
-        Shows::Storage => store.storage(),
-        Shows::Logs => store.logs(),
-        Shows::Log(id) => logs::file(&store.logs(), &registry.find(&id)?.id),
-    };
+fn reveal(what: Value, core: State<Core>) -> Answer<()> {
+    let at: PathBuf = core.ask("where", json!({ "what": what }))?;
     if !at.exists() {
         return Err(format!("{} isn't there yet", at.display()));
     }
-    let mut show = Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+    let shown = at.display().to_string();
     if at.is_dir() {
-        show.arg(&at);
+        open_outside(&shown, &[at.as_os_str()])
     } else if cfg!(target_os = "macos") {
-        show.arg("-R").arg(&at);
+        open_outside(&shown, &["-R".as_ref(), at.as_os_str()])
     } else {
-        show.arg(at.parent().unwrap_or(&at));
-    }
-    match show.status() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("can't show {}: {status}", at.display())),
-        Err(e) => Err(format!("can't show {}: {e}", at.display())),
+        open_outside(&shown, &[at.parent().unwrap_or(&at).as_os_str()])
     }
 }
 
-fn new_host(handle: &AppHandle, storage: &Path) -> Answer<Arc<Host>> {
-    let to = handle.clone();
-    let host = Host::new(Tools::from_env(), storage, move |event| {
-        let page = EventTarget::webview(MAIN);
-        let _ = match event {
-            Event::Status { id, status } => {
-                if matches!(status, Status::Failed { .. }) {
-                    to.state::<Arc<Windows>>().close_all(&id);
+/// Shows this same page in a browser.
+#[tauri::command(async)]
+fn browse(core: State<Core>) -> Answer<()> {
+    let address: String = core.ask("listen", json!({}))?;
+    open_outside("the page", &[address.as_ref()])
+}
+
+// --- What the core says ---
+
+fn come_to_front(handle: &AppHandle) {
+    if let Some(main) = handle.get_window(MAIN) {
+        let _ = main.show();
+        let _ = main.unminimize();
+        let _ = main.set_focus();
+    }
+}
+
+fn open_missing(windows: &Arc<Windows>, core: &Core, id: &str) {
+    if let Err(e) = core.ask::<App>("app", json!({ "id": id })).and_then(|app| windows.open_missing(&app)) {
+        eprintln!("{id}: {e}");
+    }
+}
+
+fn happened(handle: &AppHandle, windows: &Arc<Windows>, core: &Core, event: &str, payload: Value) -> serde_json::Result<()> {
+    match event {
+        "status" => {
+            let (id, status): (String, Status) = serde_json::from_value(payload)?;
+            match status {
+                Status::Running { .. } => open_missing(windows, core, &id),
+                Status::Starting => {}
+                _ => windows.close_all(&id),
+            }
+            tell(handle, "status", (id, status));
+        }
+        // An app that someone named in a terminal, or nothing but the wish to see this window.
+        "given" => {
+            come_to_front(handle);
+            if let Some(id) = serde_json::from_value::<Option<String>>(payload)? {
+                tell(handle, "given", &id);
+                if core.running().contains_key(&id) && !windows.list(&id).is_empty() {
+                    let _ = core.ask::<App>("app", json!({ "id": id })).and_then(|app| windows.open_all(&app));
                 }
-                to.emit_to(page, "status", (id, status))
             }
-            Event::Log { id, line } => {
-                to.state::<Arc<Mutex<Logs>>>().lock().unwrap().write(&id, &line);
-                to.emit_to(page, "log", (id, line))
+        }
+        "window-call" => {
+            let (n, app, call): (u64, App, WindowCall) = serde_json::from_value(payload)?;
+            let (windows, core) = (windows.clone(), core.clone());
+            thread::spawn(move || core.ask::<Value>("answer", json!({ "n": n, "answer": windows.answer(&app, call) })));
+        }
+        "quit" => {
+            if !handle.state::<Leaves>().0.swap(true, Ordering::SeqCst) {
+                handle.exit(0);
             }
-        };
-    })?;
-    Ok(Arc::new(host))
-}
-
-/// Where a Mac keeps logs, and Console.app finds them. Elsewhere they go beside the data.
-fn usual_logs(handle: &AppHandle, data: &Path) -> tauri::Result<PathBuf> {
-    if cfg!(target_os = "macos") && std::env::var_os("CELL_DATA").is_none() {
-        return Ok(handle.path().home_dir()?.join("Library/Logs/cell"));
+        }
+        _ => tell(handle, event, payload),
     }
-    Ok(data.join("logs"))
+    Ok(())
 }
 
-fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let handle = app.handle().clone();
-    let data = cell_desktop::data_dir(&handle, "cell")?;
-    let given = std::env::args_os().nth(1).map(PathBuf::from);
-    // Only one manager runs. A second one hands over what it was given, and leaves.
-    if let Some(done) = given::hand_over(&data, given.as_deref()) {
+fn follow(handle: &AppHandle, windows: &Arc<Windows>, core: &Core, events: impl Iterator<Item = Event>) {
+    // Those that ran before this window opened.
+    for id in core.running().keys() {
+        open_missing(windows, core, id);
+    }
+    for Event { n, event, payload } in events {
+        if let Err(e) = happened(handle, windows, core, &event, payload) {
+            eprintln!("{event}: {e}");
+        }
+        core.saw(n);
+    }
+    if !handle.state::<Leaves>().0.swap(true, Ordering::SeqCst) {
+        let problem = "Cell's core stopped, and the apps with it. Open Cell again to start them.";
+        eprintln!("{problem}");
+        handle.dialog().message(problem).title("Cell stopped").blocking_show();
+        handle.exit(1);
+    }
+}
+
+// --- This program ---
+
+type Setup<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// Finds the core or starts it, and opens the window on it.
+fn setup(handle: &AppHandle) -> Setup<()> {
+    let (mut other, program) = (None, std::env::current_exe()?.with_file_name("cell-core"));
+    let found = Client::find_or_start(&data_folder()?, &program, |running| {
+        other = Some(running.to_owned());
+        false
+    });
+    let Some(other) = other else { return open(handle, found?) };
+    // Another copy of Cell runs with this data, and nothing takes its place without a word. A dialog shows only
+    // once this function has returned.
+    let handle = handle.clone();
+    thread::spawn(move || {
+        let ask = handle.dialog().message(format!("{other} If this one takes over, the apps stop for a moment.")).title("Cell runs already");
+        if !ask.buttons(MessageDialogButtons::OkCancelCustom("Use this one".into(), "Leave it".into())).blocking_show() {
+            eprintln!("{}", found.err().unwrap_or_default());
+            std::process::exit(1);
+        }
+        let found = data_folder().and_then(|data| Client::find_or_start(&data, &program, |_| true));
+        let on_main = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if let Err(e) = found.map_err(Into::into).and_then(|client| open(&on_main, client)) {
+                give_up(&on_main, e.to_string());
+            }
+        });
+    });
+    Ok(())
+}
+
+/// Says why there's no window, and ends.
+fn give_up(handle: &AppHandle, problem: String) {
+    eprintln!("{problem}");
+    let handle = handle.clone();
+    thread::spawn(move || {
+        handle.dialog().message(problem).title("Cell can't start").blocking_show();
+        std::process::exit(1);
+    });
+}
+
+fn open(app: &AppHandle, client: Client) -> Setup<()> {
+    let handle = app.clone();
+    let given = std::env::args_os().nth(1).map(|dir| std::path::absolute(&dir).unwrap_or_else(|_| dir.into()));
+    let data = data_folder()?;
+    let core = Core { client, seen: Arc::default() };
+    // There is one window. A second one hands over what it was given, and leaves.
+    let Some(events) = core.client.watch_as_window()? else {
+        let done = core.ask::<Value>("open", json!({ "dir": given }));
         if let Err(e) = &done {
             eprintln!("{e}");
         }
         std::process::exit(done.is_err().into());
+    };
+    // Only if Cell ran here before, since other programs may be called manager too.
+    if cfg!(target_os = "macos") && std::env::var_os("CELL_DATA").is_none() && data.join("apps.json").exists() {
+        kept::bring_over_web_storage(&handle.path().home_dir()?.join("Library/WebKit"));
     }
-    let logs = usual_logs(&handle, &data)?;
-    if std::env::var_os("CELL_DATA").is_none() {
-        moved::bring_over(&data, &logs)?;
-        // Only if Cell ran here before, since other programs may be called manager too.
-        if cfg!(target_os = "macos") && data.join("apps.json").exists() {
-            moved::bring_over_web_storage(&handle.path().home_dir()?.join("Library/WebKit"));
-        }
-    }
-    let store = Store::load(data.join("settings.json"), data.join("apps"), logs)?;
-    let (storage, resume) = (store.storage(), store.get().resume);
-    // An unplugged disk must not look like a lot of apps with no data.
-    if store.get().storage.is_some() && !storage.exists() {
-        return Err(format!("The apps' data is in {}, which isn't there. Connect that disk and try again.", storage.display()).into());
-    }
-    let logs = Arc::new(Mutex::new(Logs::default()));
-    follow(&store, &logs);
-    let windows = Windows::new(&handle, Some(Box::new(Inside(handle.clone()))));
-    app.manage(store);
-    app.manage(logs);
+    let windows = Windows::new(&handle, Box::new(core.clone()), Some(Box::new(Inside { handle: handle.clone(), core: core.clone() })));
+    app.manage(core.clone());
     app.manage(windows.clone());
-    let host = new_host(&handle, &storage)?;
-    windows.attach(&host);
-    app.manage(Hosting(RwLock::new(host)));
-    app.manage(Registry::load(data.join("apps.json"))?);
+    app.manage(Leaves(false.into()));
 
-    let given = given.and_then(|dir| given::listed(&handle, &dir).inspect_err(|e| given::explain(&handle, e)).ok());
+    let listed = |dir: &PathBuf| core.ask::<String>("listed", json!({ "dir": dir }));
+    let id = given.as_ref().and_then(|dir| listed(dir).inspect_err(|e| explain(&handle, e)).ok());
     // The page selects the app that its address names.
-    let page = given.as_ref().map_or("index.html".into(), |entry| format!("index.html#{}", entry.id));
+    let page = id.as_ref().map_or("index.html".into(), |id| format!("index.html#{id}"));
+    let hello: Hello = core.ask("hello", json!({}))?;
     let main = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App(page.into()))
-        .title("Cell")
+        .title(hello.name.map_or("Cell".into(), |name| format!("{name} · Cell")))
         .inner_size(1080.0, 720.0)
         .min_inner_size(760.0, 480.0)
         .build()?;
-    // The manager is what keeps the apps running, so closing it closes them.
-    let quit = handle.clone();
+    let (closing, fits) = (handle.clone(), windows.clone());
     main.on_window_event(move |event| match event {
-        WindowEvent::Destroyed => quit.exit(0),
-        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => windows.refit(),
+        WindowEvent::CloseRequested { api, .. } => {
+            if !close(&closing) {
+                api.prevent_close();
+            }
+        }
+        WindowEvent::Destroyed => closing.exit(0),
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => fits.refit(),
         _ => {}
     });
 
-    given::listen(&handle, &data);
-    let on = |e: &Entry| (resume && e.on) || given.as_ref().is_some_and(|g| g.id == e.id);
-    for entry in app.state::<Registry>().all().into_iter().filter(on) {
-        let handle = handle.clone();
-        std::thread::spawn(move || {
-            let started = run(&handle, &entry).and_then(|()| handle.state::<Registry>().set_on(&entry.id, true));
-            if let Err(e) = started {
-                eprintln!("{}: {e}", entry.name);
+    if let (Some(_), Some(dir)) = (id, given) {
+        let core = core.clone();
+        thread::spawn(move || {
+            // The app's page says it too.
+            if let Err(e) = core.ask::<Value>("open", json!({ "dir": dir })) {
+                eprintln!("{e}");
             }
         });
     }
+    thread::spawn(move || follow(&handle, &windows, &core, events));
     Ok(())
 }
 
+fn explain(handle: &AppHandle, problem: &str) {
+    eprintln!("{problem}");
+    handle.dialog().message(problem).title("This app can't be opened").show(|_| {});
+}
+
+/// Someone closes the window. Apps that run go on. On a Mac so does this program, out of sight, with its
+/// icon in the Dock to open it again or to quit. Elsewhere it ends. Gives back whether the window may go.
+fn close(handle: &AppHandle) -> bool {
+    let running = handle.state::<Core>().running();
+    if running.is_empty() {
+        return true;
+    }
+    if cfg!(target_os = "macos") {
+        let _ = handle.get_window(MAIN).map(|main| main.hide());
+        return false;
+    }
+    handle.state::<Leaves>().0.store(true, Ordering::SeqCst);
+    let names: Vec<_> = running.into_values().collect();
+    eprintln!("Still running: {}. `cell` opens the window again, and `cell stop` stops everything.", names.join(", "));
+    true
+}
+
 fn main() {
-    cell_host::init();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            apps, look, add, create, forget, read, check, write, start, stop, open_window, windows, show_window, picture,
-            place_window, logs, memory, secrets, set_secret, delete_secret, storage, generated, pick, settings,
-            change_settings, folded, fold, move_storage, move_logs, reveal, market::market, market::icon, market::add_source,
-            market::remove_source
+            core, stop, forget, move_storage, open_window, windows, show_window, picture, place_window, pick, reveal, browse
         ])
         .setup(|app| {
-            if let Err(e) = setup(app) {
-                eprintln!("{e}");
-                app.dialog().message(e.to_string()).title("Cell can't start").blocking_show();
-                std::process::exit(1);
+            if let Err(e) = setup(app.handle()) {
+                give_up(app.handle(), e.to_string());
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(tauri::generate_context!(assets = cell_desktop::Page(cell_core::PAGES)))
         .expect("start Tauri");
-    app.run(|app, event| {
-        if let RunEvent::Exit = event {
-            app.state::<Hosting>().get().close();
+    app.run(|app, event| match event {
+        // Quit stops everything, unlike closing the window.
+        RunEvent::Exit => {
+            if app.try_state::<Leaves>().is_some_and(|leaves| !leaves.0.swap(true, Ordering::SeqCst)) {
+                let _ = app.state::<Core>().ask::<Value>("quit", json!({}));
+            }
         }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => come_to_front(app),
+        _ => {}
     });
 }

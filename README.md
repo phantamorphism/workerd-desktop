@@ -14,6 +14,11 @@ cell                                  # the manager: add, edit and run many apps
 cell examples/notes                   # opens an app in the manager
 cell hello.ts                         # one worker, with no app.json
 cell examples/notes --standalone      # by itself, without the manager
+cell status                           # what runs, also with the window closed
+cell stop                             # stops all of it
+cell install someone/app              # adds an app from a Git repository, and runs it
+cell update                           # new versions of the apps that came from Git
+cell backup --to <folder>             # keeps copies of the apps' data there
 ```
 
 You need Node 22+, Rust 1.92+ and, on a Mac, macOS 13.5+ with the Xcode command line tools.
@@ -25,16 +30,60 @@ It isn't on npm yet. Once it is, `npx @phantamorphism/cell .` runs a project wit
 clone nor Rust. Until then, this builds it from GitHub, and needs what a clone needs:
 
 ```sh
-npx github:phantamorphism/workerd-desktop .      # npm 12 also wants --allow-git=root, after npx
+npx github:phantamorphism/workerd-desktop .      # npm 12 also wants --allow-git=all, after npx
 ```
 
+- **Apps go on when you close the window.** On a Mac, Cell then stays in the Dock: click it for the window, or
+  Quit it to stop everything. Elsewhere, `cell` opens the window again and `cell stop` stops everything. With no
+  app running, closing the window ends all of it.
 - **There is one manager.** If it's open, the command gives it the app and ends. If not, the command
-  opens it, and ends when it closes. Ending the command closes it too.
+  opens it, and ends with it. Ending the command, with Ctrl-C for example, stops the apps too.
 - **An app you open stays in the manager's list,** as if you had added it there.
 - **A file** runs as an app with that one worker, and without bindings. Its `app.json` is made for it,
   in the `files` folder where Cell keeps its data. For bindings, write an `app.json` beside the
   file and open the folder.
 - **Standalone data is separate.** An app has one set of data in the manager, and another by itself.
+
+## Without a window
+
+Cell's core runs the apps, and needs no screen and no webview. The window is one way to see it, and a browser
+is another:
+
+```sh
+cell --headless                           # the manager for a browser, until Ctrl-C
+cell start                                # the same in the background, until `cell stop`
+cell examples/notes --standalone --headless   # one app by itself, with no manager and no background process
+```
+
+Each prints an address to open. On a machine without a screen, `--headless` goes without saying, and building
+needs only Node, Rust and a C compiler.
+
+- **Several side by side:** `--data <folder>` gives one its own apps, data and port, for example for each
+  worktree. `--name` is what its page is called. `cell status --data <folder>` and `stop` find it again.
+- **The address ends in a token.** Whoever has it can do all that you can in the manager: start programs, read
+  and change files, and install apps from Git with your sign-in there. The browser keeps it and never sends it along to an app or another site. Nothing else
+  opens the manager, and it listens on your own computer only, unless `--listen` says otherwise.
+- **Each app has an address of its own,** such as `dev.example.chat.<name>.cell.localhost`, so an app's page can't
+  reach the manager, or another app's cookies. Browsers take names under `localhost` for your own computer.
+  Chrome, Edge and Firefox do; Safari does from macOS 26.
+- **From another computer,** bring the port over with `ssh -L 4400:127.0.0.1:4400 <computer>` and open the same address.
+- **In a browser there are no windows of the app's own.** `open()` in a windows binding answers `false`, as on
+  Cloudflare. The windows in `app.json` show in the page, or in a tab.
+- **Secrets** need a keychain. Where there is none, `CELL_SECRETS=file` keeps them in `secrets.json` in the data
+  folder, which only your user can read. It can also name another file.
+
+### In a container
+
+```sh
+docker build -t cell .                    # in a clone of this repo, or a worktree of it
+docker run -d --name feature-a -p 127.0.0.1:4401:4401 -v ~/work/feature-a:/app cell /app --port 4401 --name feature-a
+docker run -d --name feature-b -p 127.0.0.1:4402:4402 -v ~/work/feature-b:/app cell /app --port 4402 --name feature-b
+docker exec feature-a cell status         # the address for a browser
+```
+
+Here two worktrees of one app run side by side, each with its own code and data. An app's data is in `/data`, and
+goes with the container unless you give it a volume. Keep `127.0.0.1:` in `-p`, or others on your network can
+knock too. Native services have to be built for Linux to run there.
 
 ## The manager
 
@@ -42,18 +91,20 @@ npx github:phantamorphism/workerd-desktop .      # npm 12 also wants --allow-git
   they were, with their pages and connections.
 - **The sidebar folds** to a strip of app icons. Rest the mouse on one for its name. A green dot says
   that the app runs.
-- **The plus** adds an app: from the marketplace, from a folder, or a new one.
+- **The plus** adds an app: from the marketplace, from a folder, from Git, or a new one. One from a folder first says what it can
+  reach, and then starts. If it asks for secrets, it starts when you press **Start**.
 - **An app's own settings** are behind the sliders at the top right: its workers, windows, secrets,
   storage and logs, and Restart, Stop and Remove.
 - **Open in new window** moves an app's window out of the manager without loading its page again. Closing that
   window, or **Bring back inside**, puts it back. The app runs either way.
 - **Windows that a worker opens** get a window of their own.
-- **The gear** in the sidebar has Cell's own settings: where apps open, where their data and logs go, and
+- **Settings** at the foot of the sidebar are Cell's own: where apps open, where their data and logs go, and
   which workerd runs them. It can move the data to another folder: the apps stop for that, and start again.
 - **Logs** are saved in one file for each app, in `~/Library/Logs/cell` on a Mac and
   `~/.local/share/cell/logs` on Linux.
 
-Closing the manager stops its apps. Those that ran start again with it, unless Settings says not to.
+Closing the manager leaves its apps running. When Cell itself stops, those that ran start again with it, unless
+Settings says not to. **Stop everything** is in Settings too, and so is **Open in a browser**.
 
 ## The marketplace
 
@@ -62,11 +113,28 @@ it can reach before it's in.
 
 - **Sources** are where they come from. The first is `examples` in this repo. **Add source** takes any
   folder on your computer, and shows every app in it or in a folder right inside it.
-- **An installed app runs from its source's folder,** so keep the folder. A change there counts from the
+  It also takes the address of a Git repository with a list of others, as
+  [docs/git.md](docs/git.md#a-marketplace) describes, and each app in that is installed from its own repository.
+- **An app from a folder runs from there,** so keep the folder. A change there counts from the
   app's next start, so there is nothing to update.
 - **An extension brings its app along** when that isn't installed yet and a source has it.
 - **`description` and `icon`** in an `app.json` are what the marketplace shows, and the sidebar has the icon
   too. Without one, an app gets its first letter.
+
+## Apps from Git
+
+**Install from Git**, in the marketplace or as `cell install <address>`, gets an app from a repository that anyone can
+name by its address. A private one works with the sign-in that Git on this computer has already, and Cell keeps none of it.
+
+- **Nothing of it runs until you say so.** Cell shows first what the app can reach and which commands get it ready, such
+  as `npm ci`. Those run as you, outside of the sandbox.
+- **New versions** are looked for once a day, unless Settings says not to, and show as a button: in the marketplace and
+  on top of the app. The new version is made ready while the old one runs. If it can reach more, that needs another yes.
+- **If a new version doesn't start,** the old one comes back, with its data as it was.
+- **Cell keeps the clone,** in `git` in its data folder, and deletes it with the app. The app's data stays.
+
+For a repository to work this way it needs an `app.json`, a `build` in it if something has to run first, and a tag such as
+`v1.2.0` for each version. [docs/git.md](docs/git.md) has all of it.
 
 ## An app
 
@@ -91,19 +159,252 @@ it can reach before it's in.
 ```
 
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
-  `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports.
-- **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `secret`,
-  `windows`, `extensions`, `offered` and `value`. A worker can reach nothing it isn't bound to, apart from the public internet, which
-  `"network": "none"` turns off.
+  `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports, and `assets`
+  a [folder of files](#a-folder-of-files) that it serves.
+- **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `job`, `bucket`, `queue`,
+  `topic`, `secret`, `assets`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
+  reach nothing it isn't bound to, apart from the public internet, which `"network": "none"` turns off.
 - **Secrets:** app.json holds their names. The values are in the system's keychain.
 - **`services`:** native programs that start with the app, such as a vault in Rust. Each answers HTTP
   on a Unix socket: it prints `ready` once it listens, then reads one line from stdin, the only
   process id it should answer. See `examples/notes/vault`.
+- **`jobs`:** native programs that run once for each call, such as one that transcribes a recording. See
+  [Jobs](#jobs).
 - **`windows`:** what opens with the app, and where in the app each one starts.
 - **`access`:** by default only the app's own windows can call it. `"local"` lets in anything on this
-  computer, and `port` fixes the port.
+  computer, and whoever `--listen` lets in. `port` fixes the port.
+- **`public`:** folders, like `["/files/"]`, that answer without being asked by one of the app's windows. See
+  [Pictures in a sandboxed frame](#pictures-in-a-sandboxed-frame).
+- **`queues` and `topics`:** messages and events that are kept until they're dealt with. See
+  [Queues and topics](#queues-and-topics).
+- **`schedules`:** when to call a worker's `scheduled()`. See [On a schedule](#on-a-schedule).
 
 `app.schema.json` describes every field. Point `$schema` at it for completion in an editor.
+
+## A folder of files
+
+A page with scripts, styles, pictures and fonts of its own goes in a folder, as with
+[static assets](https://developers.cloudflare.com/workers/static-assets/) on Cloudflare:
+
+```json
+"web": { "main": "src/web.ts", "assets": { "directory": "public" }, "bindings": { "FILES": { "assets": true } } }
+```
+
+`public/app.js` is then at `/app.js`, and `public/fonts/own.woff2` at `/fonts/own.woff2`. Nothing has to be listed or
+imported. A page refers to them as on any site: `<script type="module" src="/app.js"></script>`.
+
+- **What isn't a file** goes to the worker. Without `main` there's no worker, only the files. `"notFoundHandling"` can be
+  `"single-page-application"`, so that a page opened at any address gets `index.html`, or `"404-page"` for `404.html`.
+- **`"runWorkerFirst": ["/api/*"]`** has the worker answer there even if there is such a file, and `true` everywhere.
+  `env.FILES.fetch(req)` gets a file from inside the worker.
+- **Pages** are at `/` for `index.html` and at `/about` for `about.html`, unless `htmlHandling` says otherwise.
+  `_headers`, `_redirects` and `.assetsignore` in the folder work as they do there, and are read when the app starts.
+- **A change to a file** is there the next time a page loads, with no restart.
+- **Built by another tool?** Point `directory` at what it makes, such as `dist`. It has to be in the app's folder, and
+  links in it may not lead out of it.
+
+## On a schedule
+
+A worker with `schedules` has its `scheduled()` called at those times, as with Cron Triggers on Cloudflare:
+
+```json
+"web": { "main": "src/web.ts", "schedules": [{ "cron": "0 * * * *" }, { "cron": "0 3 * * *", "missed": "skip" }] }
+```
+
+- **`cron`** is minute, hour, day of the month, month and weekday, in UTC and as Cloudflare reads them: weekdays
+  are 1 to 7 from Sunday, or `mon`.
+- **Missed runs:** when the app was off or the computer slept, it runs once as soon as it's back, for the last of
+  the times that it missed. `"missed": "skip"` waits for the next one.
+- **A run that fails** is tried again after 2 seconds, then 4, and so on, six times at most and never past the next
+  one. `controller.noRetry()` stops that. Runs of one schedule never overlap, and each has 15 minutes.
+- **The app's settings** show under **Workers** when each one runs next, when it last did and whether that failed,
+  with a button to run it now.
+
+For one thing at one time, an object's [alarm](https://developers.cloudflare.com/durable-objects/api/alarms/) works
+here too, also when its time came while the app was off. After a computer slept, an alarm can be late by as long as
+it slept. A schedule isn't.
+
+## Queues and topics
+
+A queue takes messages from one worker and hands them to another, with the calls and the `queue()` handler of
+[Cloudflare Queues](https://developers.cloudflare.com/queues/):
+
+```json
+"workers": {
+  "web": { "main": "src/web.ts", "bindings": { "DUE": { "queue": "due" } } },
+  "fetcher": { "main": "src/fetcher.ts" }
+},
+"queues": {
+  "due": { "consumer": "fetcher", "maxConcurrency": 4, "maxRetries": 5, "retryDelay": 60, "deadLetterQueue": "given-up" },
+  "given-up": {}
+}
+```
+
+```ts
+await env.DUE.send({ url }, { delaySeconds: 30 });                 // in web
+async queue(batch, env) { for (const m of batch.messages) ... }    // in fetcher: m.ack(), m.retry(), batch.retryAll()
+```
+
+- **Messages are on disk** from when `send()` answers until the worker is done with them. After a crash, those that
+  were out come again, and that counts as a try.
+- **The settings** are Cloudflare's, and so is what they are when left out: batches of up to 10 that wait 5 seconds to
+  fill, and 3 more tries. Up to 10 batches are out at once. A call has 15 minutes.
+- **A queue without a consumer** keeps what it gets, such as the messages that another one gave up on. The app's
+  settings show under **Queues** what each one holds, with buttons to send those back or to delete them.
+- **Nothing expires here.** On Cloudflare a message is gone after four days.
+
+A topic is a list of events, and any number of queues can follow it:
+
+```json
+"topics": { "found": { "keepDays": 30, "shared": true } },
+"queues": { "index": { "topic": "found", "consumer": "indexer" } }
+```
+
+A binding `{ "topic": "found" }` has the same calls as one to a queue. Each queue that follows gets every event, and has
+its own place, so it catches up after it was off.
+
+- **Events have numbers,** one after the other. `message.id` is that number.
+- **They are kept for 7 days,** or as long as `keepDays` says. A new queue starts with what comes next, or with
+  `"start": "earliest"` at the oldest one that's still there.
+- **Another app can follow a topic** that's `shared`, by the app's id: `"topic": "dev.example.news/found"`. The
+  marketplace shows that before you install it. What's sent while either app is off comes later.
+
+## Jobs
+
+A job is a native program that runs once for each call, for work that's too long or too heavy for a worker. It gets a
+folder of its own, and the worker gets what it leaves there:
+
+```json
+"bindings": { "TRANSCRIBE": { "job": "transcribe" } },
+"jobs": { "transcribe": { "command": ["python3", "{app}/transcribe.py"], "timeout": 7200, "memory": 4096, "done": "transcribed" } },
+"queues": { "transcribed": { "consumer": "web" } }
+```
+
+```ts
+const run = await env.TRANSCRIBE.create({ id: video, params: { language: "en" }, files: { "in.mp3": audio.body } });
+// later, in queue(): each message is { job, id, status }
+const run = await env.TRANSCRIBE.get(message.body.id);
+const { status, output, error } = await run.status();   // "complete", "errored" or "terminated"
+const text = await (await run.file("text.json")).text();
+```
+
+- **The program** starts in the run's folder, with `files` in it. `{app}` in its command is the app's folder. `params`
+  come as JSON on stdin and `args` after the command. What it prints is `output`, what it prints on stderr goes to
+  the app's log, and a line there that starts with `progress: ` is what `status()` says meanwhile.
+- **Limits:** a run ends after an hour, or after `timeout` seconds, and when it uses more than `memory` megabytes.
+  One runs at a time, or as many as `maxConcurrency` says, and the others wait their turn.
+- **It ends with the app,** and everything that it started ends with it. A run that was cut off says so and isn't
+  started again by itself. `restart()` does that, in the folder as it was left.
+- **Waiting for it:** `done` names a queue that hears of each run that's over, also after the app was off. For a short one
+  there's `await run.wait()`.
+- **Kept for 7 days,** or `keepDays`, with its files. The app's settings show the last runs under **Programs**, with a
+  button to stop one.
+
+A `service` runs as long as the app and answers many calls. A job starts for one. The program isn't held back from
+anything that you can reach yourself, just like a service, so the marketplace shows its command before you install it.
+
+## From when you log in
+
+**Start when I log in**, in Cell's settings under **In the background**, is off until you turn it on. Cell then
+starts with no window and no port for a browser, and the apps that ran last start with it. `cell` opens the window
+on it, and Quit or `cell stop` ends it until the next time. On a Mac that's a launch agent, which also shows under
+Login Items in System Settings, and on Linux a systemd unit of your user's. It starts what you have now, so keep
+the clone, or install Cell from npm for good and not with `npx`.
+
+## Backups
+
+Cell can keep copies of every app's data in another folder, such as one on an external disk or a server, or in a bucket
+on S3 or R2. Apps need to do nothing for it. It's off until you say where, in **Settings**. Each app has a
+**Backups** tab with the ones there are, and there you put one back. Or in a terminal:
+
+```sh
+cell backup --to /Volumes/Disk/cell    # from now on, and once right away. `--to off` ends it
+cell backup --to r2://<account id>/my-backups          # or a bucket, and if you like a folder in it
+cell backup --to s3://my-backups/cell --region eu-west-1
+cell backup notes                      # one app, now
+cell copies notes                      # its backups, each with a short name
+cell restore notes 5efe7e8b            # puts its data back to how it was then
+```
+
+- **Every hour,** if something changed. `--every 6` makes that six hours, and a place that can't be reached is tried
+  again sooner. All of the last day's stay, then the last of each day for 30 days that have one, or as many as `--days`
+  says. The last good one stays in any case.
+- **The app goes on meanwhile.** It's held still for a moment, usually some milliseconds, and its requests wait for that
+  long. So a copy is what the disk had at one moment: all that the app had saved by then, and nothing half written. Each
+  database in it is checked. Programs of [jobs](#jobs) aren't held, so what one is just making is in there as far as it was.
+- **It needs room on the disk** for a moment, as much as what changed. On a Mac's own disks, and on btrfs or XFS, that's next
+  to nothing. Elsewhere a database of some gigabytes that is written to all the time holds its app up for a second or more.
+- **Only what changed is sent,** in pieces of 1 MB at most, and packed.
+- **To restore,** Cell first gets the whole copy and checks every piece of it. Until then nothing happens to the app. Then
+  it stops, gets the other data and starts again. What it had until now becomes a backup too, so you can go back again.
+  If Cell or the computer stops in the middle, the app has the one or the other.
+- **One app at a time.** Data that it shares through another app, such as Shared bucket, goes with that other app.
+- **On another computer,** add the app to Cell there, name the same place, and `cell copies` shows the backups of both.
+  Each Cell only takes away its own.
+
+For a bucket, `cell backup --to` asks for its access key, or takes it from `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY`. Cell keeps it in the keychain, with the apps' secrets. The key has to be allowed to read, write, list
+and delete objects in that bucket, and nothing else. The bucket has to be there already and shouldn't be public. For
+another server that speaks S3, add `--endpoint https://...`.
+
+In a container, run these with `docker exec`, and the key with `-e`. A folder has to be a volume of its own, since what
+isn't on one goes with the container.
+
+What's in a backup is everything that the app keeps with Cell: its Durable Objects, buckets, queues, topics, jobs, and
+when its schedules ran. What isn't:
+
+- **Secrets.** A backup has only their names, and `restore` says which ones you have to set. What an app saves itself
+  is in it, also if that's a token.
+- **The app.** Its code and its `app.json` are in your own folder.
+- **What a page keeps in the browser,** such as `localStorage`, and what a native service keeps somewhere else.
+- **Apps that run with `--standalone`,** and published ones.
+
+Backups aren't encrypted, so whoever can read the folder or the bucket can read the data. A queue that's put back hands out its messages
+again, also those that were dealt with since. And a backup can't be put back with an older workerd than the one that
+wrote it.
+
+## When an app falls over
+
+It starts again by itself after a second. If that keeps happening, each pause is twice the one before, up to five
+minutes, until it has stayed up for that long. Its log has the reason. **Stop** ends it, and **Start now** needs no
+wait.
+
+## Files in a bucket
+
+A binding `{ "bucket": "photos" }` gives a worker an R2 bucket, with the same calls and answers as on
+Cloudflare. It comes with Cell, so there is nothing to install or to start.
+
+```ts
+await env.PHOTOS.put("2026/cat.jpg", req.body, { httpMetadata: { contentType: "image/jpeg" } }); // an R2Bucket
+const cat = await env.PHOTOS.get("2026/cat.jpg", { range: req.headers });
+```
+
+- **The files are in a folder on your disk,** `buckets/<name>` in the app's own data. Its **Storage** tab
+  says where, and how much is in it. The files there have codes for names, so open them through the app.
+- **A bucket belongs to its app.** Another app's bucket with the same name is another bucket. For one that
+  apps share, install the extension Shared bucket and choose its kind. See [Extensions of Cell](#extensions-of-cell).
+- **A new bucket** needs only its name in `app.json`: it's made, empty, when the app starts.
+
+To see it, install Files from the marketplace, or run `examples/files`.
+
+## Pictures in a sandboxed frame
+
+An app that shows a page it doesn't trust puts it in a frame with `sandbox`. To a browser that frame is another
+site, so what it asks for comes without the app's session, and Cell refuses it. Name the folder in `app.json`:
+
+```json
+"public": ["/files/"]
+```
+
+**Anyone who reaches the app's address can then ask for what's in it:** other programs on your computer, other apps
+and websites in your browser, and your network if `--listen` opens Cell to it. So the app has to check who may,
+as it does on Cloudflare, for example with a key in each picture's address that is hard to guess and runs out. Cell's
+part is this:
+
+- It only lets them read: `GET` and `HEAD`, and no WebSocket.
+- It refuses an address with `//`, or with an encoded slash, backslash or percent sign in its path.
+- It answers them with `Content-Security-Policy: sandbox`, so a page from there that's opened by itself runs nothing.
+- The app's settings and the marketplace show the folders.
 
 ## App windows from a worker
 
@@ -141,6 +442,9 @@ for (const command of await env.COMMANDS.list()) {      // the ones that run now
 }
 ```
 
+`call()` takes what `fetch()` does. With `{ signal: AbortSignal.timeout(5000) }` it gives up after 5 seconds, and the
+extension's side of it stops too.
+
 The extension says what it adds and binds to what it needs:
 
 ```json
@@ -151,6 +455,38 @@ The extension says what it adds and binds to what it needs:
 `env.LINES.fetch()` reaches the app's `lines` worker, which finds the caller's id in `x-called-by`.
 The host sets that header, so nobody can claim another's. To see it, run `examples/chat` in the manager, open its
 settings at **Extensions**, install Chat tools from the marketplace and type `/roll 2d6` in the chat.
+
+## Extensions of Cell
+
+An extension can also add a kind of binding to Cell itself, for every app. Once it's installed, its kind is
+in the list under **Add binding**, next to Cell's own. Apps that give the same name get the same thing.
+
+To see it, install **Shared bucket** from the marketplace, then choose its kind in two apps and type the
+same name in both. An app's code still sees an ordinary R2 bucket, so nothing in it changes:
+
+```json
+"FILES": { "bucket": { "from": "dev.example.shared-bucket/bucket", "name": "photos" } }
+```
+
+The extension names its kinds in its `app.json`:
+
+```json
+"kinds": {
+  "bucket": { "name": "Shared bucket", "about": "Files for more than one app.", "gives": "bucket", "bucket": "shared" }
+}
+```
+
+- **`name` and `about`** are what the list shows.
+- **`gives`** is what the app's worker gets: a `bucket`, or something to `fetch`. The binding for the second is
+  `{ "added": { "from": "<id>/<kind>", "name": "..." } }`.
+- **What answers** is a `worker` of the extension, or for buckets also a `bucket` of its own, as here. A worker
+  finds the name first in the path, and the app that calls in `x-called-by`. For a bucket it answers the HTTP
+  that workerd describes at `ClusterBucket` in `workerd.capnp`.
+- **An app reaches only the names in its own `app.json`,** and the marketplace shows them before you install it.
+- **When the extension isn't running,** those calls fail and the app's log says why. They wait while it starts.
+
+On Cloudflare a shared bucket is the R2 bucket with that same name. Other added kinds aren't there, and a
+published app can't bring an extension along yet.
 
 ## Publish one app
 
@@ -182,13 +518,28 @@ and with the same bundled code, and prints the commands to try and deploy them. 
 
 - **Native services** don't run there. A service's `cloudflare` names a worker that takes its place,
   like `examples/notes/src/vault.cloudflare.ts`.
+- **Jobs** don't either, and nothing takes their place by itself: `create()` and `get()` throw. A worker that should
+  work in both can catch that and call something else, such as a container or a service on the web.
+- **Queues** are Cloudflare's, with the app's id before their name, also in `batch.queue`. Make them before the first
+  deploy, as with buckets.
+- **Topics** become a small Worker that sends each event to the queues that follow it. Nothing is kept there for a
+  queue that comes later, `message.id` isn't a number, and apps can't follow each other's.
+- **Schedules** are Cron Triggers. A run that's missed there stays missed.
+- **Folders of files** are static assets, copied into the project.
 - **Secrets** are Worker secrets with the same names in `env`.
+- **Buckets** are R2 buckets, with the app's id before their name. Make them before the first deploy: the
+  commands to do that are printed too.
 - **Windows and extensions** aren't there: `open()` answers `false` and `list()` is empty.
 - **Anyone with the address can open it.** On the desktop only the app's own windows can. Put sign-in
   in front, for example with Cloudflare Access.
 - **Data** isn't copied between the two.
 
 ## Release
+
+Every merge to main gets the next version by itself: a tag such as `v0.1.4`, once the tests pass. `package.json` has the
+number, and `scripts/version.mjs` writes it everywhere else. Raise the middle number there if an app or a project that
+uses Cell may have to change something. [The same file works for other projects](.github/actions/versions/README.md), so
+the tags of an app from Git say the same as Cell's own.
 
 `npm run npm` makes the npm packages for this system in `dist/npm`: the command, and the desktop
 programs. The **npm packages** workflow does it for every system. It runs only when you start it, and
@@ -204,24 +555,35 @@ npm publish --access public ./release/phantamorphism-cell-0.1.0.tgz
 ## How it works
 
 ```
-manager or shell (Tauri) -- supervisor -- workerd, app 1 -- its native services
-                                       '- workerd, app 2
+window (Tauri) --.
+browser ---------+- core -- supervisor -- workerd, app 1 -- its native services
+`cell` ----------'                     '- workerd, app 2
 ```
 
 - **One process per app.** Adding, restarting or crashing one leaves the others alone.
-- **The supervisor** is the same program run a second time. If the window's process dies, its stdin
-  closes and it stops everything, so nothing is left behind.
+- **The core** is a program without Tauri. It starts with the first window, `cell start` or `cell --headless`, and there
+  is one for each folder of data. The window and the command talk to it over a Unix socket in that folder,
+  and a browser over HTTP, with the same commands. One that a window started ends by itself once no app runs
+  and nobody watches. After an update, `cell` first checks that the new one can
+  start, then puts it in the old one's place and starts the apps again. A copy of Cell in another folder asks first.
+- **The supervisor** is the core's program run a second time. If the core dies, its stdin closes and it stops
+  everything, so nothing is left behind.
+- **`--standalone`** has no core: the shell, or the core's program without a window, runs the one app itself.
 - **Data** is in `~/Library/Application Support/cell/apps/<id>` on a Mac and
   `~/.local/share/cell/apps/<id>` on Linux, unless the manager's settings name another folder. An app run on its own has its own folder there.
 - **An app's port** only answers its own windows. Each launch has a new session that the windows
   carry in a cookie, and every app has its own cookie store.
 - **An app inside the manager** is a webview of its own over the manager's page, not a frame in it.
   Tauri's commands are allowed for the manager's page by name, so an app can call none of them.
+- **The pages are made with [Palette](https://github.com/phantamorphism/palette),** a UI library of plain CSS and a few
+  elements. It's a package in `package.json`, at one version, and the build puts its files in the programs. Nothing of
+  it is copied here. New versions come in as [Release](#release) says. Its licences are in the page too, under
+  `/palette/licenses/`.
 
 ## Use it as a library
 
 `crates/host` runs apps with no windows, and `crates/desktop` adds the windows. The manager and the
-shell are both built on them.
+shell are built on them, with `crates/core` for everything about many apps.
 
 ```rust
 cell_host::init(); // first in main
@@ -232,7 +594,7 @@ let url = host.window_url(&id, "/")?;
 host.stop(&id);
 ```
 
-`cell_desktop::Windows` shows a host's apps in windows. Give it a `Home` to show them inside a
+`cell_desktop::Windows::of_host` shows a host's apps in windows. Give `Windows` a `Home` to show them inside a
 window of yours, as `crates/manager` does.
 
 ## In this repo
@@ -240,15 +602,22 @@ window of yours, as `crates/manager` does.
 | Folder | What it is |
 | --- | --- |
 | `crates/host` | The library: app.json, the workerd config, the supervisor, secrets |
+| `crates/backup` | Copies of an app's data: reading it while the app runs, and keeping it in another place |
+| `crates/core` | The core: the list of apps, its commands over a socket and HTTP, and the manager's page |
 | `crates/desktop` | App windows, on Tauri |
 | `crates/shell` | Runs one app as a program of its own |
-| `crates/manager` | The manager and its UI |
+| `crates/manager` | The manager's window |
+| `crates/palette` | Finds Palette where npm put it, for the pages of the core and the shell |
+| `Dockerfile` | The core in a container |
+| `docs` | What a repository needs for Cell to install an app from it |
 | `packages/sdk` | The npm package: the command, and the types that workers import |
-| `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, and an extension of Chat |
+| `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, an extension of Chat, Files, in a bucket, and Shared bucket, an extension of Cell |
 
 ```sh
 npm test                 # the library, against real workerd processes
 npm run test:ui          # the manager and the shell in real windows. Linux only, see test/ui.sh
+npm run test:web         # the manager in Chrome, apps from Git, several cores, and who gets in. No screen and no webview
+npm run test:docker      # two worktrees in two containers, in Chrome
 npm run test:package     # a published app, away from this repo. Linux only
 npm run test:npm         # the npm packages, installed in an empty project. Linux only
 npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler dev`
@@ -258,6 +627,8 @@ npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler 
 
 - workerd isn't a hardened sandbox, and neither is this. Run only apps you trust.
 - workerd marks its on-disk storage as experimental, so its version is pinned in `package.json`.
+- Buckets use workerd's own R2, which is experimental as well. A file's name can't have `.` or `..`
+  between slashes there, and one part of an upload in parts can be 64 MB at most.
 - An extension and its app call each other with `fetch`. WebSockets and RPC don't cross between them.
 - Anything that an extension's workers can reach themselves, such as the internet, is up to its own
   `app.json`. The manager shows it before installing.
