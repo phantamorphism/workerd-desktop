@@ -1,10 +1,10 @@
-//! The manager's own settings, kept in one file beside its list of apps.
+//! Cell's own settings, kept in one file beside its list of apps.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use cell_desktop::Place;
+use cell_host::Place;
 use serde::{Deserialize, Serialize};
 
 use crate::market::Source;

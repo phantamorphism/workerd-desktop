@@ -26,11 +26,11 @@ function pack(name, json, files) {
 
 run("node", ["scripts/prepare.mjs"]);
 // The feature is what `tauri build` turns on: the pages come out of the program itself.
-run("cargo", ["build", "--release", "-p", "manager", "-p", "shell", "--features", "tauri/custom-protocol"]);
+run("cargo", ["build", "--release", "-p", "manager", "-p", "shell", "-p", "cell-core", "--features", "tauri/custom-protocol"]);
 const [os, cpu] = system.split("-");
 pack(`${sdk.name}-${system}`, {
   description: `The desktop programs of ${sdk.name} for ${system}`,
   repository: sdk.repository, os: [os], cpu: [cpu], ...(os === "linux" && { libc: ["glibc"] }), preferUnplugged: true,
-}, { "bin/Cell": "target/release/Cell", "bin/shell": "target/release/shell" });
+}, { "bin/Cell": "target/release/Cell", "bin/cell-core": "target/release/cell-core", "bin/shell": "target/release/shell" });
 pack(sdk.name, { ...sdk, optionalDependencies: Object.fromEntries(SYSTEMS.map((s) => [`${sdk.name}-${s}`, sdk.version])) },
   { "cli.mjs": "packages/sdk/cli.mjs", "index.d.ts": "packages/sdk/index.d.ts", "README.md": "packages/sdk/README.md" });

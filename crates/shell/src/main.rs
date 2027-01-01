@@ -31,7 +31,7 @@ fn start(handle: &AppHandle) -> Result<(), String> {
     let programs = tools.workerd.parent().unwrap_or(&resources).to_owned();
     let app = App::load(&dir)?;
     let data = cell_desktop::data_dir(handle, &app.id).map_err(|e| e.to_string())?;
-    let windows = Windows::new(handle, None);
+    let windows = Arc::new(OnceLock::<Arc<Windows>>::new());
     let (to, closing) = (handle.clone(), windows.clone());
     let host = Host::new(tools, &data, move |event| match event {
         Event::Log { line, .. } => eprintln!("{}: {}", line.source, line.text),
@@ -39,12 +39,14 @@ fn start(handle: &AppHandle) -> Result<(), String> {
         Event::Status { id, status: Status::Failed { reason } } if HOST.get().is_some() => {
             // This order, since closing the last window ends the app.
             fail(&to, &format!("The app stopped.\n\n{reason}"));
-            closing.close_all(&id);
+            if let Some(windows) = closing.get() {
+                windows.close_all(&id);
+            }
         }
         Event::Status { .. } => {}
     })?;
     let host = Arc::new(host);
-    windows.attach(&host);
+    let windows = windows.get_or_init(|| Windows::of_host(handle, &host));
     match published {
         Some(_) => host.start_published(&dir, &programs)?,
         None => host.start(&dir)?,

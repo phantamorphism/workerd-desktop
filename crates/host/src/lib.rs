@@ -15,6 +15,7 @@ mod build;
 mod calls;
 pub mod cloudflare;
 pub mod config;
+pub mod http;
 pub mod package;
 pub mod secrets;
 mod supervisor;
@@ -33,13 +34,14 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use calls::Route;
 use config::Gives;
 pub use calls::WindowCall;
 pub use config::App;
+pub use supervisor::touch;
 use supervisor::{Order, Report, Spec};
 
 const SUPERVISE: &str = "--cell-host-supervise";
@@ -51,6 +53,14 @@ pub fn init() {
     let mut args = env::args_os().skip(1);
     if args.next().as_deref() != Some(OsStr::new(SUPERVISE)) {
         return;
+    }
+    // A program that waits for signals in a thread of its own holds them back elsewhere, and its children start
+    // like that. What runs from here has to hear SIGTERM.
+    // SAFETY: plain system calls on a set that lives here, with no other thread yet.
+    unsafe {
+        let mut none = std::mem::zeroed();
+        libc::sigemptyset(&raw mut none);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const none, std::ptr::null_mut());
     }
     let state = PathBuf::from(args.next().expect("a state folder"));
     let sockets = PathBuf::from(args.next().expect("a folder for sockets"));
@@ -88,7 +98,7 @@ impl Tools {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "state")]
 pub enum Status {
     Stopped,
@@ -96,6 +106,16 @@ pub enum Status {
     Running { pid: u32, port: u16 },
     Stopping,
     Failed { reason: String },
+}
+
+/// Where an app's window is, in a program that shows many apps in one window of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Place {
+    /// In that program's window.
+    Inside,
+    /// In a window of its own.
+    Own,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -144,7 +164,8 @@ pub struct Host {
     socket: PathBuf,
 }
 
-fn random_hex() -> Result<String, String> {
+/// 256 random bits, as text.
+pub fn random_hex() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|e| e.to_string())?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
@@ -152,7 +173,7 @@ fn random_hex() -> Result<String, String> {
 
 /// A folder that only this user can enter. macOS caps a socket's path at 104 bytes, so this is short
 /// and in the temporary folder.
-fn socket_dir() -> Result<PathBuf, String> {
+pub fn socket_dir() -> Result<PathBuf, String> {
     let dir = env::temp_dir().join(format!("wd-{}", &random_hex()?[..12]));
     fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
@@ -327,7 +348,7 @@ impl Inner {
 }
 
 impl calls::Calls for Inner {
-    fn route(&self, pid: u32, head: &calls::Head) -> Route {
+    fn route(&self, pid: u32, head: &http::Head) -> Route {
         let Some(app) = self.caller(pid) else {
             return Route::Refuse(403, "this process isn't a running app".into());
         };
@@ -377,7 +398,7 @@ impl calls::Calls for Inner {
         let app = self.caller(pid).ok_or("this process isn't a running app")?;
         match self.windows.get() {
             Some(windows) => windows(&app, call),
-            None => Err("this host has no windows".into()),
+            None => Ok(call.without_windows()),
         }
     }
 }
@@ -493,7 +514,12 @@ impl Host {
         let token = random_hex()?;
         let mut vars = std::collections::BTreeMap::new();
         for name in app.secrets() {
-            match secrets::get(&app.id, &name)? {
+            let value = secrets::get(&app.id, &name).map_err(|e| {
+                // Which one it was is for the app's own log.
+                self.inner.log(&app.id, "host", e);
+                "its secrets can't be read. Its log says why"
+            })?;
+            match value {
                 Some(value) => drop(vars.insert(build::secret_variable(&name), value)),
                 None => self.inner.log(&app.id, "host", format!("the secret {name} isn't set, so workers get null for it")),
             }
@@ -538,12 +564,19 @@ impl Host {
 
     /// The address that opens a window on `path`. It holds the session, so give it to a webview only.
     pub fn window_url(&self, id: &str, path: &str) -> Result<String, String> {
+        let (port, path) = self.way_in(id, path)?;
+        Ok(format!("http://127.0.0.1:{port}{path}"))
+    }
+
+    /// The port of a running app, and the path there that lets a browser in and leads it on to `path`.
+    /// It holds the session.
+    pub fn way_in(&self, id: &str, path: &str) -> Result<(u16, String), String> {
         let Status::Running { port, .. } = self.status(id) else {
             return Err(format!("{id} isn't running"));
         };
         let apps = self.inner.apps();
         let session = apps.get(id).and_then(|a| a.session.as_ref()).ok_or_else(|| format!("{id} isn't running"))?;
-        Ok(format!("http://127.0.0.1:{port}/.host/open?session={session}&to={}", encode(path)))
+        Ok((port, format!("/.host/open?session={session}&to={}", encode(path))))
     }
 
     /// An app's own folder of data. Its Durable Objects are in `objects`, and
@@ -555,29 +588,10 @@ impl Host {
     /// The memory of each running app's workerd, in bytes, as the system counts it. Pages of the
     /// workerd program itself are shared between them but counted for each.
     pub fn memory(&self) -> HashMap<String, u64> {
-        let pids: HashMap<String, String> = self
-            .inner
-            .apps()
-            .iter()
-            .filter_map(|(id, a)| match a.status {
-                Some(Status::Running { pid, .. }) => Some((pid.to_string(), id.clone())),
-                _ => None,
-            })
-            .collect();
-        if pids.is_empty() {
-            return HashMap::new();
-        }
-        let list = pids.keys().cloned().collect::<Vec<_>>().join(",");
-        let Ok(out) = Command::new("ps").args(["-o", "pid=,rss=", "-p", &list]).output() else {
-            return HashMap::new();
-        };
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|l| {
-                let (pid, rss) = l.trim().split_once(char::is_whitespace)?;
-                Some((pids.get(pid)?.clone(), rss.trim().parse::<u64>().ok()? * 1024))
-            })
-            .collect()
+        let running = self.inner.apps();
+        let pids: HashMap<u32, String> = running.iter().filter_map(|(id, a)| if let Some(Status::Running { pid, .. }) = a.status { Some((pid, id.clone())) } else { None }).collect();
+        drop(running);
+        if pids.is_empty() { HashMap::new() } else { resident(pids) }
     }
 
     /// Stops everything and waits for it.
@@ -591,6 +605,29 @@ impl Drop for Host {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+#[cfg(target_os = "linux")]
+fn resident(pids: HashMap<u32, String>) -> HashMap<String, u64> {
+    // From the kernel, since a small container may have no ps.
+    let bytes = |pid| fs::read_to_string(format!("/proc/{pid}/status")).ok()?.lines().find_map(|l| l.strip_prefix("VmRSS:")?.trim().strip_suffix(" kB")?.parse::<u64>().ok());
+    pids.into_iter().filter_map(|(pid, id)| Some((id, bytes(pid)? * 1024))).collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn resident(mut pids: HashMap<u32, String>) -> HashMap<String, u64> {
+    let list = pids.keys().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let Ok(out) = Command::new("ps").args(["-o", "pid=,rss=", "-p", &list]).output() else {
+        return HashMap::new();
+    };
+    let lines = String::from_utf8_lossy(&out.stdout).into_owned();
+    lines
+        .lines()
+        .filter_map(|l| {
+            let (pid, rss) = l.trim().split_once(char::is_whitespace)?;
+            Some((pids.remove(&pid.parse().ok()?)?, rss.trim().parse::<u64>().ok()? * 1024))
+        })
+        .collect()
 }
 
 fn encode(s: &str) -> String {

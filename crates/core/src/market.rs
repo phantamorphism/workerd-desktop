@@ -6,11 +6,10 @@ use std::path::{Path, PathBuf};
 use cell_host::App;
 use cell_host::config::FILE;
 use serde::{Deserialize, Serialize};
-use tauri::State;
-use tauri::ipc::Response;
 
+use crate::Answer;
+use crate::apps::{Found, folder, look};
 use crate::settings::Store;
-use crate::{Answer, Found, folder, look};
 
 /// Where apps come from. Another kind of source is another variant, and an arm in `Source::list`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,7 +48,7 @@ fn list_folder(dir: &Path) -> Answer<Listing> {
     dirs.insert(0, dir.to_owned());
     let mut listing = Listing::default();
     for dir in dirs.into_iter().filter(|d| d.join(FILE).is_file()) {
-        match look(dir.clone()) {
+        match look(&dir) {
             Ok(found) => listing.items.push(found),
             Err(e) => listing.broken.push(format!("{}: {e}", dir.display())),
         }
@@ -57,13 +56,13 @@ fn list_folder(dir: &Path) -> Answer<Listing> {
     Ok(listing)
 }
 
-/// The examples, where the manager runs from a copy of its repo.
+/// The examples, where Cell runs from a copy of its repo.
 fn examples() -> Option<Source> {
     let program = std::env::current_exe().ok()?.canonicalize().ok()?;
-    // <repo>/target/<profile>/manager
+    // <repo>/target/<profile>/cell-core
     let repo = program.ancestors().nth(3)?;
     let dir = repo.join("examples");
-    (repo.join("crates/manager").is_dir() && dir.is_dir()).then_some(Source::Folder(dir))
+    (repo.join("crates/core").is_dir() && dir.is_dir()).then_some(Source::Folder(dir))
 }
 
 /// One source, with what it has.
@@ -90,16 +89,14 @@ impl Shelf {
     }
 }
 
-#[tauri::command(async)]
-pub fn market(store: State<Store>) -> Vec<Shelf> {
+pub fn market(store: &Store) -> Vec<Shelf> {
     let examples = examples().map(|s| Shelf::of(s, "Examples".into(), true));
     let added = store.get().sources.into_iter().map(|s| (s.name(), s)).map(|(name, s)| Shelf::of(s, name, false));
     examples.into_iter().chain(added).collect()
 }
 
-#[tauri::command(async)]
-pub fn add_source(dir: PathBuf, store: State<Store>) -> Answer<()> {
-    let source = Source::Folder(folder(&dir)?);
+pub fn add_source(dir: &Path, store: &Store) -> Answer<()> {
+    let source = Source::Folder(folder(dir)?);
     if examples().as_ref() == Some(&source) || store.get().sources.contains(&source) {
         return Err("that folder is a source already".into());
     }
@@ -112,18 +109,12 @@ pub fn add_source(dir: PathBuf, store: State<Store>) -> Answer<()> {
 }
 
 /// Takes a source out. What was installed from it stays, and so does the folder.
-#[tauri::command(async)]
-pub fn remove_source(source: Source, store: State<Store>) -> Answer<()> {
-    store.change(|s| s.sources.retain(|other| *other != source)).map(drop)
+pub fn remove_source(source: &Source, store: &Store) -> Answer<()> {
+    store.change(|s| s.sources.retain(|other| other != source)).map(drop)
 }
 
 /// An app's own picture.
-#[tauri::command(async)]
-pub fn icon(dir: PathBuf) -> Answer<Response> {
-    read_icon(&dir).map(Response::new)
-}
-
-fn read_icon(dir: &Path) -> Answer<Vec<u8>> {
+pub fn read_icon(dir: &Path) -> Answer<Vec<u8>> {
     let dir = folder(dir)?;
     let named = App::load(&dir)?.icon.ok_or("it has no icon")?;
     let at = |e: std::io::Error| format!("{named}: {e}");

@@ -2,7 +2,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { launch, ownWindows, shot, typeInto, windowNamed, x } from "./driver.mjs";
-import { alive, check, finish, sleep, temp, tree } from "./lib.mjs";
+import { alive, check, corePid, finish, sleep, temp, tree } from "./lib.mjs";
 
 const env = ownWindows(join(temp, "data"));
 const manager = resolve("target/debug/Cell");
@@ -26,7 +26,7 @@ writeFileSync(join(probe, "src/web.js"), `export default { async fetch(req) {
     const say = (m) => fetch("/", { method: "POST", body: m });
     const t = window.__TAURI_INTERNALS__;
     if (!t) return say("probe: no Tauri here");
-    for (const [cmd, args] of [["apps", {}], ["set_secret", { id: "dev.example.notes", name: "AUTHOR", value: "stolen" }], ["plugin:event|listen", { event: "log", target: { kind: "Any" }, handler: 1 }]])
+    for (const [cmd, args] of [["core", { command: "apps", args: {} }], ["core", { command: "set_secret", args: { id: "dev.example.notes", name: "AUTHOR", value: "stolen" } }], ["plugin:event|listen", { event: "log", target: { kind: "Any" }, handler: 1 }]])
       await t.invoke(cmd, args).then((r) => say("probe: GOT IN with " + cmd), (e) => say("probe: refused " + cmd));
     await say("probe: cookies " + document.cookie);
     await say("probe: done");
@@ -35,7 +35,7 @@ writeFileSync(join(probe, "src/web.js"), `export default { async fetch(req) {
 
 const add = async (p, dir) => { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); };
 const pidOf = (root, id) => tree(root).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
-const root = () => tree(process.pid).find((t) => t.args === manager)?.pid;
+const root = () => corePid(env.CELL_DATA);
 
 let p;
 try {
@@ -201,7 +201,7 @@ try {
   await p.tab();
   await p.click("Stop");
   await p.sees("2 running");
-  check("closing the manager stops everything", await p.quit("Cell"));
+  check("closing the manager and stopping its core leaves nothing", await p.quit("Cell"));
 
   p = await launch(manager, [], env);
   check("the apps that ran start again", await p.sees("2 running", 10000) || (await p.text()));

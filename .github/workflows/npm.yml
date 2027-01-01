@@ -24,7 +24,7 @@ jobs:
       - run: npm ci
       - run: npm run npm
       - if: runner.os == 'macOS'
-        run: codesign --verify --strict target/release/Cell target/release/shell
+        run: codesign --verify --strict target/release/Cell target/release/cell-core target/release/shell
       - uses: actions/upload-artifact@v7
         with:
           name: built-${{ matrix.os }}

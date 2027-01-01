@@ -13,6 +13,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # "unstable" is what puts several webviews in one window: the apps inside the manager.
 cell-desktop = { path = "crates/desktop" }
+cell-core = { path = "crates/core" }
 cell-host = { path = "crates/host" }
 tauri = { version = "2.13", features = ["unstable"] }
 tauri-build = "2.8"

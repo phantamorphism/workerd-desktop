@@ -1,7 +1,12 @@
 // What every part of the page draws with.
 
-export const { invoke } = window.__TAURI__.core;
-export const { listen } = window.__TAURI__.event;
+import * as byWindow from "./desktop.js";
+import * as byWeb from "./web.js";
+
+/** Whether this is the desktop window, and not a page in a browser. */
+export const desktop = "__TAURI__" in window;
+/** `invoke` runs a command and gives back its answer, and `listen` hears what happens. */
+export const { invoke, listen } = (desktop ? byWindow : byWeb).connect();
 export const $ = (id) => document.getElementById(id);
 
 /** Makes an element. Text always goes in as text. */
@@ -44,7 +49,7 @@ export function ask({ title, say, more = [], code, yes, no = "Cancel", then }) {
     h("footer", {}, button(no, closeDialog), yes && h("button", { class: "main" }, yes))));
 }
 
-/** Asks for a folder. `top` goes under the title, and `extra` above the folder. `run` gets it, and what it throws shows in the dialog. `then` runs after it closes. */
+/** Asks for a folder, by its path on the computer that Cell runs on. `top` goes under the title, and `extra` above the folder. `run` gets it, and what it throws shows in the dialog. `then` runs after it closes. */
 export function folderForm({ title, top, say, label, action, extra, appFile = false, run, then }) {
   const dir = h("input", { required: true, autofocus: !extra, class: "mono", spellcheck: "false", "aria-label": label, placeholder: appFile ? "/path/to/app.json" : "/path/to/folder" });
   const bad = h("p", { class: "bad", role: "alert" });
@@ -59,6 +64,6 @@ export function folderForm({ title, top, say, label, action, extra, appFile = fa
       await then(result);
     } catch (e) { bad.textContent = String(e); } finally { go.disabled = false; }
   } }, h("h2", {}, title), top, say && h("p", {}, say), extra,
-  field(label, h("div", { class: "pick" }, dir, button("Browse", async () => { dir.value = (await invoke("pick", { appFile })) ?? dir.value; }))), bad,
+  field(label, h("div", { class: "pick" }, dir, desktop && button("Browse", async () => { dir.value = (await invoke("pick", { appFile })) ?? dir.value; }))), bad,
   h("footer", {}, button("Cancel", closeDialog), go)));
 }

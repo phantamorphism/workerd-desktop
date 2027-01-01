@@ -1,0 +1,7 @@
+# Only what the build reads, so that a worktree's own builds and data stay out of the image.
+**/node_modules
+**/target
+.git
+binaries
+dist
+crates/*/gen

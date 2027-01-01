@@ -1,15 +1,25 @@
-// Drives a Tauri window through WebKitWebDriver: real clicks and keys, in the app as built.
+// Drives Cell's page with real clicks and keys: in the window as built, through WebKitWebDriver, or in Chrome.
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { gone, sleep, tree } from "./lib.mjs";
+import { coreTree, gone, sleep, tree } from "./lib.mjs";
 
 const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
 
-export async function launch(binary, args = [], env = {}) {
-  const port = 4500 + Math.floor(Math.random() * 400), at = `http://127.0.0.1:${port}`;
-  const driver = spawn("WebKitWebDriver", [`--port=${port}`], {
-    env: { ...process.env, TAURI_AUTOMATION: "true", TAURI_WEBVIEW_AUTOMATION: "true", ...env }, stdio: ["ignore", "ignore", process.env.VERBOSE ? "inherit" : "ignore"],
-  });
+/** The desktop window. */
+export const launch = (binary, args = [], env = {}) =>
+  drive("WebKitWebDriver", { TAURI_AUTOMATION: "true", TAURI_WEBVIEW_AUTOMATION: "true", ...env }, { "webkitgtk:browserOptions": { binary, args } });
+
+/** A page in Chrome, with no screen. CHROME names the browser, when it isn't where chromedriver looks. */
+export async function browse(url) {
+  const args = ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=1080,760"];
+  const page = await drive(process.env.CHROMEDRIVER || "chromedriver", {}, { browserName: "chrome", "goog:chromeOptions": { args, ...(process.env.CHROME && { binary: process.env.CHROME }) } });
+  await page.go(url);
+  return page;
+}
+
+async function drive(program, env, capabilities) {
+  const port = 20000 + Math.floor(Math.random() * 10000), at = `http://127.0.0.1:${port}`;
+  const driver = spawn(program, [`--port=${port}`], { env: { ...process.env, ...env }, stdio: ["ignore", "ignore", process.env.VERBOSE ? "inherit" : "ignore"] });
   const call = async (method, path, body) => {
     const r = await fetch(at + path, { method, body: body && JSON.stringify(body), headers: { "content-type": "application/json" } });
     const { value } = await r.json();
@@ -19,7 +29,7 @@ export async function launch(binary, args = [], env = {}) {
   for (let i = 0; ; i++) {
     try { await fetch(at + "/status"); break; } catch (e) { if (i > 50) throw e; await sleep(100); }
   }
-  const { sessionId } = await call("POST", "/session", { capabilities: { alwaysMatch: { "webkitgtk:browserOptions": { binary, args } } } });
+  const { sessionId } = await call("POST", "/session", { capabilities: { alwaysMatch: capabilities } });
   const s = `/session/${sessionId}`;
   const find = async (using, value, wait = 5000) => {
     for (const end = Date.now() + wait; ;) {
@@ -80,9 +90,21 @@ export async function launch(binary, args = [], env = {}) {
       }
     },
     sees: (t, wait) => page.until(t, async () => (await page.text()).includes(t), wait),
-    /** Closes the main window as a person would, and waits for the program to end. */
-    async quit(title) {
-      const pids = [driver.pid, ...tree(driver.pid).map((t) => t.pid)].slice(1);
+    go: (url) => call("POST", `${s}/url`, { url }),
+    url: () => call("GET", `${s}/url`),
+    tabs: () => call("GET", `${s}/window/handles`),
+    to: (handle) => call("POST", `${s}/window`, { handle }),
+    /** Goes into the app's frame that shows, and back out. */
+    async inside(f) {
+      await call("POST", `${s}/frame`, { id: { [ELEMENT]: await page.css("#frames iframe:not(.away)") } });
+      try { return await f(); } finally { await call("POST", `${s}/frame`, { id: null }); }
+    },
+    async picture(name) { if (shots) writeFileSync(`${shots}/${name}.png`, Buffer.from(await call("GET", `${s}/screenshot`), "base64")); },
+    async leave() { await call("DELETE", s).catch(() => {}); driver.kill(); },
+    /** Closes the main window as a person would, and waits for the program to end. The core goes on. */
+    async close(title) {
+      // The window that started the core is its parent.
+      const core = coreTree(env.CELL_DATA).map((t) => t.pid), pids = tree(driver.pid).map((t) => t.pid).filter((pid) => !core.includes(pid));
       x("windowactivate", await windowNamed(title));
       await sleep(300);
       x("key", "alt+F4");
@@ -91,9 +113,17 @@ export async function launch(binary, args = [], env = {}) {
       driver.kill();
       return ended;
     },
+    /** Closes the window, and then stops the core. */
+    async quit(title) {
+      const all = coreTree(env.CELL_DATA).map((t) => t.pid), closed = await page.close(title);
+      stopCore(env.CELL_DATA);
+      return closed && await gone(all);
+    },
   };
   return page;
 }
+
+export const stopCore = (data) => execFileSync("target/debug/cell-core", ["stop"], { env: { ...process.env, CELL_DATA: data } }).toString();
 
 /** A data folder for a manager whose apps open in windows of their own. */
 export function ownWindows(data) {
