@@ -71,7 +71,7 @@ pub fn run(app: &str, name: Option<&str>, delete: bool) -> Answer<()> {
         Some(core) => drop(core.ask::<Value>("set_secret", json!({ "id": id, "name": name, "value": value }))?),
         None => secrets::set(id, name, &value)?,
     }
-    println!("{name} is set. {title} has it from its next start.");
+    println!("{name} is set. {title} has it from its next start{}.", if core.is_some() { format!(", such as `cell restart {id}`") } else { String::new() });
     Ok(())
 }
 

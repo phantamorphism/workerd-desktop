@@ -1,0 +1,16 @@
+{
+  "id": "dev.example.brings-upper",
+  "name": "Upper",
+  "description": "Writes a word in upper case.",
+  "compatibilityDate": "2026-12-01",
+  "extends": {
+    "app": "dev.example.brings",
+    "adds": [{ "to": "way", "worker": "way", "info": { "name": "upper" } }]
+  },
+  "workers": {
+    "way": {
+      "main": "way.js",
+      "network": "none"
+    }
+  }
+}
