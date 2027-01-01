@@ -172,6 +172,8 @@ pub struct Links {
     /// Its topics that other apps can follow, and those of others that it follows, as `<app>/<topic>`.
     topics: Vec<String>,
     follows: Vec<String>,
+    /// Whether any of its Durable Objects has a container.
+    containers: bool,
     /// Whether it has a picture of its own.
     icon: bool,
 }
@@ -193,7 +195,7 @@ impl Links {
         let kinds = app.kinds.iter().map(|(id, k)| NewKind { from: format!("{}/{id}", app.id), name: k.name.clone(), about: k.about.clone(), gives: k.gives }).collect();
         let topics = app.shares().map(str::to_owned).collect();
         let follows = app.follows().into_iter().map(|(id, topic)| format!("{id}/{topic}")).collect();
-        Self { topics, follows, uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
+        Self { containers: !app.containers().is_empty(), topics, follows, uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
     }
 }
 
@@ -243,6 +245,8 @@ pub struct Found {
     services: Vec<String>,
     /// Whether it can run code that isn't in its folder.
     loads: bool,
+    /// Whether its containers can mount folders, which makes their walls weaker.
+    fuse: bool,
     /// Whether anything on this computer can call it.
     open: bool,
     secrets: Vec<String>,
@@ -312,6 +316,7 @@ fn found(dir: PathBuf, app: App) -> Found {
         public: app.public.clone(),
         services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
         loads: app.loads_code(),
+        fuse: app.containers().iter().any(|(_, _, c)| c.fuse),
         open: app.access == Access::Local,
         secrets: app.secrets(),
         links: Links::of(app),

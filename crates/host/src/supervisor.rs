@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::engine;
+
 const DRAIN: Duration = Duration::from_secs(3);
 const SERVICE_START: Duration = Duration::from_secs(10);
 /// How often to say that a folder of sockets is in use. macOS clears what nothing has touched for three
@@ -63,6 +65,8 @@ pub(crate) struct Spec {
     pub assets: BTreeMap<String, PathBuf>,
     /// For what workerd calls experimental: its R2, loading code, and one worker calling another's `scheduled()`.
     pub experimental: bool,
+    /// What this run's containers are labelled with, for an app that can have some.
+    pub containers: Option<String>,
     pub env: BTreeMap<String, String>,
 }
 
@@ -121,6 +125,22 @@ impl Drop for RemoveDir {
     }
 }
 
+/// Takes an app's containers away when its owner returns.
+struct ClearUp<'a> {
+    spec: &'a Spec,
+    /// workerd fell over by itself. The next one takes them up, and the host says when there won't be one.
+    leaves: bool,
+}
+
+impl Drop for ClearUp<'_> {
+    fn drop(&mut self) {
+        if let (Some(session), Some(state), false) = (&self.spec.containers, self.spec.state.parent(), self.leaves) {
+            // The host takes the note away, once nothing that it was asked for can still be on its way.
+            engine::clear_up(state, session, false);
+        }
+    }
+}
+
 fn exited_within(child: &mut Child, limit: Duration) -> bool {
     let end = Instant::now() + limit;
     loop {
@@ -152,16 +172,20 @@ fn open_lock(file: &Path) -> io::Result<File> {
 pub(crate) fn lock(state: &Path) -> io::Result<File> {
     fs::create_dir_all(state)?;
     let mut file = open_lock(&state.join("lock"))?;
-    if !try_lock(&file)? {
-        let mut left = String::new();
-        file.read_to_string(&mut left)?;
-        let (pid, sockets) = left.split_once('\n').unwrap_or_default();
+    let free = try_lock(&file)?;
+    let mut left = String::new();
+    file.read_to_string(&mut left)?;
+    let (pid, sockets) = left.split_once('\n').unwrap_or_default();
+    // It's still there if the supervisor was killed, also when its workerd was killed with it.
+    if Path::new(sockets).file_name().is_some_and(|n| n.to_string_lossy().starts_with("wd-")) {
+        let _ = fs::remove_dir_all(sockets);
+    }
+    if !free {
         if let Ok(pid) = pid.parse::<i32>()
             && pid > 1
         {
             // SAFETY: plain system call. The lock being held means that this process still exists.
             unsafe { libc::kill(pid, libc::SIGKILL) };
-            let _ = fs::remove_dir_all(sockets);
         }
         let end = Instant::now() + DRAIN;
         while !try_lock(&file)? {
@@ -301,6 +325,7 @@ fn hold(pid: u32) -> bool {
 /// Runs one app until it's told to stop or workerd ends. An error is why it isn't running any more.
 fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result<(), String> {
     let _sockets = RemoveDir(spec.sockets.clone());
+    let mut containers = ClearUp { spec, leaves: false };
     let lock = lock(&spec.state).map_err(|e| e.to_string())?;
     let mut services = Vec::new();
     for (name, command) in &spec.services {
@@ -410,6 +435,7 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
     }
     let result = match change {
         Ok(Change::WorkerdGone) => {
+            containers.leaves = true;
             let status = workerd.0.wait().map_err(|e| e.to_string())?;
             let _ = err.join();
             let why = last.lock().unwrap().join("\n");
@@ -438,7 +464,6 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
 
 /// The supervisor's whole life. `state` is the folder that this supervisor is the only one for.
 pub(crate) fn supervise(state: &Path, sockets: &Path) -> io::Result<()> {
-
     fs::create_dir_all(state)?;
     let _sockets = RemoveDir(sockets.to_owned());
     let mut only = open_lock(&state.join("supervisor.lock"))?;
@@ -494,6 +519,8 @@ pub(crate) fn supervise(state: &Path, sockets: &Path) -> io::Result<()> {
     for (_, thread) in running.into_values() {
         let _ = thread.join();
     }
+    // And those of an app that was about to start again.
+    engine::clear_up_all(state);
     Ok(())
 }
 

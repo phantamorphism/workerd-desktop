@@ -17,12 +17,14 @@ mod clock;
 pub mod cloudflare;
 pub mod config;
 mod cron;
+mod engine;
 mod jobs;
 pub mod http;
 pub mod package;
 pub mod secrets;
 mod supervisor;
 mod swap;
+pub mod tend;
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
@@ -48,6 +50,8 @@ pub use calls::WindowCall;
 use clock::{Clock, Run};
 pub use clock::{Ran, Shown as Schedule};
 pub use config::App;
+use engine::Engine;
+pub use engine::{Box as ContainerShown, Built, Image as ImageShown, Shown as Containers};
 use jobs::Jobs;
 pub use jobs::{Run as JobRun, Shown as JobShown, State as JobState};
 pub use supervisor::touch;
@@ -74,6 +78,9 @@ pub fn init() {
     if jobs::is_keeper(role.as_deref()) {
         jobs::keep();
         std::process::exit(0);
+    }
+    if role.as_deref() == Some(OsStr::new(tend::TEND)) {
+        std::process::exit(tend::keep(args).into());
     }
     if role.as_deref() != Some(OsStr::new(SUPERVISE)) {
         return;
@@ -168,6 +175,8 @@ pub enum Event {
     Log { id: String, line: LogLine },
     /// A scheduled run of this app started or ended.
     Schedules { id: String },
+    /// Something about this app's containers is different, such as an image that's ready.
+    Containers { id: String },
 }
 
 /// What to start, and on what terms.
@@ -225,6 +234,7 @@ struct Inner {
     windows: OnceLock<Box<WindowHandler>>,
     clock: Clock,
     jobs: Arc<Jobs>,
+    engine: Arc<Engine>,
     /// Wakes the thread that looks at the clock.
     look: (Mutex<bool>, Condvar),
     closing: AtomicBool,
@@ -755,6 +765,7 @@ impl Inner {
         self.set(&id, Status::Starting);
         let spec = self.prepare(&app, &dir, from).and_then(|spec| self.order(&Order::Start(Box::new(spec))));
         if let Err(reason) = spec {
+            self.engine.leave(&id);
             self.log(&id, "host", reason.clone());
             self.set(&id, Status::failed(reason.clone()));
             return Err(reason);
@@ -774,8 +785,12 @@ impl Inner {
     fn prepare(&self, app: &App, dir: &Path, from: &Start) -> Result<Spec, String> {
         let state = self.state.join(&app.id);
         let mut services: std::collections::BTreeMap<_, _> = app.services.iter().map(|(name, s)| (name.clone(), s.command.clone())).collect();
+        let gate = match app.images().is_empty() {
+            true => None,
+            false => Some(self.engine.open(app, dir, from.within.as_deref())?),
+        };
         let config = match &from.programs {
-            None => build::build(app, dir, &state.join("build"), &self.tools.esbuild, from.within.as_deref())?,
+            None => build::build(app, dir, &state.join("build"), &self.tools.esbuild, from.within.as_deref(), gate.as_ref())?,
             Some(programs) => {
                 fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
                 for command in services.values_mut() {
@@ -821,6 +836,7 @@ impl Inner {
             has_queues: app.has_queues(),
             experimental: !assets.is_empty() || !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.loads_code() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
             assets,
+            containers: gate.map(|g| g.session),
             env: vars,
         })
     }
@@ -836,12 +852,18 @@ impl Inner {
                 // It was about to start again by itself.
                 Some(Status::Failed { again: Some(_), .. }) => {
                     drop(apps);
+                    self.engine.leave(id);
                     return self.set(id, Status::Stopped);
                 }
                 _ => return,
             }
         }
+        // Whoever asks again doesn't want to wait for its containers.
+        if self.apps().get(id).is_some_and(|a| a.status == Some(Status::Stopping)) {
+            self.engine.hurry(id);
+        }
         self.set(id, Status::Stopping);
+        self.engine.finish(id, None);
         if self.order(&Order::Stop { id: id.to_owned() }).is_ok() {
             self.wait(id, START, |s| matches!(s, Status::Stopped | Status::Failed { .. }));
         }
@@ -882,8 +904,14 @@ impl Inner {
                 self.clock.leave(&id);
                 self.jobs.leave(&id);
                 match reason {
-                    Some(reason) if was_up && !self.closing.load(Ordering::SeqCst) => self.start_again(id, reason),
-                    reason => self.set(&id, reason.map_or(Status::Stopped, Status::failed)),
+                    Some(reason) if was_up && !self.closing.load(Ordering::SeqCst) => {
+                        self.engine.orphan(&id);
+                        self.start_again(id, reason);
+                    }
+                    reason => {
+                        self.engine.leave(&id);
+                        self.set(&id, reason.map_or(Status::Stopped, Status::failed));
+                    }
                 }
             }
         }
@@ -1034,6 +1062,7 @@ impl Host {
         swap::recover(&state)?;
         let inner = Arc::new_cyclic(|this: &std::sync::Weak<Inner>| {
             let (tells, logs) = (this.clone(), this.clone());
+            let (notes, news) = (this.clone(), this.clone());
             let gone = || "the host is closing".to_owned();
             Inner {
             apps: Mutex::default(),
@@ -1046,6 +1075,12 @@ impl Host {
                 move |app, queue, what| tells.upgrade().ok_or_else(gone)?.send(app, queue, &what),
                 move |app, source, text| if let Some(inner) = logs.upgrade() { inner.log(app, source, text) },
             ),
+            engine: Engine::new(
+                &state,
+                &sockets,
+                move |app, text| if let Some(inner) = notes.upgrade() { text.lines().for_each(|line| inner.log(app, "host", line.to_owned())) },
+                move |app| if let Some(inner) = news.upgrade() { (inner.on_event)(Event::Containers { id: app.to_owned() }) },
+            ),
             look: (Mutex::new(false), Condvar::new()),
             closing: AtomicBool::new(false),
             tools,
@@ -1055,6 +1090,8 @@ impl Host {
         });
         let watches = inner.clone();
         thread::spawn(move || watches.watch_clock());
+        let engine = inner.engine.clone();
+        thread::spawn(move || engine.clear_up_old());
         calls::serve(listener, inner.clone());
         let (to, at) = (inner.clone(), state.clone());
         thread::spawn(move || {
@@ -1090,7 +1127,7 @@ impl Host {
     /// Whether the app in `dir` can be built, without running any of it. This leaves an app with the same id alone.
     pub fn try_build(&self, dir: &Path, within: Option<&Path>) -> Result<(), String> {
         let out = socket_dir()?;
-        let made = App::load(dir).and_then(|app| build::build(&app, dir, &out, &self.inner.tools.esbuild, within));
+        let made = App::load(dir).and_then(|app| build::build(&app, dir, &out, &self.inner.tools.esbuild, within, None));
         let _ = fs::remove_dir_all(&out);
         made.map(drop)
     }
@@ -1179,6 +1216,31 @@ impl Host {
         self.inner.jobs.terminate(id, job, run)
     }
 
+    /// Builds the images of the app in `dir`, without running any of it. Where there is no Docker, they wait.
+    pub fn build_images(&self, dir: &Path, within: Option<&Path>, cancel: &tend::Cancel, heard: &dyn Fn(&str)) -> Result<(), String> {
+        self.inner.engine.build(&App::load(dir)?, dir, within, cancel, heard)
+    }
+
+    /// What an app has of containers: whether there is an engine for them, its images, and those that run.
+    pub fn containers(&self, app: &App) -> Containers {
+        self.inner.engine.show(app)
+    }
+
+    /// What keeps an app that runs from having its containers, in words.
+    pub fn container_trouble(&self, id: &str) -> Option<String> {
+        self.inner.engine.trouble(id)
+    }
+
+    /// Deletes what one of an app's containers was saved as.
+    pub fn delete_saved(&self, id: &str, name: &str) -> Result<(), String> {
+        self.inner.engine.delete_saved(id, name)
+    }
+
+    /// Takes away the images that were built for an app. What its containers were saved as stays, as its data does.
+    pub fn delete_images(&self, id: &str) {
+        self.inner.engine.forget(id);
+    }
+
     /// What's in each of an app's queues and topics. Nothing while it's stopped.
     pub fn queues(&self, id: &str) -> Result<Value, String> {
         match self.app(id) {
@@ -1243,8 +1305,10 @@ impl Host {
         self.inner.look();
         self.inner.changed.notify_all();
         self.inner.jobs.close();
+        self.inner.engine.finish_all();
         drop(self.inner.orders.lock().unwrap().take());
         let _ = self.supervisor.lock().unwrap().wait();
+        self.inner.engine.close();
     }
 }
 

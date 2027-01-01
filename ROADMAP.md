@@ -147,7 +147,7 @@ A worker starts a native program for one piece of work, gives it files and gets 
 much memory is ended with everything it started, no more run at once than `app.json` says, nothing is left running
 when the app stops or is killed, the app hears of a run that ended while it was off, and the manager shows how far
 each one is and can stop it.
-Jobs in containers wait for the choice of how Cell runs containers.
+A job in a container is an object that starts one, and hears when it ended. See 20.
 
 ## 16. A folder of files
 
@@ -199,6 +199,14 @@ An app says which extensions come with it, and they're added with it and start a
 Git and for an app that a command opens; and one Restart runs the new code of the app and of its extensions, where a
 mistake in the app stops nothing and one in an extension leaves that one running as it was.
 
+## 22. Code that an app loads while it runs
+
+An app runs code that it got or made itself, with the calls of Cloudflare's Worker Loader.
+
+**Works when** the same app gets the same from it on the desktop, in a published app and under `wrangler dev`; loaded code
+that is given nothing reaches nothing, this computer included; code for which nothing is said reaches no more than the
+worker that loads it; none finds Cell's own parts or another app; and whoever installs or updates the app is told before.
+
 ## Next
 
 - **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.
@@ -213,3 +221,14 @@ mistake in the app stops nothing and one in an extension leaves that one running
 - Updates, storage migrations, signing and notarizing
 - A hardened sandbox for apps you don't trust
 - Windows, the operating system
+
+## 20. Containers
+
+A Durable Object has a Linux container of its own, with the code that it would have on Cloudflare. Docker or OrbStack
+runs it.
+
+**Works when** an app that uses Cloudflare's library for containers runs unchanged; no container can reach this computer,
+what runs on it, its network or another container, and none of those can reach into it; every web request that one makes
+goes through the worker, if the worker says so; the app starts without Docker, says what's missing and goes on by itself
+once it's there; nothing is left running after a stop, a quit or a crash; one that's asked to stop has the time it was
+given to finish; and a new version's images are built while the old one runs. Tested on Linux.

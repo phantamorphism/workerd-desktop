@@ -153,6 +153,18 @@ impl Core {
             "run_schedule" => with!(args, |id: String, worker: String, cron: String| say(self.host().run_schedule(&id, &worker, &cron)?)),
             "jobs" => with!(args, |id: String| say(App::load(&registry.find(&id)?.dir).map(|a| self.host().jobs(&a)).unwrap_or_default())),
             "end_run" => with!(args, |id: String, job: String, run: String| say(self.host().end_run(&id, &job, &run)?)),
+            "containers" => with!(args, |id: String| {
+                let dir = registry.find(&id)?.dir;
+                let host = self.host();
+                let app = if self.is_up(&id) { host.app(&id).map(|a| (*a).clone()) } else { App::load(&dir).ok() };
+                say(app.filter(|a| !a.containers().is_empty()).map(|a| host.containers(&a)))
+            }),
+            // What keeps each app that runs from having its containers, where something does.
+            "container_troubles" => say(self.container_troubles()),
+            "delete_saved" => with!(args, |id: String, name: String| {
+                registry.find(&id)?;
+                say(self.host().delete_saved(&id, &name)?)
+            }),
             "queues" => with!(args, |id: String| say(self.host().queues(&id)?)),
             "send_back" => with!(args, |id: String, queue: String| say(self.host().send_back(&id, &queue)?)),
             "empty_queue" => with!(args, |id: String, queue: String| say(self.host().empty_queue(&id, &queue)?)),
@@ -250,6 +262,11 @@ impl Core {
         }
     }
 
+    fn container_troubles(&self) -> BTreeMap<String, String> {
+        let host = self.host();
+        self.registry.all().into_iter().filter_map(|e| Some((host.container_trouble(&e.id)?, e.id))).map(|(why, id)| (id, why)).collect()
+    }
+
     /// Saves app.json, unless someone else changed it since `base` was read.
     fn write(&self, id: &str, base: &str, text: &str) -> Answer<()> {
         if let Some(problem) = apps::check(id, text) {
@@ -277,7 +294,8 @@ impl Core {
                 for file in fs::read_dir(&folder).into_iter().flatten().flatten() {
                     let name = file.file_name().to_string_lossy().into_owned();
                     bytes += file.metadata().map_or(0, |m| m.len());
-                    count += usize::from(name.ends_with(".sqlite") && name != "metadata.sqlite");
+                    // What loaded code keeps in an object is in files beside it, with a number: `<object>.1.sqlite`.
+                    count += usize::from(name.strip_suffix(".sqlite").is_some_and(|object| object != "metadata" && !object.contains('.')));
                 }
                 all.push(Stored { name: class.clone(), kind: "object", worker: Some(worker.clone()), count, bytes, folder });
             }

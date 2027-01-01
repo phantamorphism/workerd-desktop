@@ -8,6 +8,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use crate::config::{Access, Added, App, Assets, Binding, Bucket, Gives, Network};
+use crate::engine::{self, Gate};
 
 /// Where the environment carries a secret to workerd.
 pub fn secret_variable(name: &str) -> String {
@@ -90,9 +91,13 @@ pub(crate) fn worker(app: &App, dir: &Path, name: &str, out: &Path, esbuild: &Pa
 pub(crate) const CONFIG: &str = "workerd.capnp";
 
 /// Writes the workers and the workerd config into `out`, and returns the config's path.
-pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path, within: Option<&Path>) -> Result<PathBuf, String> {
+/// `gate` is where workerd finds the container engine. Without one the workers are only tried out.
+pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path, within: Option<&Path>, gate: Option<&Gate>) -> Result<PathBuf, String> {
     let io = |e: std::io::Error| format!("{}: {e}", out.display());
     fs::create_dir_all(out).map_err(io)?;
+    for i in app.images() {
+        engine::places(&i, dir, within)?;
+    }
     for (name, _) in app.workers.iter().filter(|(_, w)| !w.main.is_empty()) {
         worker(app, dir, name, &out.join(format!("{name}.js")), esbuild, within)?;
     }
@@ -104,7 +109,7 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path, within: Option<&
     fs::write(out.join(".queues.js"), include_str!("../../../packages/sdk/queues.desktop.js")).map_err(io)?;
     fs::write(out.join(".jobs.js"), include_str!("../../../packages/sdk/jobs.desktop.js")).map_err(io)?;
     let file = out.join(CONFIG);
-    fs::write(&file, config(app, dir)?).map_err(io)?;
+    fs::write(&file, config(app, dir, gate)?).map_err(io)?;
     Ok(file)
 }
 
@@ -228,7 +233,7 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
 const SIGNALS: &str = "enable_abortsignal_rpc";
 
 /// The workerd config. Addresses and folders are left out: they are given when workerd starts.
-fn config(app: &App, dir: &Path) -> Result<String, String> {
+fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> {
     let date = quote(&app.compatibility_date);
     let mut s = String::from("# Made from app.json. Changes here are lost.\nusing Workerd = import \"/workerd/workerd.capnp\";\n\n");
     s += "const config :Workerd.Config = (\n  services = [\n";
@@ -267,11 +272,27 @@ fn config(app: &App, dir: &Path) -> Result<String, String> {
         }
         writeln!(s, "      ],").unwrap();
         if !w.objects.is_empty() {
-            let spaces = w.objects.keys().map(|class| {
-                format!("(className = {}, uniqueKey = {}, enableSql = true)", quote(class), quote(&app.storage_key(name, class)))
+            let spaces = w.objects.iter().map(|(class, o)| {
+                let container = o.container.as_ref().map_or(String::new(), |c| {
+                    let tag = |image| quote(&engine::tag(&app.id, name, class, image));
+                    let images = c.images.keys().map(|i| format!("(name = {}, image = {})", quote(i), tag(Some(i))));
+                    let usual = c.image.as_ref().map_or(String::new(), |_| format!("imageName = {}, ", tag(None)));
+                    format!(", container = ({usual}images = {})", list(images))
+                });
+                format!("(className = {}, uniqueKey = {}, enableSql = true{container})", quote(class), quote(&app.storage_key(name, class)))
             });
             writeln!(s, "      durableObjectNamespaces = {},", list(spaces)).unwrap();
             writeln!(s, "      durableObjectStorage = (localDisk = \"objects\"),").unwrap();
+            if let Some(Gate { socket, session }) = gate.filter(|_| w.objects.values().any(|o| o.container.is_some())) {
+                writeln!(
+                    s,
+                    "      containerEngine = (localDocker = (socketPath = {}, sessionId = {}, containerEgressInterceptorImage = {})),",
+                    quote(&format!("unix:{}", socket.display())),
+                    quote(session),
+                    quote(engine::SIDECAR),
+                )
+                .unwrap();
+            }
         }
         let network = match w.network {
             Network::Public => "internet",

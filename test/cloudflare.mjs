@@ -54,6 +54,11 @@ try {
   const clock = make("clock", "test/clock"), read = (f) => JSON.parse(readFileSync(join(clock.out, f)));
   check("schedules are Cron Triggers", read("dev-example-clock.jsonc").triggers.crons.join() === "* * * * *,0 0 1 1 *" && read("dev-example-clock-late.jsonc").triggers.crons.join() === "30 2 * * *" && clock.said.includes("Cron Triggers"));
   check("and pass a dry run", deploys(clock));
+  const boxes = make("containers"), agent = make("agent", "test/agent"), config = (p, f) => JSON.parse(readFileSync(join(p.out, f)));
+  const one = config(boxes, "dev-example-boxes.jsonc"), many = config(agent, "dev-example-agent.jsonc");
+  check("containers are Cloudflare's, by name or with one image", one.containers[0].images.base.dockerfile.endsWith("Dockerfile") && many.containers.find((c) => c.class_name === "Agent")?.image.endsWith("Dockerfile"), JSON.stringify([one.containers, many.containers]));
+  const docker = spawnSync("docker", ["info"]).status === 0;
+  check(docker ? "and pass a dry run" : "their dry run needs Docker, and waits", !docker || (deploys(boxes) && deploys(agent)));
   const b = await dev(bucket, 8851, "dev-example-bucket.jsonc");
   stops.push(b.stop);
   const wrong = await buckets(b.origin);
@@ -77,6 +82,14 @@ try {
   const served = await site(s.origin), want = JSON.parse(readFileSync("test/site/expected.json"));
   const differs = Object.keys(want).filter((k) => !isDeepStrictEqual(served[k], want[k]));
   check("and they're served the same there", differs.length === 0, differs.map((k) => `${k} is ${JSON.stringify(served[k])}`).join("\n"));
+
+  const loader = make("loader", "test/loader");
+  check("an app that loads code passes a dry run, and it says what that needs", deploys(loader) && loader.said.includes("needs a paid Workers plan"));
+  const l = await dev(loader, 8891, "dev-example-loader.jsonc");
+  stops.push(l.stop);
+  const calls = await (await fetch(`${l.origin}/calls`)).json(), known = JSON.parse(readFileSync("test/loader/expected.json"));
+  const unlike = Object.keys(known).filter((k) => !isDeepStrictEqual(calls[k], known[k]));
+  check("and loads it the same there", unlike.length === 0, unlike.map((k) => `${k} is ${JSON.stringify(calls[k])}`).join("\n"));
 
   const job = make("job", "test/job");
   check("it says that jobs don't run there", job.said.includes("create() and get() throw"));
