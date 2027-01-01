@@ -295,7 +295,8 @@ the clone, or install Cell from npm for good and not with `npx`.
 ## Backups
 
 Cell can keep copies of every app's data in another folder, such as one on an external disk or a server, or in a bucket
-on S3 or R2. Apps need to do nothing for it. It's off until you say where:
+on S3 or R2. Apps need to do nothing for it. It's off until you say where, in **Settings**. Each app has a
+**Backups** tab with the ones there are, and there you put one back. Or in a terminal:
 
 ```sh
 cell backup --to /Volumes/Disk/cell    # from now on, and once right away. `--to off` ends it

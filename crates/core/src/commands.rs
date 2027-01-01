@@ -159,6 +159,8 @@ impl Core {
             // --- Backups ---
             "backup_settings" => say(store.get().backup),
             "set_backup" => with!(args, |backup: Backup, keys: Option<Given>| say(self.set_backup(backup, keys)?)),
+            // How each app's went, which needs no look at the place.
+            "backup_state" => say(self.backup_state()),
             "backups" => with!(args, |id: String| say(self.backups_of(&id)?)),
             "back_up" => with!(args, |id: String| say(self.back_up(&id, Why::Asked)?)),
             // For whoever is about to change something that every app's data depends on, such as Cell itself.
