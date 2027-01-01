@@ -93,6 +93,9 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     if app.workers.values().any(|w| w.network != Network::Public) {
         notes.push("\"network\" in app.json doesn't hold there: every Worker can reach the internet.".into());
     }
+    if app.workers.values().any(|w| !w.schedules.is_empty()) {
+        notes.push("Schedules are Cron Triggers, at the same times. \"missed\" in app.json means nothing there.".into());
+    }
     if app.access == Access::Windows {
         notes.push("On the desktop only the app's own windows can call it. There, anyone with its address can, unless you put something like Cloudflare Access in front.".into());
     }
@@ -171,6 +174,8 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
     set("durable_objects", json!({ "bindings": objects }), objects.is_empty());
     let exports: BTreeMap<_, _> = w.objects.keys().map(|c| (c, json!({ "type": "durable-object", "storage": "sqlite" }))).collect();
     set("exports", json!(exports), exports.is_empty());
+    let crons: Vec<_> = w.schedules.iter().map(|s| &s.cron).collect();
+    set("triggers", json!({ "crons": crons }), crons.is_empty());
     set("r2_buckets", json!(buckets), buckets.is_empty());
     set("services", json!(services), services.is_empty());
     // Also when there are none: without the list, `wrangler dev` gives every Worker all of .dev.vars.

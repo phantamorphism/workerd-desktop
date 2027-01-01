@@ -150,7 +150,44 @@ it can reach before it's in.
 - **`access`:** by default only the app's own windows can call it. `"local"` lets in anything on this
   computer, and whoever `--listen` lets in. `port` fixes the port.
 
+- **`schedules`:** when to call a worker's `scheduled()`. See [On a schedule](#on-a-schedule).
+
 `app.schema.json` describes every field. Point `$schema` at it for completion in an editor.
+
+## On a schedule
+
+A worker with `schedules` has its `scheduled()` called at those times, as with Cron Triggers on Cloudflare:
+
+```json
+"web": { "main": "src/web.ts", "schedules": [{ "cron": "0 * * * *" }, { "cron": "0 3 * * *", "missed": "skip" }] }
+```
+
+- **`cron`** is minute, hour, day of the month, month and weekday, in UTC and as Cloudflare reads them: weekdays
+  are 1 to 7 from Sunday, or `mon`.
+- **Missed runs:** when the app was off or the computer slept, it runs once as soon as it's back, for the last of
+  the times that it missed. `"missed": "skip"` waits for the next one.
+- **A run that fails** is tried again after 2 seconds, then 4, and so on, six times at most and never past the next
+  one. `controller.noRetry()` stops that. Runs of one schedule never overlap, and each has 15 minutes.
+- **The app's settings** show under **Workers** when each one runs next, when it last did and whether that failed,
+  with a button to run it now.
+
+For one thing at one time, an object's [alarm](https://developers.cloudflare.com/durable-objects/api/alarms/) works
+here too, also when its time came while the app was off. After a computer slept, an alarm can be late by as long as
+it slept. A schedule isn't.
+
+## From when you log in
+
+**Start when I log in**, in Cell's settings under **In the background**, is off until you turn it on. Cell then
+starts with no window and no port for a browser, and the apps that ran last start with it. `cell` opens the window
+on it, and Quit or `cell stop` ends it until the next time. On a Mac that's a launch agent, which also shows under
+Login Items in System Settings, and on Linux a systemd unit of your user's. It starts what you have now, so keep
+the clone, or install Cell from npm for good and not with `npx`.
+
+## When an app falls over
+
+It starts again by itself after a second. If that keeps happening, each pause is twice the one before, up to five
+minutes, until it has stayed up for that long. Its log has the reason. **Stop** ends it, and **Start now** needs no
+wait.
 
 ## Files in a bucket
 
@@ -279,6 +316,7 @@ and with the same bundled code, and prints the commands to try and deploy them. 
 
 - **Native services** don't run there. A service's `cloudflare` names a worker that takes its place,
   like `examples/notes/src/vault.cloudflare.ts`.
+- **Schedules** are Cron Triggers. A run that's missed there stays missed.
 - **Secrets** are Worker secrets with the same names in `env`.
 - **Buckets** are R2 buckets, with the app's id before their name. Make them before the first deploy: the
   commands to do that are printed too.

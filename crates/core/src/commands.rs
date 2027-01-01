@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::apps::{self, Listed};
 use crate::settings::{self, Settings};
-use crate::{Answer, Core, logs, market, replace, template};
+use crate::{Answer, Core, login, logs, market, replace, template};
 
 pub enum Reply {
     Json(Value),
@@ -36,6 +36,7 @@ struct Shown {
     workerd_version: String,
     pid: u32,
     address: Option<String>,
+    login: login::Shown,
 }
 
 #[derive(Serialize)]
@@ -121,6 +122,14 @@ impl Core {
             "logs" => with!(args, |id: String| say(self.host().logs(&id))),
             "memory" => say(self.host().memory()),
             "storage" => with!(args, |id: String| say(self.stored(&id)?)),
+            "schedules" => with!(args, |id: String| {
+                let dir = registry.find(&id)?.dir;
+                let host = self.host();
+                // What runs is what it started with. The file may have changed since.
+                let app = if self.is_up(&id) { host.app(&id).map(|a| (*a).clone()) } else { App::load(&dir).ok() };
+                say(app.map(|a| host.schedules(&a)).unwrap_or_default())
+            }),
+            "run_schedule" => with!(args, |id: String, worker: String, cron: String| say(self.host().run_schedule(&id, &worker, &cron)?)),
             // The workerd config that the app last started with.
             "generated" => with!(args, |id: String| {
                 registry.find(&id)?;
@@ -146,6 +155,7 @@ impl Core {
                 self.follow();
                 say(())
             }),
+            "start_at_login" => with!(args, |on: bool| say(self.login.set(on)?)),
             // Whether the sidebar is folded to a strip. Apart from the other settings, since those take a while
             // to read, and the page needs this one before it draws.
             "folded" => say(store.get().folded),
@@ -254,6 +264,7 @@ impl Core {
             workerd_version: version.unwrap_or_default(),
             pid: std::process::id(),
             address: self.hello().address,
+            login: self.login.show(),
         }
     }
 

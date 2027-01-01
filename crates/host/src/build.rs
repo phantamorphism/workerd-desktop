@@ -167,12 +167,13 @@ fn config(app: &App) -> String {
         s += "    )),\n";
     }
     // The host's own workers. App workers can't reach them except through the bindings above.
-    let mut host = |name: &str, script: &str, bindings: Vec<String>| {
+    let mut host = |name: &str, script: &str, flags: &[&str], bindings: Vec<String>| {
         writeln!(
             s,
             "    (name = {}, worker = (\n      modules = [(name = {script}, esModule = embed {script})],\n      \
-             compatibilityDate = \"2026-12-01\",\n      bindings = {},\n    )),",
+             compatibilityDate = \"2026-12-01\",\n      compatibilityFlags = {},\n      bindings = {},\n    )),",
             quote(name),
+            list(flags.iter().map(|f| quote(f))),
             list(bindings),
             script = quote(script),
         )
@@ -186,19 +187,21 @@ fn config(app: &App) -> String {
     }
     gate.extend(app.callable().iter().map(|w| service(&format!("call/{w}"), &format!("worker/{w}"))));
     gate.extend(app.kinds.values().filter_map(|k| k.bucket.as_ref()).map(|b| service(&format!("call/{}", bucket_call(b)), &format!("host/files/{b}"))));
-    host("gate", ".gate.js", gate);
+    gate.extend(app.handlers().iter().map(|w| service(&format!("on/{w}"), &format!("worker/{w}"))));
+    // Only with this can one worker call another's scheduled().
+    host("gate", ".gate.js", if app.handlers().is_empty() { &[] } else { &["service_binding_extra_handlers"] }, gate);
     let added = app.added();
     for a in added.iter().map(|(a, _)| a).collect::<std::collections::BTreeSet<_>>() {
-        host(&format!("host/added/{}", at(a)), ".added.js", vec![service("HOST", "host"), text("AT", &at(a))]);
+        host(&format!("host/added/{}", at(a)), ".added.js", &[], vec![service("HOST", "host"), text("AT", &at(a))]);
     }
     if app.uses_windows() {
-        host("host/windows", ".windows.js", vec![service("HOST", "host")]);
+        host("host/windows", ".windows.js", &[], vec![service("HOST", "host")]);
     }
     for point in app.points() {
-        host(&format!("host/extensions/{point}"), ".extensions.js", vec![service("HOST", "host"), text("POINT", point)]);
+        host(&format!("host/extensions/{point}"), ".extensions.js", &[], vec![service("HOST", "host"), text("POINT", point)]);
     }
     for what in app.uses() {
-        host(&format!("host/offered/{what}"), ".offered.js", vec![service("HOST", "host"), text("NAME", what)]);
+        host(&format!("host/offered/{what}"), ".offered.js", &[], vec![service("HOST", "host"), text("NAME", what)]);
     }
     if app.calls_host() {
         s += "    (name = \"host\", external = (http = ())),\n";

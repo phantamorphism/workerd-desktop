@@ -52,7 +52,7 @@ pub(crate) struct Spec {
     pub services: BTreeMap<String, Vec<String>>,
     pub has_objects: bool,
     pub has_buckets: bool,
-    /// For workerd's R2, which is new and wants this said.
+    /// For what workerd calls experimental: its R2, and one worker calling another's `scheduled()`.
     pub experimental: bool,
     pub env: BTreeMap<String, String>,
 }
@@ -171,14 +171,45 @@ fn write_holder(mut file: &File, pid: Option<u32>, sockets: &Path) -> io::Result
     write!(file, "{}", sockets.display())
 }
 
+/// Picks what's for people out of all that workerd says: its warnings and errors, and from what it says only for
+/// information, the errors that workers didn't catch.
+#[derive(Default)]
+struct Errors {
+    /// Whether the lines up to the next message belong to one that's left out.
+    skips: bool,
+}
+
+impl Errors {
+    fn pick(&mut self, line: String) -> Option<String> {
+        // Messages start with the place in workerd's source, like workerd/io/worker.c++:3213: info: ...
+        let (place, rest) = line.split_once(": ").unwrap_or_default();
+        let starts = place.rsplit_once(':').is_some_and(|(file, n)| file.contains(".c++") && n.parse::<u32>().is_ok());
+        if !starts {
+            // The rest of a message that's left out is where in workerd it was.
+            self.skips &= ["stack: ", "details: "].iter().any(|s| line.starts_with(s));
+            return (!self.skips).then_some(line);
+        }
+        self.skips = rest.starts_with("info: ");
+        if !self.skips {
+            return Some(line);
+        }
+        let error = rest.strip_prefix("info: uncaught exception; source = ")?.split_once("; stack = ")?.1.to_owned();
+        self.skips = false;
+        Some(format!("Uncaught {error}"))
+    }
+}
+
 fn forward(id: &str, source: &str, from: impl Read + Send + 'static, last: Option<Arc<Mutex<Vec<String>>>>) -> thread::JoinHandle<()> {
     let (id, source) = (id.to_owned(), source.to_owned());
+    // Only workerd's own messages are kept for when it ends.
+    let mut errors = last.is_some().then(Errors::default);
     thread::spawn(move || {
         let mut from = BufReader::new(from);
         let mut bytes = Vec::new();
         while matches!(from.read_until(b'\n', &mut bytes), Ok(n) if n > 0) {
             let line = String::from_utf8_lossy(&bytes).trim_end().to_owned();
             bytes.clear();
+            let Some(line) = errors.as_mut().map_or(Some(line.clone()), |e| e.pick(line)) else { continue };
             if let Some(last) = &last {
                 let mut last = last.lock().unwrap();
                 if last.len() == 8 {
@@ -243,6 +274,8 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
 
     let mut cmd = Command::new(&spec.workerd);
     cmd.arg("serve");
+    // Without this, an error that a worker doesn't catch is known to nobody. `Errors` leaves out the rest.
+    cmd.arg("--verbose");
     if spec.config.extension().is_some_and(|e| e == "bin") {
         cmd.arg("-b");
     }
@@ -396,4 +429,21 @@ pub(crate) fn supervise(state: &Path, sockets: &Path) -> io::Result<()> {
         let _ = thread.join();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worker_s_error_is_told_and_workerd_s_own_talk_is_not() {
+        let mut errors = Errors::default();
+        let said = "workerd/io/worker.c++:3213: info: uncaught exception; source = Uncaught (in promise); stack = Error: no\n    at Object.scheduled (file:///bundle/web.js:32:52)\n\
+            workerd/io/io-context.c++:739: info: uncaught exception; exception = workerd/jsg/value.h:1503: failed: jsg.Error: no\ndetails: 0xe8\nstack: /x/workerd@51d01b0\n\
+            Did you remember to export a scheduled() function?\nkj/async-io.c++:12: error: broken\nstack: /x/workerd@1";
+        let told: Vec<_> = said.lines().filter_map(|l| errors.pick(l.to_owned())).collect();
+        assert_eq!(told, [
+            "Uncaught Error: no", "    at Object.scheduled (file:///bundle/web.js:32:52)", "Did you remember to export a scheduled() function?", "kj/async-io.c++:12: error: broken", "stack: /x/workerd@1",
+        ]);
+    }
 }

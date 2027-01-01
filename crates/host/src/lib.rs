@@ -13,8 +13,10 @@
 
 mod build;
 mod calls;
+mod clock;
 pub mod cloudflare;
 pub mod config;
+mod cron;
 pub mod http;
 pub mod package;
 pub mod secrets;
@@ -30,6 +32,7 @@ use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use std::{env, thread};
@@ -40,6 +43,8 @@ use serde_json::{Value, json};
 use calls::Route;
 use config::Gives;
 pub use calls::WindowCall;
+use clock::{Clock, Run};
+pub use clock::{Ran, Shown as Schedule};
 pub use config::App;
 pub use supervisor::touch;
 use supervisor::{Order, Report, Spec};
@@ -47,6 +52,13 @@ use supervisor::{Order, Report, Spec};
 const SUPERVISE: &str = "--cell-host-supervise";
 const START: Duration = Duration::from_secs(30);
 const LOG_LINES: usize = 2000;
+/// The longest pause before an app that fell over starts again. The first is a second, and each one after it is
+/// twice the one before, until the app has stayed up for as long as this.
+const LONGEST_PAUSE: Duration = Duration::from_secs(5 * 60);
+/// How long a worker has for one scheduled run, as on Cloudflare.
+const RUN: Duration = Duration::from_secs(15 * 60);
+/// How often to look at the time when nothing is due. A computer that wakes up is noticed within this.
+const LOOK: Duration = Duration::from_secs(30);
 
 /// Call this first in `main`. In the supervisor process it doesn't return.
 pub fn init() {
@@ -105,7 +117,18 @@ pub enum Status {
     Starting,
     Running { pid: u32, port: u16 },
     Stopping,
-    Failed { reason: String },
+    Failed {
+        reason: String,
+        /// When it starts again by itself, in milliseconds since 1970.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        again: Option<i64>,
+    },
+}
+
+impl Status {
+    fn failed(reason: String) -> Self {
+        Self::Failed { reason, again: None }
+    }
 }
 
 /// Where an app's window is, in a program that shows many apps in one window of its own.
@@ -131,6 +154,8 @@ pub struct LogLine {
 pub enum Event {
     Status { id: String, status: Status },
     Log { id: String, line: LogLine },
+    /// A scheduled run of this app started or ended.
+    Schedules { id: String },
 }
 
 #[derive(Default)]
@@ -143,6 +168,13 @@ struct Running {
     session: Option<String>,
     logs: VecDeque<LogLine>,
     lines: u64,
+    /// Where it last started from: its folder, and the one with its programs if it's a published app.
+    from: Option<(PathBuf, Option<PathBuf>)>,
+    /// Counts starts and stops, so that whoever waits to start it again can tell that someone else did something.
+    turn: u64,
+    up_since: Option<Instant>,
+    /// How often in a row it fell over.
+    falls: u32,
 }
 
 struct Inner {
@@ -151,6 +183,13 @@ struct Inner {
     orders: Mutex<Option<ChildStdin>>,
     on_event: Box<dyn Fn(Event) + Send + Sync>,
     windows: OnceLock<Box<WindowHandler>>,
+    clock: Clock,
+    /// Wakes the thread that looks at the clock.
+    look: (Mutex<bool>, Condvar),
+    closing: AtomicBool,
+    tools: Tools,
+    state: PathBuf,
+    socket: PathBuf,
 }
 
 type WindowHandler = dyn Fn(&App, WindowCall) -> Result<Value, String> + Send + Sync;
@@ -159,9 +198,6 @@ type WindowHandler = dyn Fn(&App, WindowCall) -> Result<Value, String> + Send + 
 pub struct Host {
     inner: Arc<Inner>,
     supervisor: Mutex<Child>,
-    tools: Tools,
-    state: PathBuf,
-    socket: PathBuf,
 }
 
 /// 256 random bits, as text.
@@ -189,10 +225,11 @@ fn choose_port(state: &Path, fixed: Option<u16>) -> Result<u16, String> {
     Ok(last.filter(|&p| p != 0 && free(p)).unwrap_or(0))
 }
 
-fn get(port: u16, path: &str) -> std::io::Result<(u16, String)> {
+/// Asks an app's gate for something, with the session once there is one.
+fn get(port: u16, path: &str, session: &str, patience: Duration) -> std::io::Result<(u16, String)> {
     let mut s = TcpStream::connect(("127.0.0.1", port))?;
-    s.set_read_timeout(Some(Duration::from_secs(10)))?;
-    write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")?;
+    s.set_read_timeout(Some(patience))?;
+    write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nhost-session: {session}\r\nConnection: close\r\n\r\n")?;
     let mut answer = String::new();
     s.read_to_string(&mut answer)?;
     let status = answer.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -239,7 +276,7 @@ impl Inner {
             let app = apps.entry(id.to_owned()).or_default();
             (app.pid, std::mem::take(&mut app.token))
         };
-        match get(port, &format!("/.host/session?token={token}")) {
+        match get(port, &format!("/.host/session?token={token}"), "", Duration::from_secs(10)) {
             Ok((200, session)) => self.apps().get_mut(id).unwrap().session = Some(session),
             other => {
                 let _ = self.order(&Order::Stop { id: id.to_owned() });
@@ -247,9 +284,115 @@ impl Inner {
             }
         }
         // It may have been told to stop meanwhile.
-        if self.apps()[id].status == Some(Status::Starting) {
-            self.set(id, Status::Running { pid, port });
+        let app = {
+            let mut apps = self.apps();
+            let it = apps.get_mut(id).unwrap();
+            if it.status != Some(Status::Starting) {
+                return;
+            }
+            it.up_since = Some(Instant::now());
+            it.app.clone()
+        };
+        if let Some(app) = app {
+            self.clock.follow(&app, &self.state.join(id), clock::now());
         }
+        self.set(id, Status::Running { pid, port });
+        self.look();
+    }
+
+    fn look(&self) {
+        *self.look.0.lock().unwrap() = true;
+        self.look.1.notify_all();
+    }
+
+    /// Starts what the clock says, until the host closes.
+    fn watch_clock(self: &Arc<Self>) {
+        while !self.closing.load(Ordering::SeqCst) {
+            let now = clock::now();
+            let (runs, wake) = self.clock.due(now);
+            for run in runs {
+                self.carry_out(run);
+            }
+            let left = Duration::from_millis(wake.saturating_sub(clock::now()).max(0) as u64).min(LOOK);
+            let told = self.look.0.lock().unwrap();
+            let (mut told, _) = self.look.1.wait_timeout_while(told, left, |told| !*told).unwrap();
+            *told = false;
+        }
+    }
+
+    /// Calls a worker's `scheduled()`, in a thread of its own.
+    fn carry_out(self: &Arc<Self>, run: Run) {
+        let inner = self.clone();
+        thread::spawn(move || {
+            (inner.on_event)(Event::Schedules { id: run.app.clone() });
+            let (failed, again) = inner.scheduled(&run);
+            let why = failed.clone();
+            let again = inner.clock.ended(&run, clock::now(), failed, again);
+            if let Some(why) = why {
+                let next = again.map_or(String::new(), |ms| format!(". It's tried again in {} s", ms / 1000));
+                inner.log(&run.app, "host", format!("the schedule {} of {} failed: {why}{next}", run.cron, run.worker));
+            }
+            (inner.on_event)(Event::Schedules { id: run.app.clone() });
+            inner.look();
+        });
+    }
+
+    /// Why a run failed, if it did, and whether the worker lets it be tried again.
+    fn scheduled(&self, run: &Run) -> (Option<String>, bool) {
+        let to = match self.apps().get(&run.app) {
+            Some(Running { status: Some(Status::Running { port, .. }), session: Some(session), .. }) => (*port, session.clone()),
+            _ => return (Some("the app isn't running".into()), true),
+        };
+        let path = format!("/.host/scheduled?worker={}&cron={}&time={}", run.worker, encode(&run.cron), run.scheduled);
+        match get(to.0, &path, &to.1, RUN) {
+            Ok((200, said)) => {
+                let said: Value = serde_json::from_str(&said).unwrap_or_default();
+                let failed = (said["outcome"] != "ok").then(|| match said["outcome"].as_str() {
+                    Some("exception") | None => "the worker threw an error".into(),
+                    Some(other) => other.to_owned(),
+                });
+                (failed, said["noRetry"] != true)
+            }
+            Ok((_, why)) => (Some(why), true),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => (Some("it took longer than 15 minutes".into()), true),
+            Err(_) => (Some("the app stopped".into()), true),
+        }
+    }
+
+    /// Starts an app again that fell over, after a pause.
+    fn start_again(self: &Arc<Self>, id: String, reason: String) {
+        let (turn, pause) = {
+            let mut apps = self.apps();
+            let app = apps.entry(id.clone()).or_default();
+            if app.up_since.take().is_some_and(|since| since.elapsed() >= LONGEST_PAUSE) {
+                app.falls = 0;
+            }
+            let pause = Duration::from_secs(1 << app.falls.min(20)).min(LONGEST_PAUSE);
+            app.falls += 1;
+            (app.turn, pause)
+        };
+        self.set(&id, Status::Failed { reason, again: Some(clock::now() + pause.as_millis() as i64) });
+        self.log(&id, "host", format!("it starts again in {} s", pause.as_secs()));
+        let inner = self.clone();
+        thread::spawn(move || {
+            let end = Instant::now() + pause;
+            let ours = |inner: &Self, turn| !inner.closing.load(Ordering::SeqCst) && inner.apps()[&id].turn == turn;
+            let mut apps = inner.apps();
+            while let Some(left) = end.checked_duration_since(Instant::now()) {
+                if apps[&id].turn != turn || inner.closing.load(Ordering::SeqCst) {
+                    return;
+                }
+                apps = inner.changed.wait_timeout(apps, left).unwrap().0;
+            }
+            let from = apps[&id].from.clone();
+            drop(apps);
+            let Some((dir, programs)) = from.filter(|_| ours(&inner, turn)) else { return };
+            if let Err(reason) = inner.run(&dir, programs.as_deref())
+                && ours(&inner, turn + 1)
+            {
+                inner.start_again(id, reason);
+            }
+        });
     }
 
     /// The running app that a process is.
@@ -326,6 +469,113 @@ impl Inner {
         }
     }
 
+    /// Starts an app because someone asked for it.
+    fn start(&self, dir: &Path, programs: Option<&Path>) -> Result<String, String> {
+        let id = self.run(dir, programs)?;
+        self.apps().get_mut(&id).unwrap().falls = 0;
+        Ok(id)
+    }
+
+    fn run(&self, dir: &Path, programs: Option<&Path>) -> Result<String, String> {
+        let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+        let app = App::load(&dir)?;
+        let id = app.id.clone();
+        {
+            let mut apps = self.apps();
+            let running = apps.entry(id.clone()).or_default();
+            if matches!(running.status, Some(Status::Starting | Status::Running { .. } | Status::Stopping)) {
+                return Err(format!("{id} is already running"));
+            }
+            running.status = Some(Status::Starting);
+            running.turn += 1;
+            running.from = Some((dir.clone(), programs.map(Path::to_owned)));
+            running.app = Some(Arc::new(app.clone()));
+        }
+        self.set(&id, Status::Starting);
+        let spec = self.prepare(&app, &dir, programs).and_then(|spec| self.order(&Order::Start(Box::new(spec))));
+        if let Err(reason) = spec {
+            self.log(&id, "host", reason.clone());
+            self.set(&id, Status::failed(reason.clone()));
+            return Err(reason);
+        }
+        match self.wait(&id, START, |s| *s != Status::Starting) {
+            Some(Status::Running { .. }) => Ok(id),
+            Some(Status::Failed { reason, .. }) => Err(reason),
+            Some(_) => Err("it was stopped while starting".into()),
+            None => {
+                self.stop(&id);
+                Err("it didn't start in time".into())
+            }
+        }
+    }
+
+    fn prepare(&self, app: &App, dir: &Path, programs: Option<&Path>) -> Result<Spec, String> {
+        let state = self.state.join(&app.id);
+        let mut services: std::collections::BTreeMap<_, _> = app.services.iter().map(|(name, s)| (name.clone(), s.command.clone())).collect();
+        let config = match programs {
+            None => build::build(app, dir, &state.join("build"), &self.tools.esbuild)?,
+            Some(programs) => {
+                fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
+                for command in services.values_mut() {
+                    command[0] = programs.join(&command[0]).to_string_lossy().into_owned();
+                }
+                dir.join(package::BUILD).join(build::CONFIG)
+            }
+        };
+        let token = random_hex()?;
+        let mut vars = std::collections::BTreeMap::new();
+        for name in app.secrets() {
+            let value = secrets::get(&app.id, &name).map_err(|e| {
+                // Which one it was is for the app's own log.
+                self.log(&app.id, "host", e);
+                "its secrets can't be read. Its log says why"
+            })?;
+            match value {
+                Some(value) => drop(vars.insert(build::secret_variable(&name), value)),
+                None => self.log(&app.id, "host", format!("the secret {name} isn't set, so workers get null for it")),
+            }
+        }
+        vars.insert("HOST_TOKEN".into(), token.clone());
+        self.apps().get_mut(&app.id).unwrap().token = token;
+        Ok(Spec {
+            id: app.id.clone(),
+            workerd: self.tools.workerd.clone(),
+            config,
+            port: choose_port(&state, app.port)?,
+            state,
+            sockets: socket_dir()?,
+            host: app.calls_host().then(|| self.socket.clone()),
+            cwd: dir.to_owned(),
+            services,
+            has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
+            has_buckets: !app.buckets().is_empty(),
+            experimental: !app.buckets().is_empty() || !app.handlers().is_empty() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
+            env: vars,
+        })
+    }
+
+    fn stop(&self, id: &str) {
+        {
+            let mut apps = self.apps();
+            let Some(app) = apps.get_mut(id) else { return };
+            app.turn += 1;
+            app.falls = 0;
+            match app.status {
+                Some(Status::Starting | Status::Running { .. } | Status::Stopping) => {}
+                // It was about to start again by itself.
+                Some(Status::Failed { again: Some(_), .. }) => {
+                    drop(apps);
+                    return self.set(id, Status::Stopped);
+                }
+                _ => return,
+            }
+        }
+        self.set(id, Status::Stopping);
+        if self.order(&Order::Stop { id: id.to_owned() }).is_ok() {
+            self.wait(id, START, |s| matches!(s, Status::Stopped | Status::Failed { .. }));
+        }
+    }
+
     fn report(self: &Arc<Self>, report: Report, state: &Path) {
         match report {
             Report::Started { id, pid } => self.apps().entry(id).or_default().pid = pid,
@@ -336,12 +586,17 @@ impl Inner {
             }
             Report::Log { id, source, line } => self.log(&id, &source, line),
             Report::Stopped { id, reason } => {
-                {
+                let was_up = {
                     let mut apps = self.apps();
                     let app = apps.entry(id.clone()).or_default();
                     (app.session, app.pid) = (None, 0);
+                    matches!(app.status, Some(Status::Running { .. }))
+                };
+                self.clock.leave(&id);
+                match reason {
+                    Some(reason) if was_up && !self.closing.load(Ordering::SeqCst) => self.start_again(id, reason),
+                    reason => self.set(&id, reason.map_or(Status::Stopped, Status::failed)),
                 }
-                self.set(&id, reason.map_or(Status::Stopped, |reason| Status::Failed { reason }));
             }
         }
     }
@@ -434,7 +689,15 @@ impl Host {
             orders: Mutex::new(supervisor.stdin.take()),
             on_event: Box::new(on_event),
             windows: OnceLock::new(),
+            clock: Clock::default(),
+            look: (Mutex::new(false), Condvar::new()),
+            closing: AtomicBool::new(false),
+            tools,
+            state: state.clone(),
+            socket,
         });
+        let watches = inner.clone();
+        thread::spawn(move || watches.watch_clock());
         calls::serve(listener, inner.clone());
         let (to, at) = (inner.clone(), state.clone());
         thread::spawn(move || {
@@ -444,7 +707,7 @@ impl Host {
                 }
             }
         });
-        Ok(Self { inner, supervisor: Mutex::new(supervisor), tools, state, socket })
+        Ok(Self { inner, supervisor: Mutex::new(supervisor) })
     }
 
     /// Says who carries out what workers ask of their app's windows. Only the first call counts.
@@ -459,99 +722,29 @@ impl Host {
 
     /// Builds the app in `dir`, starts it and waits until it answers. Gives back its id.
     pub fn start(&self, dir: &Path) -> Result<String, String> {
-        self.run(dir, None)
+        self.inner.start(dir, None)
     }
 
     /// Starts a published app: what `package::write` made, with its native programs in `programs`.
     pub fn start_published(&self, dir: &Path, programs: &Path) -> Result<String, String> {
-        self.run(dir, Some(programs))
-    }
-
-    fn run(&self, dir: &Path, programs: Option<&Path>) -> Result<String, String> {
-        let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
-        let app = App::load(&dir)?;
-        let id = app.id.clone();
-        {
-            let mut apps = self.inner.apps();
-            let running = apps.entry(id.clone()).or_default();
-            if matches!(running.status, Some(Status::Starting | Status::Running { .. } | Status::Stopping)) {
-                return Err(format!("{id} is already running"));
-            }
-            running.status = Some(Status::Starting);
-            running.app = Some(Arc::new(app.clone()));
-        }
-        self.inner.set(&id, Status::Starting);
-        let spec = self.prepare(&app, &dir, programs).and_then(|spec| self.inner.order(&Order::Start(Box::new(spec))));
-        if let Err(reason) = spec {
-            self.inner.log(&id, "host", reason.clone());
-            self.inner.set(&id, Status::Failed { reason: reason.clone() });
-            return Err(reason);
-        }
-        match self.inner.wait(&id, START, |s| *s != Status::Starting) {
-            Some(Status::Running { .. }) => Ok(id),
-            Some(Status::Failed { reason }) => Err(reason),
-            Some(_) => Err("it was stopped while starting".into()),
-            None => {
-                self.stop(&id);
-                Err("it didn't start in time".into())
-            }
-        }
-    }
-
-    fn prepare(&self, app: &App, dir: &Path, programs: Option<&Path>) -> Result<Spec, String> {
-        let state = self.state.join(&app.id);
-        let mut services: std::collections::BTreeMap<_, _> = app.services.iter().map(|(name, s)| (name.clone(), s.command.clone())).collect();
-        let config = match programs {
-            None => build::build(app, dir, &state.join("build"), &self.tools.esbuild)?,
-            Some(programs) => {
-                fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
-                for command in services.values_mut() {
-                    command[0] = programs.join(&command[0]).to_string_lossy().into_owned();
-                }
-                dir.join(package::BUILD).join(build::CONFIG)
-            }
-        };
-        let token = random_hex()?;
-        let mut vars = std::collections::BTreeMap::new();
-        for name in app.secrets() {
-            let value = secrets::get(&app.id, &name).map_err(|e| {
-                // Which one it was is for the app's own log.
-                self.inner.log(&app.id, "host", e);
-                "its secrets can't be read. Its log says why"
-            })?;
-            match value {
-                Some(value) => drop(vars.insert(build::secret_variable(&name), value)),
-                None => self.inner.log(&app.id, "host", format!("the secret {name} isn't set, so workers get null for it")),
-            }
-        }
-        vars.insert("HOST_TOKEN".into(), token.clone());
-        self.inner.apps().get_mut(&app.id).unwrap().token = token;
-        Ok(Spec {
-            id: app.id.clone(),
-            workerd: self.tools.workerd.clone(),
-            config,
-            port: choose_port(&state, app.port)?,
-            state,
-            sockets: socket_dir()?,
-            host: app.calls_host().then(|| self.socket.clone()),
-            cwd: dir.to_owned(),
-            services,
-            has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
-            has_buckets: !app.buckets().is_empty(),
-            experimental: !app.buckets().is_empty() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
-            env: vars,
-        })
+        self.inner.start(dir, Some(programs))
     }
 
     /// Stops an app and waits for it. The other apps go on as they were.
     pub fn stop(&self, id: &str) {
-        if !matches!(self.status(id), Status::Starting | Status::Running { .. } | Status::Stopping) {
-            return;
-        }
-        self.inner.set(id, Status::Stopping);
-        if self.inner.order(&Order::Stop { id: id.to_owned() }).is_ok() {
-            self.inner.wait(id, START, |s| matches!(s, Status::Stopped | Status::Failed { .. }));
-        }
+        self.inner.stop(id);
+    }
+
+    /// When each of an app's workers is called by the clock, and how that went last.
+    pub fn schedules(&self, app: &App) -> Vec<Schedule> {
+        self.inner.clock.show(app, &self.state_dir(&app.id))
+    }
+
+    /// Starts a scheduled run now. How it goes shows in `schedules`.
+    pub fn run_schedule(&self, id: &str, worker: &str, cron: &str) -> Result<(), String> {
+        let run = self.inner.clock.by_hand(id, worker, cron, clock::now())?;
+        self.inner.carry_out(run);
+        Ok(())
     }
 
     pub fn status(&self, id: &str) -> Status {
@@ -582,7 +775,7 @@ impl Host {
     /// An app's own folder of data. Its Durable Objects are in `objects`, and
     /// each of its buckets has a folder in `buckets`.
     pub fn state_dir(&self, id: &str) -> PathBuf {
-        self.state.join(id)
+        self.inner.state.join(id)
     }
 
     /// The memory of each running app's workerd, in bytes, as the system counts it. Pages of the
@@ -596,6 +789,9 @@ impl Host {
 
     /// Stops everything and waits for it.
     pub fn close(&self) {
+        self.inner.closing.store(true, Ordering::SeqCst);
+        self.inner.look();
+        self.inner.changed.notify_all();
         drop(self.inner.orders.lock().unwrap().take());
         let _ = self.supervisor.lock().unwrap().wait();
     }

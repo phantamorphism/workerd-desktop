@@ -3,6 +3,7 @@
 //!   cell-core start [app folder]...   the same in the background, until `stop`
 //!   cell-core open [app folder]       shows an app in the core that runs, or serves it
 //!   cell-core run <app folder>        one app by itself, with no core
+//!   cell-core serve-login             the core with no port, as the system starts it when its user logs in
 //!   cell-core status | stop
 //!
 //! The environment has the rest: CELL_DATA, CELL_PORT, CELL_LISTEN, CELL_NAME, CELL_TOKEN, CELL_SECRETS.
@@ -78,13 +79,14 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let command = args.next().unwrap_or_default();
     let apps: Vec<PathBuf> = args.map(|a| std::path::absolute(&a).unwrap_or_else(|_| a.into())).collect();
-    let serves = ["serve", "serve-apart", "open", "run"].iter().any(|c| command == *c);
+    let serves = ["serve", "serve-apart", "serve-login", "open", "run"].iter().any(|c| command == *c);
     if serves {
         serve::hold_signals();
     }
     let done = match (command.to_str().unwrap_or(""), &apps[..]) {
         ("serve", _) => serve::serve(apps, false),
         ("serve-apart", _) => serve::serve(apps, true),
+        ("serve-login", []) => serve::serve_login(),
         ("open", _) => open(apps),
         ("run", [app]) => serve::run(app),
         ("start", _) => start(&apps),

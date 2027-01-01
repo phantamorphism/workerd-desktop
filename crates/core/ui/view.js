@@ -34,7 +34,7 @@ function notice(app, w, { start, act, settings, render }) {
   const say = (title, text, ...buttons) => h("div", { class: "empty" }, h("h2", {}, title), text && h("p", { class: "dim" }, text), h("div", {}, buttons));
   if (state === "starting") return say(`${app.name} is starting`);
   if (state === "stopping") return say(`${app.name} is stopping`);
-  if (state !== "running") return say(state === "failed" ? `${app.name} stopped with an error` : `${app.name} isn't running`, null, button("Start", () => start(id), { class: "main", "aria-label": `Start ${app.name}` }));
+  if (state !== "running") return say(state === "failed" ? `${app.name} stopped with an error` : `${app.name} isn't running`, app.status.again ? "It starts again by itself in a moment. Its log says what happened." : null, button(app.status.again ? "Start now" : "Start", () => start(id), { class: "main", "aria-label": `Start ${app.name}` }));
   if (!w && app.kinds.length) return say(`${app.name} has no window`, `It runs, and adds to what you can choose under Add binding: ${app.kinds.map((k) => k.name).join(", ")}.`);
   if (!w) return app.extends ? say(`${app.name} has no window`, "It runs, and adds to the app that it extends.")
     : say(`${app.name} has no window`, "It runs. Its settings are where you can add one.", button("Add a window", () => settings("windows")));
