@@ -26,7 +26,7 @@
     "schema": "UPDATE_SCHEMA=1 cargo test -p cell-host the_schema_file_is_current"
   },
   "dependencies": {
-    "@phantamorphism/palette": "github:phantamorphism/palette#41e1d736f2f86a40774381f4415921094148afff",
+    "@phantamorphism/palette": "github:phantamorphism/palette#v0.2.0",
     "esbuild": "0.28.2",
     "workerd": "1.20261229.1"
   },

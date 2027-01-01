@@ -482,9 +482,9 @@ browser ---------+- core -- supervisor -- workerd, app 1 -- its native services
 - **An app inside the manager** is a webview of its own over the manager's page, not a frame in it.
   Tauri's commands are allowed for the manager's page by name, so an app can call none of them.
 - **The pages are made with [Palette](https://github.com/phantamorphism/palette),** a UI library of plain CSS and a few
-  elements. It's a package in `package.json`, pinned to one commit, and the build puts its files in the programs.
-  Nothing of it is copied here. For another version, change that commit and run `npm install`. Its licences are in the
-  page too, under `/palette/licenses/`.
+  elements. It's a package in `package.json`, at one version, and the build puts its files in the programs. Nothing of
+  it is copied here. New versions come in as [Release](#release) says. Its licences are in the page too, under
+  `/palette/licenses/`.
 
 ## Use it as a library
 
