@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::time::Duration;
 
 use cell_host::config::{App, Window, is_name, is_path};
+pub use cell_host::Place;
 use cell_host::{Host, WindowCall};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,21 +28,29 @@ fn label(id: &str, name: &str) -> String {
     format!("{}/{name}", id.replace('.', ":"))
 }
 
+/// What windows need to know of the apps that run, wherever those do.
+pub trait Apps: Send + Sync + 'static {
+    /// The address that lets a window in at `path`.
+    fn window_url(&self, id: &str, path: &str) -> Result<String, String>;
+    /// The app's own folder of data.
+    fn state_dir(&self, id: &str) -> Result<PathBuf, String>;
+}
+
+impl Apps for Weak<Host> {
+    fn window_url(&self, id: &str, path: &str) -> Result<String, String> {
+        self.upgrade().ok_or("the host is closing")?.window_url(id, path)
+    }
+    fn state_dir(&self, id: &str) -> Result<PathBuf, String> {
+        Ok(self.upgrade().ok_or("the host is closing")?.state_dir(id))
+    }
+}
+
 /// Where data goes, unless the environment says otherwise.
 pub fn data_dir(app: &AppHandle, name: &str) -> tauri::Result<PathBuf> {
     match std::env::var_os("CELL_DATA") {
         Some(dir) => Ok(dir.into()),
         None => Ok(app.path().data_dir()?.join(name)),
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Place {
-    /// In the home's window.
-    Inside,
-    /// In a window of its own.
-    Own,
 }
 
 /// A program that shows apps inside its own window. Its calls come on any thread.
@@ -102,11 +111,11 @@ struct State {
     margins: Margins,
 }
 
-/// The windows of every app that a host runs.
+/// The windows of every app that runs.
 pub struct Windows {
     handle: AppHandle,
     home: Option<Box<dyn Home>>,
-    host: Mutex<Weak<Host>>,
+    apps: Box<dyn Apps>,
     // Never held while Tauri is called, which may wait for the main thread.
     state: Mutex<State>,
     count: AtomicU64,
@@ -117,23 +126,24 @@ fn text(e: impl std::fmt::Display) -> String {
 }
 
 impl Windows {
-    pub fn new(handle: &AppHandle, home: Option<Box<dyn Home>>) -> Arc<Self> {
+    /// Shows the apps of this host, and lets their workers open and control their own windows, through a
+    /// windows binding.
+    pub fn of_host(handle: &AppHandle, host: &Arc<Host>) -> Arc<Self> {
+        let windows = Self::new(handle, Box::new(Arc::downgrade(host)), None);
+        let answers = windows.clone();
+        host.on_windows(move |app, call| answers.answer(app, call));
+        windows
+    }
+
+    pub fn new(handle: &AppHandle, apps: Box<dyn Apps>, home: Option<Box<dyn Home>>) -> Arc<Self> {
         let margins = Margins { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 };
         Arc::new(Self {
             handle: handle.clone(),
             home,
-            host: Mutex::default(),
+            apps,
             state: Mutex::new(State { views: BTreeMap::new(), shown: None, margins }),
             count: AtomicU64::new(0),
         })
-    }
-
-    /// Shows the apps of this host, and lets their workers open and control their own windows,
-    /// through a windows binding.
-    pub fn attach(self: &Arc<Self>, host: &Arc<Host>) {
-        *self.host.lock().unwrap() = Arc::downgrade(host);
-        let windows = self.clone();
-        host.on_windows(move |app, call| windows.answer(app, call));
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -173,9 +183,8 @@ impl Windows {
         if self.view(&label).is_some() {
             return self.focus(&app.id, name);
         }
-        let host = self.host.lock().unwrap().upgrade().ok_or("the host is closing")?;
-        let url: tauri::Url = host.window_url(&app.id, &window.path)?.parse().map_err(text)?;
-        let storage = host.state_dir(&app.id).join("webview");
+        let url: tauri::Url = self.apps.window_url(&app.id, &window.path)?.parse().map_err(text)?;
+        let storage = self.apps.state_dir(&app.id)?.join("webview");
         let view = View {
             id: app.id.clone(),
             name: name.to_owned(),
@@ -420,10 +429,22 @@ impl Windows {
     /// Opens the windows that open with the app.
     pub fn open_all(self: &Arc<Self>, app: &App) -> Result<(), String> {
         for (name, window) in app.windows.iter().filter(|(_, w)| w.open) {
-            let place = self.home.as_ref().map_or(Place::Own, |h| h.place(&app.id, name));
-            self.open(app, name, window, place, true)?;
+            self.open_or_focus(app, name, window)?;
         }
         Ok(())
+    }
+
+    /// The same, but leaves those that are open where they are.
+    pub fn open_missing(self: &Arc<Self>, app: &App) -> Result<(), String> {
+        for (name, window) in app.windows.iter().filter(|(name, w)| w.open && self.view(&label(&app.id, name)).is_none()) {
+            self.open_or_focus(app, name, window)?;
+        }
+        Ok(())
+    }
+
+    fn open_or_focus(self: &Arc<Self>, app: &App, name: &str, window: &Window) -> Result<(), String> {
+        let place = self.home.as_ref().map_or(Place::Own, |h| h.place(&app.id, name));
+        self.open(app, name, window, place, true)
     }
 
     pub fn close_all(self: &Arc<Self>, id: &str) {
@@ -449,7 +470,7 @@ impl Windows {
 
     /// The app comes from the host, which knows who called. Every label below starts with its id, so
     /// no call can reach another app's windows.
-    fn answer(self: &Arc<Self>, app: &App, call: WindowCall) -> Result<Value, String> {
+    pub fn answer(self: &Arc<Self>, app: &App, call: WindowCall) -> Result<Value, String> {
         let is_open = |name: &str| self.view(&label(&app.id, name)).is_some();
         match call {
             WindowCall::Open { name, path, title, width, height } => {

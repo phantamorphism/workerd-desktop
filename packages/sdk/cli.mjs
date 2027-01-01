@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs apps from a terminal: cell [folder or file] [--standalone]
+// Runs apps from a terminal: cell [folder or file] [--standalone] [--headless]
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -16,7 +16,21 @@ const HELP = `Runs apps made of Workers and Durable Objects as desktop apps.
   cell <file>                  the same, for one worker with no app.json
   cell <folder> --standalone   runs it by itself, without the manager
 
-The command ends when the window closes, or at once if the manager was open already.`;
+Apps in the manager go on when its window closes.
+
+  cell status                  says what runs, and its address for a browser
+  cell stop                    stops all of it
+  cell start [folder]          starts it in the background, with no window
+
+With no window, for a container or a machine without a screen:
+
+  cell [folder] --headless                the manager, for a browser, until Ctrl-C
+  cell <folder> --standalone --headless   one app by itself, until Ctrl-C
+
+  --port <number>     where a browser finds it. The usual one is the first that's free from 4400
+  --listen <address>  who can reach that port: 127.0.0.1, or 0.0.0.0 in a container
+  --data <folder>     another set of apps and data, which can run beside the usual one
+  --name <name>       what to call it, when there are several`;
 
 const require = createRequire(import.meta.url);
 const here = dirname(fileURLToPath(import.meta.url)), repo = resolve(here, "../..");
@@ -62,47 +76,70 @@ function dataFolder() {
   return join(mac ? join(homedir(), "Library/Application Support") : process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "cell");
 }
 
-/** The folder with the desktop programs, and what they need to know. */
-function programs() {
-  return existsSync(join(repo, "crates/manager/Cargo.toml")) ? built() : installed();
+/** The folder with the programs, and what they need to know. */
+function programs(build) {
+  return existsSync(join(repo, "crates/manager/Cargo.toml")) ? built(build) : installed();
 }
 
-/** In a copy of the repo, builds them. */
-function built() {
-  if (spawnSync("cargo", ["--version"]).error) stop("Building Cell needs Rust 1.92 or later: https://rustup.rs", 1);
+/** In a copy of the repo, builds them. The core alone needs no webview. */
+function built(build) {
+  const bin = join(repo, "target/debug"), prepare = [process.execPath, "scripts/prepare.mjs"], cargo = (...what) => ["cargo", "build", ...what, "--bins"];
+  const steps = { all: [prepare, cargo("--workspace")], core: [cargo("-p", "cell-core")], nothing: [] }[build === "nothing" && !existsSync(join(bin, "cell-core")) ? "core" : build];
+  if (steps.length && spawnSync("cargo", ["--version"]).error) stop("Building Cell needs Rust 1.92 or later: https://rustup.rs", 1);
   // Cargo says what it does on stderr, so stdout stays the app's.
-  for (const [cmd, ...args] of [[process.execPath, "scripts/prepare.mjs"], ["cargo", "build", "--workspace", "--bins"]]) {
+  for (const [cmd, ...args] of steps) {
     const { status } = spawnSync(cmd, args, { cwd: repo, stdio: "inherit" });
     if (status !== 0) process.exit(status ?? 1);
   }
-  return { bin: join(repo, "target/debug"), env: {} };
+  return { bin, env: tools() };
 }
 
-/** From npm, they come ready-made, and workerd and esbuild from their own packages. */
+/** workerd and esbuild, from their own packages. */
+function tools() {
+  const esbuild = createRequire(require.resolve("esbuild")).resolve(`@esbuild/${process.platform}-${process.arch}/package.json`);
+  return { CELL_WORKERD: require("workerd").default, CELL_ESBUILD: join(dirname(esbuild), "bin/esbuild") };
+}
+
+/** From npm, they come ready-made. */
 function installed() {
   const system = `${process.platform}-${process.arch}`;
   let bin;
   try { bin = join(dirname(require.resolve(`@phantamorphism/cell-${system}/package.json`)), "bin"); } catch {
     stop(`There is no Cell for ${system} here. If your system is a Mac or Linux, install it again without leaving out optional packages.`, 1);
   }
-  const esbuild = createRequire(require.resolve("esbuild")).resolve(`@esbuild/${system}/package.json`);
-  return { bin, env: { CELL_WORKERD: require("workerd").default, CELL_ESBUILD: join(dirname(esbuild), "bin/esbuild") } };
+  return { bin, env: tools() };
 }
 
+const flag = { type: "boolean" }, text = { type: "string" };
 let args;
 try {
-  args = parseArgs({ allowPositionals: true, options: { standalone: { type: "boolean" }, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" } } });
+  args = parseArgs({ allowPositionals: true, options: { standalone: flag, headless: flag, port: text, listen: text, data: text, name: text, help: { ...flag, short: "h" }, version: { ...flag, short: "v" } } });
 } catch (e) { stop(`${e.message}\n\n${HELP}`); }
 const { values, positionals } = args;
 if (values.help) { console.log(HELP); process.exit(0); }
 if (values.version) { console.log(JSON.parse(readFileSync(join(here, "package.json"), "utf8")).version); process.exit(0); }
-if (positionals.length > 1) stop("Name one app at a time.");
+if (values.port && !/^\d{1,5}$/.test(values.port)) stop("--port: give a number, such as 4400");
+for (const [option, variable] of [["port", "CELL_PORT"], ["listen", "CELL_LISTEN"], ["name", "CELL_NAME"]]) if (values[option]) process.env[variable] = values[option];
+if (values.data) process.env.CELL_DATA = resolve(values.data);
+
+// A folder with one of these names still opens as ./start
+const command = ["start", "status", "stop"].includes(positionals[0]) ? positionals.shift() : null;
+if (positionals.length > (["status", "stop"].includes(command) ? 0 : 1)) stop(command === null || command === "start" ? "Name one app at a time." : `cell ${command} takes no app.`);
+if (command && (values.standalone || values.headless)) stop(`cell ${command} is for the manager's apps. An app that runs by itself ends with its own window or command.`);
 if (values.standalone && !positionals.length) stop("Name the app to run, for example: cell examples/notes --standalone");
 
 const app = positionals.map(appFolder);
-const { bin, env } = programs();
-const child = spawn(join(bin, values.standalone ? "shell" : "Cell"), app, { stdio: "inherit", env: { ...process.env, ...env } });
+const screen = process.platform === "darwin" || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+const headless = values.headless || !screen;
+const [program, ...first] = command ? ["cell-core", command] : !headless ? [values.standalone ? "shell" : "Cell"] : ["cell-core", values.standalone ? "run" : "open"];
+const { bin, env } = programs(program !== "cell-core" ? "all" : ["status", "stop"].includes(command) ? "nothing" : "core");
+const child = spawn(join(bin, program), [...first, ...app], { stdio: "inherit", env: { ...process.env, ...env } });
+let ended = false;
 child.on("error", (e) => stop(e.message, 1));
-child.on("exit", (code) => process.exit(code ?? 1));
+child.on("exit", (code) => {
+  // The window is another program than what runs the apps, and ending this command ends both.
+  if (ended && program === "Cell") spawnSync(join(bin, "cell-core"), ["stop"], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, ...env } });
+  process.exit(code ?? 1);
+});
 // Ending this command ends the program too, which then stops all that it started.
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => child.kill(signal));
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => { ended = true; child.kill(signal); });

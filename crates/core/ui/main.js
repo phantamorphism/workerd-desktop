@@ -1,7 +1,7 @@
 import * as art from "./art.js";
 import { choose, opened, reopen } from "./choose.js";
 import * as cfg from "./config.js";
-import { $, ask, button, bytes, closeDialog, field, folderForm, glyph, h, invoke, listen } from "./dom.js";
+import { $, ask, button, bytes, closeDialog, desktop, field, folderForm, glyph, h, invoke, listen } from "./dom.js";
 import * as market from "./market.js";
 import * as settings from "./settings.js";
 import * as view from "./view.js";
@@ -16,6 +16,8 @@ let folded = false;
 /** What isn't about one app has the whole of the main part. Each has load() and draw(). */
 const PAGES = { market: { title: "Marketplace", load: market.load, draw: () => market.draw(shop) }, settings: { title: "Settings", ...settings } };
 let page = null;
+/** What the core says about itself. */
+let hello = {};
 /** One open app: the file as read, the version being edited, and what's wrong with it. */
 const open = new Map();
 
@@ -358,7 +360,7 @@ const views = {
           button("Save", () => put(name, el), { "aria-label": `Save ${name}` }),
           button("Delete", async () => { await act(id, () => invoke("delete_secret", { id, name })); await refreshTab(); render(); }, { class: "plain", disabled: !doc.secrets[name], "aria-label": `Delete ${name}` }));
       })) : h("p", {}, "No worker asks for a secret. Add a binding of the kind Secret to one."),
-      h("p", { class: "hint" }, "Values are kept in this computer's keychain, not in app.json. A running app gets a new value when it restarts."),
+      h("p", { class: "hint" }, `Values are kept in ${hello.secretsFile ? "a file that only Cell's user can read" : "this computer's keychain"}, not in app.json. A running app gets a new value when it restarts.`),
     ];
   },
 
@@ -383,7 +385,7 @@ function logsView(id) {
   if (!open.get(id).logs.length) box.append(h("p", { class: "dim" }, "Nothing yet. What the workers print with console.log shows here."));
   queueMicrotask(() => { box.scrollTop = box.scrollHeight; });
   const show = () => act(id, () => invoke("reveal", { what: { log: id } }));
-  return h("div", { class: "body fill" }, h("div", { class: "bar" }, h("p", { class: "dim" }, "Since Cell opened. Settings says where logs are saved."), button("Show file", show)), box);
+  return h("div", { class: "body fill" }, h("div", { class: "bar" }, h("p", { class: "dim" }, "Since Cell started. Settings says where logs are saved."), desktop && button("Show file", show)), box);
 }
 
 function fileView(id) {
@@ -675,10 +677,14 @@ window.addEventListener("focus", async () => {
   if ((await invoke("read", { id }).catch(() => doc.base)) !== doc.base) { await load(id); render(); }
 });
 
+hello = await invoke("hello");
+if (hello.name) document.title = `${hello.name} · Cell`;
 await refresh();
 folded = await invoke("folded");
 memory = await invoke("memory");
 await view.load();
 // An app named on the command line, now or while the manager was open already.
-await listen("given", async ({ payload: id }) => { await refresh(); await visit(id); });
+await listen("given", async ({ payload: id }) => { if (!id) return; await refresh(); await visit(id); });
+// Some of what happened got lost.
+await listen("again", async () => { await refresh(); await view.load(); renderStatus(); });
 await select((apps.find((a) => a.id === location.hash.slice(1)) ?? apps[0])?.id ?? null);

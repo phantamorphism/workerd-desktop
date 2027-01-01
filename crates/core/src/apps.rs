@@ -1,0 +1,197 @@
+//! The apps that Cell knows, and what each one says about itself.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use cell_host::config::{Added, Extends, FILE, Gives, Network};
+use cell_host::{App, Place, Status};
+use serde::{Deserialize, Serialize};
+
+use crate::{Answer, replace};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Entry {
+    pub dir: PathBuf,
+    /// Kept from when app.json could last be read, so a broken one can still be stopped and fixed.
+    pub id: String,
+    pub name: String,
+    /// Whether it was running when Cell last ended. If so, it starts again with it.
+    pub on: bool,
+    /// Windows that someone moved, and where to. The others go where the settings say.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub places: BTreeMap<String, Place>,
+}
+
+/// The list of apps, kept in one file.
+pub struct Registry {
+    file: PathBuf,
+    entries: Mutex<Vec<Entry>>,
+}
+
+impl Registry {
+    pub fn load(file: PathBuf) -> Answer<Self> {
+        let entries = match fs::read(&file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        };
+        Ok(Self { file, entries: Mutex::new(entries) })
+    }
+
+    pub fn change<T>(&self, f: impl FnOnce(&mut Vec<Entry>) -> Answer<T>) -> Answer<T> {
+        let mut entries = self.entries.lock().unwrap();
+        let mut next = entries.clone();
+        let result = f(&mut next)?;
+        replace(&self.file, serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?.as_bytes())?;
+        *entries = next;
+        Ok(result)
+    }
+
+    pub fn all(&self) -> Vec<Entry> {
+        self.entries.lock().unwrap().clone()
+    }
+
+    /// Only folders that were added can be read, written or run.
+    pub fn find(&self, id: &str) -> Answer<Entry> {
+        self.all().into_iter().find(|e| e.id == id).ok_or_else(|| format!("{id} isn't in the list"))
+    }
+
+    pub fn edit(&self, id: &str, f: impl Fn(&mut Entry)) -> Answer<()> {
+        self.change(|all| {
+            all.iter_mut().filter(|e| e.id == id).for_each(f);
+            Ok(())
+        })
+    }
+
+    pub fn set_on(&self, id: &str, on: bool) -> Answer<()> {
+        self.edit(id, |e| e.on = on)
+    }
+
+    pub fn add(&self, dir: &Path) -> Answer<String> {
+        let dir = folder(dir)?;
+        let app = App::load(&dir)?;
+        self.change(|all| {
+            if let Some(same) = all.iter().find(|e| e.id == app.id) {
+                return Err(if same.dir == dir {
+                    format!("{} is in the list already", app.name)
+                } else {
+                    format!("{} has the same id, {}. Two apps with one id would share their data.", same.dir.display(), app.id)
+                });
+            }
+            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new() });
+            Ok(app.id)
+        })
+    }
+
+    /// The entry of the app in `dir`, which is added if it isn't in the list yet.
+    pub fn listed(&self, dir: &Path) -> Answer<Entry> {
+        let dir = folder(dir)?;
+        match self.all().into_iter().find(|e| e.dir == dir) {
+            Some(entry) => Ok(entry),
+            None => self.find(&self.add(&dir)?),
+        }
+    }
+}
+
+/// Someone may give the file rather than its folder.
+pub fn folder(dir: &Path) -> Answer<PathBuf> {
+    let dir = if dir.file_name().is_some_and(|f| f == FILE) { dir.parent().unwrap_or(dir) } else { dir };
+    dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// What an app is to other apps and to lists of apps, from its app.json.
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Links {
+    accepts: Vec<String>,
+    extends: Option<Extends>,
+    /// What it calls of the app it extends.
+    uses: Vec<String>,
+    /// The kinds of binding that it adds to Cell.
+    kinds: Vec<NewKind>,
+    /// What it uses of the kinds that extensions add.
+    shares: Vec<Added>,
+    /// Whether it has a picture of its own.
+    icon: bool,
+}
+
+/// A kind of binding that an extension adds, as the list of kinds shows it.
+#[derive(Serialize)]
+struct NewKind {
+    /// How a binding names it: the extension's id, and the kind's in it.
+    from: String,
+    name: String,
+    about: String,
+    gives: Gives,
+}
+
+impl Links {
+    fn of(app: App) -> Self {
+        let uses = app.uses().into_iter().map(str::to_owned).collect();
+        let shares = app.added().into_iter().map(|(a, _)| a.clone()).collect();
+        let kinds = app.kinds.iter().map(|(id, k)| NewKind { from: format!("{}/{id}", app.id), name: k.name.clone(), about: k.about.clone(), gives: k.gives }).collect();
+        Self { uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
+    }
+}
+
+#[derive(Serialize)]
+pub struct Listed {
+    #[serde(flatten)]
+    entry: Entry,
+    #[serde(flatten)]
+    links: Links,
+    status: Status,
+}
+
+impl Listed {
+    pub fn of(entry: Entry, status: Status) -> Self {
+        Self { status, links: App::load(&entry.dir).map(Links::of).unwrap_or_default(), entry }
+    }
+}
+
+/// What a folder holds, to show before it's added.
+#[derive(Serialize)]
+pub struct Found {
+    pub dir: PathBuf,
+    pub id: String,
+    name: String,
+    description: Option<String>,
+    version: Option<String>,
+    /// Whether it opens windows, so that there's something to see.
+    windows: bool,
+    #[serde(flatten)]
+    links: Links,
+    /// The widest network access that any of its workers has.
+    network: Network,
+    services: Vec<String>,
+    secrets: Vec<String>,
+}
+
+pub fn look(dir: &Path) -> Answer<Found> {
+    let dir = folder(dir)?;
+    let app = App::load(&dir)?;
+    let has = |n| app.workers.values().any(|w| w.network == n);
+    Ok(Found {
+        dir,
+        description: app.description.clone(),
+        version: app.version.clone(),
+        windows: !app.windows.is_empty(),
+        id: app.id.clone(),
+        name: app.name.clone(),
+        network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
+        services: app.services.values().map(|s| s.command.join(" ")).collect(),
+        secrets: app.secrets(),
+        links: Links::of(app),
+    })
+}
+
+/// What's wrong with an app.json, if anything.
+pub fn check(id: &str, text: &str) -> Option<String> {
+    match App::parse(text) {
+        Err(e) => Some(e),
+        Ok(app) if app.id != id => Some(format!("{FILE}, id: it names the app's data and secrets, so it has to stay {id}")),
+        Ok(_) => None,
+    }
+}

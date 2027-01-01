@@ -1,0 +1,13 @@
+[package]
+name = "cell-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+# No Tauri here, or anything else that needs a screen: this also runs in a container.
+[dependencies]
+cell-host.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true

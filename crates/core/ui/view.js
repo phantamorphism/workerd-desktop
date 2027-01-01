@@ -1,7 +1,7 @@
-// A running app, inside the manager. The app's page is a webview of its own that lies over #stage,
-// so nothing drawn there can be seen while it shows. A dialog has to send it away, and a picture of it
-// takes its place meanwhile.
-import { $, button, glyph, h, invoke } from "./dom.js";
+// A running app, inside the manager. The app's page lies over #stage, so nothing drawn there can be seen
+// while it shows. In a browser it's a frame. In the desktop window it's a webview of its own, and that
+// covers dialogs too: a dialog has to send it away, and a picture of it takes its place meanwhile.
+import { $, button, desktop, glyph, h, invoke } from "./dom.js";
 
 /** Each app's open windows, as the manager last said. */
 let open = {};
@@ -57,7 +57,7 @@ export function strip(app, doc, does) {
 /** Moves the window that shows out of the manager. */
 export function out(app, doc, { act }) {
   const id = app.id, w = app.status.state === "running" && selected(id, doc.app);
-  return w?.place === "inside" && glyph("out", "Open in new window", () => act(id, () => invoke("place_window", { id, name: w.name, place: "own" })));
+  return w?.place === "inside" && glyph("out", desktop ? "Open in new window" : "Open in new tab", () => act(id, () => invoke("place_window", { id, name: w.name, place: "own" })));
 }
 
 /** A picture of the window that a dialog sent away, and whose it is. */
@@ -91,7 +91,7 @@ function put(next) {
 export async function sync(app, doc) {
   const at = $("stage")?.getBoundingClientRect();
   const w = at && app?.status.state === "running" ? selected(app.id, doc?.app) : null;
-  const inside = w?.place === "inside" ? [app.id, w.name] : null, which = $("dialog").open ? null : inside;
+  const inside = w?.place === "inside" ? [app.id, w.name] : null, which = desktop && $("dialog").open ? null : inside;
   const margins = at ? { left: at.left, top: at.top, right: innerWidth - at.right, bottom: innerHeight - at.bottom } : { left: 0, top: 0, right: 0, bottom: 0 };
   // The page's size too: with it the title bar can come or go, and that moves the app.
   const next = JSON.stringify([which, which && [margins, innerWidth, innerHeight]]);

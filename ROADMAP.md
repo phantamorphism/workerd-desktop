@@ -9,7 +9,7 @@ workflows with one app format:
 - **Single app:** publish one app as its own desktop app.
 - **General purpose:** a running app that you deploy things into and install extensions in.
 
-**Where it stands:** all eleven are done on Linux. The manager runs on a Mac with apps in it, and publishing
+**Where it stands:** all twelve are done on Linux. The manager runs on a Mac with apps in it, and publishing
 an app hasn't been tried there. Nothing has been deployed to a real Cloudflare account, only to `wrangler dev`.
 
 Each milestone is done when its "works when" line is true and a test in this repo shows it.
@@ -108,6 +108,17 @@ and apps that give the same name share what's behind it.
 **Works when**, by clicking only, you can install an extension, choose its kind in two apps with the same
 name and see in one what the other saved, with their code unchanged, a bucket from an extension passes the
 same questions as Cell's own, and nothing of it is left running after a quit.
+
+## 12. The core without a window
+
+The part that runs the apps is a program of its own. The window, a browser and the command are ways to reach it,
+and each can come and go. It runs in the background, in the foreground or in a container, and one app can also run
+by itself with neither a window nor the core.
+
+**Works when** apps go on as they were while the window closes, crashes and opens again, two worktrees of one app
+run in two containers in the same browser with their own code and data, nobody gets in without the token and no
+app's page can reach the manager, a machine with no webview can build and run it, and nothing is left running
+after `cell stop`, Quit or a crash.
 
 ## Next
 

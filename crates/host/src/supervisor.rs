@@ -4,13 +4,15 @@
 //! Commands come in on stdin and events go out on stdout, one JSON object per line.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::CString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,6 +21,9 @@ use serde::{Deserialize, Serialize};
 
 const DRAIN: Duration = Duration::from_secs(3);
 const SERVICE_START: Duration = Duration::from_secs(10);
+/// How often to say that a folder of sockets is in use. macOS clears what nothing has touched for three
+/// days out of its temporary folder, and apps can run for longer.
+const TOUCH: Duration = Duration::from_secs(6 * 60 * 60);
 /// The descriptor that workerd reports its port on. High, so it's clear of what Rust uses.
 const CONTROL_FD: i32 = 100;
 
@@ -80,6 +85,17 @@ impl Drop for Guard {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+/// Says that a folder, and what's right inside it, is in use.
+pub fn touch(folder: &Path) {
+    let inside = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
+    for path in inside.chain([folder.to_owned()]) {
+        if let Ok(path) = CString::new(path.into_os_string().into_vec()) {
+            // SAFETY: the path ends in a zero, and no times means now.
+            unsafe { libc::utimes(path.as_ptr(), std::ptr::null()) };
+        }
     }
 }
 
@@ -290,7 +306,13 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
         let _ = gone.send(Change::WorkerdGone);
     });
 
-    let result = match changes.recv() {
+    let change = loop {
+        match changes.recv_timeout(TOUCH) {
+            Err(RecvTimeoutError::Timeout) => touch(&spec.sockets),
+            change => break change,
+        }
+    };
+    let result = match change {
         Ok(Change::WorkerdGone) => {
             let status = workerd.0.wait().map_err(|e| e.to_string())?;
             let _ = err.join();
@@ -335,6 +357,13 @@ pub(crate) fn supervise(state: &Path, sockets: &Path) -> io::Result<()> {
     }
     write_holder(&only, None, sockets)?;
     println!("ready");
+    let in_use = sockets.to_owned();
+    thread::spawn(move || {
+        loop {
+            thread::sleep(TOUCH);
+            touch(&in_use);
+        }
+    });
 
     type Running = HashMap<String, (Sender<Change>, thread::JoinHandle<()>)>;
     let mut running: Running = HashMap::new();

@@ -1,5 +1,5 @@
 // The manager's own settings. Each change is saved as it's made.
-import { $, ask, button, bytes, field, folderForm, h, invoke } from "./dom.js";
+import { $, ask, button, bytes, desktop, field, folderForm, h, invoke } from "./dom.js";
 
 let now = null, notice = null;
 export const load = async () => { now = await invoke("settings"); };
@@ -20,7 +20,7 @@ const tell = async (what) => { try { notice = null; await what(); } catch (e) { 
 const check = (key, label) => h("label", { class: "check" }, h("input", { type: "checkbox", "data-key": `set/${key}`, checked: now.settings[key], onchange: (e) => change({ [key]: e.target.checked }) }), h("span", {}, label));
 const folder = (what, path, size, ...buttons) => h("div", { class: "place" },
   h("div", {}, h("code", { "data-folder": what }, path), h("br"), h("small", {}, size)),
-  h("div", { class: "buttons" }, button("Show", () => tell(() => invoke("reveal", { what })), { "aria-label": `Show the ${what} folder` }), buttons));
+  h("div", { class: "buttons" }, desktop && button("Show", () => tell(() => invoke("reveal", { what })), { "aria-label": `Show the ${what} folder` }), buttons));
 
 function moveStorage(dir) {
   return invoke("move_storage", { dir });
@@ -39,8 +39,7 @@ export function draw() {
     h("h2", {}, "Settings"),
     notice && h("div", { class: "problem", role: "alert" }, notice),
     h("section", {}, h("h3", {}, "Apps"),
-      field("Where apps open", where),
-      h("p", { class: "hint" }, "A window that you move goes on opening where you put it."),
+      desktop && [field("Where apps open", where), h("p", { class: "hint" }, "A window that you move goes on opening where you put it.")],
       check("resume", "Start the apps that were running when Cell opens")),
     h("section", {}, h("h3", {}, "Storage"),
       h("p", { class: "about" }, "Every app's Durable Objects, as SQLite files."),
@@ -63,6 +62,15 @@ export function draw() {
         now.logsMoved && button("Use the usual folder", () => tell(() => invoke("move_logs", { dir: null })))),
       s.saveLogs && field("Start a new file at, in MB", h("input", { type: "number", min: 1, max: 1000, "data-key": "set/logMegabytes", value: s.logMegabytes, onchange: (e) => change({ logMegabytes: Math.min(1000, Math.max(1, Math.round(+e.target.value) || 10)) }) })),
       s.saveLogs && h("p", { class: "hint" }, "The last full file is kept beside the new one.")),
+    h("section", {}, h("h3", {}, "In the background"),
+      h("p", { class: "about" }, desktop ? "Apps go on when you close this window. Stop everything, or Quit, ends them and Cell itself." : "Apps go on when you close this page."),
+      h("dl", {}, h("dt", {}, "Process"), h("dd", {}, String(now.pid)), h("dt", {}, "In a browser"), h("dd", {}, now.address ? h("code", {}, now.address.split("#")[0]) : "Not open")),
+      h("div", { class: "buttons" },
+        desktop && button("Open in a browser", () => tell(() => invoke("browse"))),
+        button("Stop everything", () => ask({
+          title: "Stop Cell?", say: "Every app stops, and so does Cell. The apps that run now start again when you open it.", yes: "Stop everything",
+          then: () => invoke("quit"),
+        })))),
     h("section", {}, h("h3", {}, "workerd"),
       h("dl", {}, h("dt", {}, "Version"), h("dd", {}, now.workerdVersion.replace(/^workerd /, "") || "It doesn't say"), h("dt", {}, "Program"), h("dd", {}, h("code", {}, now.workerd)),
         h("dt", {}, "Processes"), h("dd", {}, "One for each app that runs"))));

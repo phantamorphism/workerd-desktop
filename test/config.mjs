@@ -1,7 +1,7 @@
 // The manager's edits to app.json that touch more than one place.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import * as cfg from "../crates/manager/ui/config.js";
+import * as cfg from "../crates/core/ui/config.js";
 
 for (const name of readdirSync("examples").filter((n) => !n.includes("."))) {
   const file = `examples/${name}/app.json`, text = readFileSync(file, "utf8"), app = JSON.parse(text);

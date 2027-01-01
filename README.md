@@ -14,6 +14,8 @@ cell                                  # the manager: add, edit and run many apps
 cell examples/notes                   # opens an app in the manager
 cell hello.ts                         # one worker, with no app.json
 cell examples/notes --standalone      # by itself, without the manager
+cell status                           # what runs, also with the window closed
+cell stop                             # stops all of it
 ```
 
 You need Node 22+, Rust 1.92+ and, on a Mac, macOS 13.5+ with the Xcode command line tools.
@@ -28,13 +30,57 @@ clone nor Rust. Until then, this builds it from GitHub, and needs what a clone n
 npx github:phantamorphism/workerd-desktop .      # npm 12 also wants --allow-git=root, after npx
 ```
 
+- **Apps go on when you close the window.** On a Mac, Cell then stays in the Dock: click it for the window, or
+  Quit it to stop everything. Elsewhere, `cell` opens the window again and `cell stop` stops everything. With no
+  app running, closing the window ends all of it.
 - **There is one manager.** If it's open, the command gives it the app and ends. If not, the command
-  opens it, and ends when it closes. Ending the command closes it too.
+  opens it, and ends with it. Ending the command, with Ctrl-C for example, stops the apps too.
 - **An app you open stays in the manager's list,** as if you had added it there.
 - **A file** runs as an app with that one worker, and without bindings. Its `app.json` is made for it,
   in the `files` folder where Cell keeps its data. For bindings, write an `app.json` beside the
   file and open the folder.
 - **Standalone data is separate.** An app has one set of data in the manager, and another by itself.
+
+## Without a window
+
+Cell's core runs the apps, and needs no screen and no webview. The window is one way to see it, and a browser
+is another:
+
+```sh
+cell --headless                           # the manager for a browser, until Ctrl-C
+cell start                                # the same in the background, until `cell stop`
+cell examples/notes --standalone --headless   # one app by itself, with no manager and no background process
+```
+
+Each prints an address to open. On a machine without a screen, `--headless` goes without saying, and building
+needs only Node, Rust and a C compiler.
+
+- **Several side by side:** `--data <folder>` gives one its own apps, data and port, for example for each
+  worktree. `--name` is what its page is called. `cell status --data <folder>` and `stop` find it again.
+- **The address ends in a token.** Whoever has it can do all that you can in the manager: start programs, read
+  and change files. The browser keeps it and never sends it along to an app or another site. Nothing else
+  opens the manager, and it listens on your own computer only, unless `--listen` says otherwise.
+- **Each app has an address of its own,** such as `dev.example.chat.<name>.cell.localhost`, so an app's page can't
+  reach the manager, or another app's cookies. Browsers take names under `localhost` for your own computer.
+  Chrome, Edge and Firefox do; Safari does from macOS 26.
+- **From another computer,** bring the port over with `ssh -L 4400:127.0.0.1:4400 <computer>` and open the same address.
+- **In a browser there are no windows of the app's own.** `open()` in a windows binding answers `false`, as on
+  Cloudflare. The windows in `app.json` show in the page, or in a tab.
+- **Secrets** need a keychain. Where there is none, `CELL_SECRETS=file` keeps them in `secrets.json` in the data
+  folder, which only your user can read. It can also name another file.
+
+### In a container
+
+```sh
+docker build -t cell .                    # in a clone of this repo, or a worktree of it
+docker run -d --name feature-a -p 127.0.0.1:4401:4401 -v ~/work/feature-a:/app cell /app --port 4401 --name feature-a
+docker run -d --name feature-b -p 127.0.0.1:4402:4402 -v ~/work/feature-b:/app cell /app --port 4402 --name feature-b
+docker exec feature-a cell status         # the address for a browser
+```
+
+Here two worktrees of one app run side by side, each with its own code and data. An app's data is in `/data`, and
+goes with the container unless you give it a volume. Keep `127.0.0.1:` in `-p`, or others on your network can
+knock too. Native services have to be built for Linux to run there.
 
 ## The manager
 
@@ -53,7 +99,8 @@ npx github:phantamorphism/workerd-desktop .      # npm 12 also wants --allow-git
 - **Logs** are saved in one file for each app, in `~/Library/Logs/cell` on a Mac and
   `~/.local/share/cell/logs` on Linux.
 
-Closing the manager stops its apps. Those that ran start again with it, unless Settings says not to.
+Closing the manager leaves its apps running. When Cell itself stops, those that ran start again with it, unless
+Settings says not to. **Stop everything** is in Settings too, and so is **Open in a browser**.
 
 ## The marketplace
 
@@ -101,7 +148,7 @@ it can reach before it's in.
   process id it should answer. See `examples/notes/vault`.
 - **`windows`:** what opens with the app, and where in the app each one starts.
 - **`access`:** by default only the app's own windows can call it. `"local"` lets in anything on this
-  computer, and `port` fixes the port.
+  computer, and whoever `--listen` lets in. `port` fixes the port.
 
 `app.schema.json` describes every field. Point `$schema` at it for completion in an editor.
 
@@ -256,13 +303,19 @@ npm publish --access public ./release/phantamorphism-cell-0.1.0.tgz
 ## How it works
 
 ```
-manager or shell (Tauri) -- supervisor -- workerd, app 1 -- its native services
-                                       '- workerd, app 2
+window (Tauri) --.
+browser ---------+- core -- supervisor -- workerd, app 1 -- its native services
+`cell` ----------'                     '- workerd, app 2
 ```
 
 - **One process per app.** Adding, restarting or crashing one leaves the others alone.
-- **The supervisor** is the same program run a second time. If the window's process dies, its stdin
-  closes and it stops everything, so nothing is left behind.
+- **The core** is a program without Tauri. It starts with the first window, `cell start` or `cell --headless`, and there
+  is one for each folder of data. The window and the command talk to it over a Unix socket in that folder,
+  and a browser over HTTP, with the same commands. One that a window started ends by itself once no app runs
+  and nobody watches. After an update, `cell` puts the new one in its place and starts the apps again.
+- **The supervisor** is the core's program run a second time. If the core dies, its stdin closes and it stops
+  everything, so nothing is left behind.
+- **`--standalone`** has no core: the shell, or the core's program without a window, runs the one app itself.
 - **Data** is in `~/Library/Application Support/cell/apps/<id>` on a Mac and
   `~/.local/share/cell/apps/<id>` on Linux, unless the manager's settings name another folder. An app run on its own has its own folder there.
 - **An app's port** only answers its own windows. Each launch has a new session that the windows
@@ -273,7 +326,7 @@ manager or shell (Tauri) -- supervisor -- workerd, app 1 -- its native services
 ## Use it as a library
 
 `crates/host` runs apps with no windows, and `crates/desktop` adds the windows. The manager and the
-shell are both built on them.
+shell are built on them, with `crates/core` for everything about many apps.
 
 ```rust
 cell_host::init(); // first in main
@@ -284,7 +337,7 @@ let url = host.window_url(&id, "/")?;
 host.stop(&id);
 ```
 
-`cell_desktop::Windows` shows a host's apps in windows. Give it a `Home` to show them inside a
+`cell_desktop::Windows::of_host` shows a host's apps in windows. Give `Windows` a `Home` to show them inside a
 window of yours, as `crates/manager` does.
 
 ## In this repo
@@ -292,15 +345,19 @@ window of yours, as `crates/manager` does.
 | Folder | What it is |
 | --- | --- |
 | `crates/host` | The library: app.json, the workerd config, the supervisor, secrets |
+| `crates/core` | The core: the list of apps, its commands over a socket and HTTP, and the manager's page |
 | `crates/desktop` | App windows, on Tauri |
 | `crates/shell` | Runs one app as a program of its own |
-| `crates/manager` | The manager and its UI |
+| `crates/manager` | The manager's window |
+| `Dockerfile` | The core in a container |
 | `packages/sdk` | The npm package: the command, and the types that workers import |
 | `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, an extension of Chat, Files, in a bucket, and Shared bucket, an extension of Cell |
 
 ```sh
 npm test                 # the library, against real workerd processes
 npm run test:ui          # the manager and the shell in real windows. Linux only, see test/ui.sh
+npm run test:web         # the manager in Chrome, several cores, and who gets in. No screen and no webview
+npm run test:docker      # two worktrees in two containers, in Chrome
 npm run test:package     # a published app, away from this repo. Linux only
 npm run test:npm         # the npm packages, installed in an empty project. Linux only
 npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler dev`

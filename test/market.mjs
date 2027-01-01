@@ -3,11 +3,11 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { launch, shot, x, windowNamed } from "./driver.mjs";
-import { check, finish, sleep, temp, tree } from "./lib.mjs";
+import { check, coreTree, finish, sleep, temp } from "./lib.mjs";
 
 const manager = resolve("target/debug/Cell"), data = join(temp, "data"), env = { CELL_DATA: data };
 const C = "dev.example.chat", T = "dev.example.chat-tools", N = "dev.example.notes", F = "dev.example.files", S = "dev.example.shared-bucket";
-const running = (id) => tree(process.pid).some((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`));
+const running = (id) => coreTree(join(temp, "data")).some((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`));
 
 // A second source: an app without a picture, one that can't be read, and a copy of an example.
 const mine = join(temp, "my-apps"), app = (dir, json) => { mkdirSync(join(dir, "src"), { recursive: true }); writeFileSync(join(dir, "app.json"), JSON.stringify(json)); };
@@ -48,7 +48,7 @@ try {
   await p.click("Install Notes"); await p.click("css:dialog button.main");
   check("saying yes puts it in the list", await has("Open Notes") && (await listed()).join() === N && !running(N));
   await p.click("Open Notes");
-  check("Open runs it, inside", await p.sees("1 running", 15000) && running(N) && await p.until("inside", () => p.run(() => document.querySelector("#stage")?.childElementCount === 0)));
+  check("Open runs it, inside", await p.sees("1 running", 15000) && running(N) && await p.until("inside", () => p.run(() => document.querySelector("#stage")?.childElementCount === 0)), await p.run(() => document.querySelector("main").innerText));
 
   // An extension, from its own page, when the app that it extends isn't here yet.
   await p.click("css:[data-page=market]");
@@ -110,7 +110,7 @@ try {
 
   // Away from the repo, as npm installs it.
   mkdirSync(join(temp, "bin"));
-  for (const f of ["Cell", "workerd", "esbuild"]) copyFileSync(resolve("target/debug", f), join(temp, "bin", f));
+  for (const f of ["Cell", "cell-core", "workerd", "esbuild"]) copyFileSync(resolve("target/debug", f), join(temp, "bin", f));
   p = await launch(join(temp, "bin/Cell"), [], { CELL_DATA: join(temp, "fresh") });
   await p.click("Browse the marketplace");
   check("with no source at all, it asks for one", await p.sees("No sources yet"));

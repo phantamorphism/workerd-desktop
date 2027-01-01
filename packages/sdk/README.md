@@ -7,6 +7,7 @@ apps, on workerd and the system's own webview. An app is a folder with an `app.j
 npx @phantamorphism/cell .                # the app in this folder, in the manager
 npx @phantamorphism/cell hello.ts         # one worker, with no app.json
 npx @phantamorphism/cell . --standalone   # by itself, without the manager
+npx @phantamorphism/cell . --headless     # with no window, for a browser
 ```
 
 It needs Node 22+ and macOS 13.5+, or Linux with WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` on Debian and

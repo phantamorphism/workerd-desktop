@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { launch, shot, windowNamed, x } from "./driver.mjs";
-import { check, finish, gone, sleep, temp, tree } from "./lib.mjs";
+import { check, coreTree, finish, gone, sleep, temp } from "./lib.mjs";
 
 const manager = resolve("target/debug/Cell"), data = join(temp, "data"), env = { CELL_DATA: data };
 const picture = join(temp, "picture.png"), S = "dev.example.shared-bucket", from = `${S}/bucket`;
@@ -16,7 +16,7 @@ const app = (name) => {
   return { dir, id: `dev.example.${name.toLowerCase()}`, bucket: () => JSON.parse(readFileSync(file)).workers.web.bindings.FILES.bucket };
 };
 const camera = app("Camera"), album = app("Album");
-const pidOf = (id) => tree(process.pid).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
+const pidOf = (id) => coreTree(join(temp, "data")).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
 
 let p;
 const launched = async () => { p = await launch(manager, [], env); };
@@ -108,7 +108,7 @@ try {
   await p.click("Remove");
   check("removing the extension says who uses it", await p.sees("What it gives Camera, Album stops working until it's back."));
   await p.click("css:dialog button.main");
-  await p.sees("2 running");
+  await p.until("gone", () => p.run((id) => !document.querySelector(`#side [data-app="${id}"]`), S));
   await p.click(`css:#side [data-app="${album.id}"]`);
   await p.tab("workers");
   check("then the kind is missing from there, and said to be", await p.sees(`${from} (missing)`));

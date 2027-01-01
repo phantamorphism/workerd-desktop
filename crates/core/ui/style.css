@@ -33,6 +33,10 @@ input[type=checkbox] { width: auto; height: auto; margin: 0 }
 code, .mono { font-family: var(--mono); font-size: 12px }
 h1, h2, h3, p { margin: 0 }
 
+#frames { position: fixed; pointer-events: none }
+#frames iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; pointer-events: auto }
+#frames .away { visibility: hidden; pointer-events: none }
+.instead { margin: auto; max-width: 460px; padding: 24px; display: grid; gap: 10px } .instead input { width: 100% }
 #side { width: 216px; background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0 }
 #side:empty { display: none }
 #side header { display: flex; align-items: center; height: 44px; padding: 0 8px 0 16px } #side h1 { flex: 1; font-size: 11px; font-weight: 600; color: var(--dim) }

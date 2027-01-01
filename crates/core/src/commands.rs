@@ -1,0 +1,283 @@
+//! Everything that can be asked of the core, by name and with its arguments as JSON.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use cell_host::config::FILE;
+use cell_host::{App, Place, Status, Tools, secrets};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::apps::{self, Listed};
+use crate::settings::{self, Settings};
+use crate::{Answer, Core, logs, market, replace, template};
+
+pub enum Reply {
+    Json(Value),
+    Bytes(Vec<u8>),
+}
+
+/// The settings, and what they come to on this computer.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Shown {
+    settings: Settings,
+    storage: PathBuf,
+    storage_bytes: u64,
+    storage_moved: bool,
+    logs: PathBuf,
+    logs_bytes: u64,
+    logs_moved: bool,
+    workerd: PathBuf,
+    workerd_version: String,
+    pid: u32,
+    address: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Stored {
+    /// A Durable Object class or a bucket.
+    name: String,
+    /// The worker that has the class. A bucket belongs to the whole app.
+    worker: Option<String>,
+    /// How many Durable Objects or files.
+    count: usize,
+    bytes: u64,
+    folder: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Folder {
+    Storage,
+    Logs,
+    /// One app's log.
+    Log(String),
+}
+
+/// What a page in a browser needs to show a window of an app.
+#[derive(Serialize)]
+struct Page {
+    name: String,
+    title: String,
+    path: String,
+    /// Whether it opens with the app.
+    opens: bool,
+}
+
+/// Runs `$do` with these arguments, each by its name in camel case.
+macro_rules! with {
+    ($args:expr, |$($name:ident: $type:ty),+| $do:expr) => {{
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Args { $($name: $type),+ }
+        let Args { $($name),+ } = serde_json::from_value($args).map_err(|e| e.to_string())?;
+        $do
+    }};
+}
+
+impl Core {
+    pub fn call(self: &Arc<Self>, name: &str, args: Value) -> Answer<Reply> {
+        fn say(it: impl Serialize) -> Answer<Reply> {
+            serde_json::to_value(it).map(Reply::Json).map_err(|e| e.to_string())
+        }
+        let (registry, store) = (&self.registry, &self.store);
+        match name {
+            "hello" => say(self.hello()),
+            // --- The list of apps ---
+            "apps" => {
+                let host = self.host();
+                say(registry.all().into_iter().map(|e| { let status = host.status(&e.id); Listed::of(e, status) }).collect::<Vec<_>>())
+            }
+            "look" => with!(args, |dir: PathBuf| say(apps::look(&dir)?)),
+            "add" => with!(args, |dir: PathBuf| say(registry.add(&dir)?)),
+            "create" => with!(args, |dir: PathBuf, name: String| say(registry.add(&template::write(&dir, &name)?)?)),
+            // Its folder and its data stay.
+            "forget" => with!(args, |id: String| {
+                self.host().stop(&id);
+                say(registry.change(|all| { all.retain(|e| e.id != id); Ok(()) })?)
+            }),
+            // Shows an app, and starts it. With no folder, whoever shows apps comes to the front.
+            "open" => with!(args, |dir: Option<PathBuf>| say(self.open(dir.as_deref())?)),
+            // The same, but only adds it, so that it can be shown from the start.
+            "listed" => with!(args, |dir: PathBuf| say(registry.listed(&dir)?.id)),
+            // --- app.json ---
+            "read" => with!(args, |id: String| {
+                let file = registry.find(&id)?.dir.join(FILE);
+                say(fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?)
+            }),
+            "check" => with!(args, |id: String, text: String| say(apps::check(&id, &text))),
+            "write" => with!(args, |id: String, base: String, text: String| say(self.write(&id, &base, &text)?)),
+            // --- Running ---
+            "start" => with!(args, |id: String| say(self.run(&registry.find(&id)?)?)),
+            "stop" => with!(args, |id: String| {
+                self.host().stop(&id);
+                say(registry.set_on(&id, false)?)
+            }),
+            "logs" => with!(args, |id: String| say(self.host().logs(&id))),
+            "memory" => say(self.host().memory()),
+            "storage" => with!(args, |id: String| say(self.stored(&id)?)),
+            // The workerd config that the app last started with.
+            "generated" => with!(args, |id: String| {
+                registry.find(&id)?;
+                say(fs::read_to_string(self.host().state_dir(&id).join("build/workerd.capnp")).ok())
+            }),
+            // --- Secrets. The values themselves never go to the page ---
+            "secrets" => with!(args, |id: String, names: Vec<String>| {
+                registry.find(&id)?;
+                say(names.into_iter().map(|name| secrets::get(&id, &name).map(|v| (name, v.is_some()))).collect::<Answer<HashMap<_, _>>>()?)
+            }),
+            "set_secret" => with!(args, |id: String, name: String, value: String| {
+                registry.find(&id)?;
+                say(secrets::set(&id, &name, &value)?)
+            }),
+            "delete_secret" => with!(args, |id: String, name: String| {
+                registry.find(&id)?;
+                say(secrets::delete(&id, &name)?)
+            }),
+            // --- Settings ---
+            "settings" => say(self.shown()),
+            "change_settings" => with!(args, |place: Place, resume: bool, save_logs: bool, log_megabytes: u32| {
+                store.change(|s| (s.place, s.resume, s.save_logs, s.log_megabytes) = (place, resume, save_logs, log_megabytes))?;
+                self.follow();
+                say(())
+            }),
+            // Whether the sidebar is folded to a strip. Apart from the other settings, since those take a while
+            // to read, and the page needs this one before it draws.
+            "folded" => say(store.get().folded),
+            "fold" => with!(args, |folded: bool| say(store.change(|s| s.folded = folded).map(drop)?)),
+            "move_storage" => with!(args, |dir: Option<PathBuf>| say(self.move_storage(dir)?)),
+            // Sends logs somewhere else from now on, or back to the usual folder. The files so far stay.
+            "move_logs" => with!(args, |dir: Option<PathBuf>| {
+                if let Some(dir) = &dir {
+                    if !dir.is_absolute() {
+                        return Err("give the whole path of the folder".into());
+                    }
+                    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                }
+                store.change(|s| s.logs = dir)?;
+                self.follow();
+                say(())
+            }),
+            "where" => with!(args, |what: Folder| say(match what {
+                Folder::Storage => store.storage(),
+                Folder::Logs => store.logs(),
+                Folder::Log(id) => logs::file(&store.logs(), &registry.find(&id)?.id),
+            })),
+            // --- The marketplace ---
+            "market" => say(market::market(store)),
+            "add_source" => with!(args, |dir: PathBuf| say(market::add_source(&dir, store)?)),
+            "remove_source" => with!(args, |source: market::Source| say(market::remove_source(&source, store)?)),
+            "icon" => with!(args, |dir: PathBuf| market::read_icon(&dir).map(Reply::Bytes)),
+            // --- For whoever shows windows ---
+            "app" => with!(args, |id: String| say(App::load(&registry.find(&id)?.dir)?)),
+            "place" => with!(args, |id: String, name: String| {
+                let moved = registry.find(&id)?.places.get(&name).copied();
+                say(moved.unwrap_or_else(|| store.get().place))
+            }),
+            // Where a window opens from then on. Without a place, where the settings say.
+            "set_place" => with!(args, |id: String, name: String, place: Option<Place>| say(registry.edit(&id, |e| match place {
+                Some(place) => drop(e.places.insert(name.clone(), place)),
+                None => drop(e.places.remove(&name)),
+            })?)),
+            "window_url" => with!(args, |id: String, path: String| say(self.host().window_url(&id, &path)?)),
+            "state_dir" => with!(args, |id: String| say(self.host().state_dir(&id))),
+            "answer" => with!(args, |n: u64, answer: Answer<Value>| { self.events.answered(n, answer); say(()) }),
+            // --- For a browser ---
+            "pages" => say(self.pages()),
+            "way_in" => with!(args, |id: String, path: String| {
+                let (_, path) = self.host().way_in(&id, &path)?;
+                say(json!({ "host": self.access.name(&id), "path": path }))
+            }),
+            _ => Err(format!("there is no command {name}")),
+        }
+    }
+
+    /// Saves app.json, unless someone else changed it since `base` was read.
+    fn write(&self, id: &str, base: &str, text: &str) -> Answer<()> {
+        if let Some(problem) = apps::check(id, text) {
+            return Err(problem);
+        }
+        let file = self.registry.find(id)?.dir.join(FILE);
+        let now = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        if now != base {
+            return Err("changed-on-disk".into());
+        }
+        replace(&file, text.as_bytes())?;
+        let name = App::parse(text)?.name;
+        self.registry.edit(id, |e| e.name = name.clone())
+    }
+
+    /// What each Durable Object class and each bucket has on disk.
+    fn stored(&self, id: &str) -> Answer<Vec<Stored>> {
+        let app = App::load(&self.registry.find(id)?.dir)?;
+        let state = self.host().state_dir(id);
+        let mut all = Vec::new();
+        for (worker, w) in &app.workers {
+            for class in w.objects.keys() {
+                let folder = state.join("objects").join(app.storage_key(worker, class));
+                let (mut count, mut bytes) = (0, 0);
+                for file in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                    let name = file.file_name().to_string_lossy().into_owned();
+                    bytes += file.metadata().map_or(0, |m| m.len());
+                    count += usize::from(name.ends_with(".sqlite") && name != "metadata.sqlite");
+                }
+                all.push(Stored { name: class.clone(), worker: Some(worker.clone()), count, bytes, folder });
+            }
+        }
+        for bucket in app.buckets() {
+            // workerd keeps one small file about each object, and what's in it apart.
+            let folder = state.join("buckets").join(bucket);
+            let count = fs::read_dir(folder.join("objects")).into_iter().flatten().count();
+            all.push(Stored { name: bucket.to_owned(), worker: None, count, bytes: settings::size(&folder.join("blobs")), folder });
+        }
+        Ok(all)
+    }
+
+    fn shown(&self) -> Shown {
+        let store = &self.store;
+        let (storage, logs, workerd) = (store.storage(), store.logs(), Tools::from_env().workerd);
+        let version = Command::new(&workerd).arg("--version").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+        Shown {
+            settings: store.get(),
+            storage_bytes: settings::size(&storage),
+            storage_moved: storage != store.usual_storage(),
+            logs_bytes: settings::size(&logs),
+            logs_moved: logs != store.usual_logs(),
+            storage,
+            logs,
+            workerd,
+            workerd_version: version.unwrap_or_default(),
+            pid: std::process::id(),
+            address: self.hello().address,
+        }
+    }
+
+    /// The windows in app.json of each app that runs.
+    fn pages(&self) -> BTreeMap<String, Vec<Page>> {
+        let host = self.host();
+        let running = self.registry.all().into_iter().filter(|e| matches!(host.status(&e.id), Status::Running { .. }));
+        running
+            // One that can't be read any more still has the windows that it started with.
+            .filter_map(|e| App::load(&e.dir).ok().or_else(|| host.app(&e.id).map(|app| (*app).clone())))
+            .map(|app| {
+                let page = |(name, w): (&String, &cell_host::config::Window)| Page {
+                    name: name.clone(),
+                    title: w.title.clone().unwrap_or_else(|| app.name.clone()),
+                    path: w.path.clone(),
+                    opens: w.open,
+                };
+                (app.id.clone(), app.windows.iter().map(page).collect())
+            })
+            .collect()
+    }
+
+    /// Keeps it going with nobody watching, as `cell start` asks.
+    pub(crate) fn keep(&self) {
+        self.kept.store(true, Ordering::Relaxed);
+    }
+}

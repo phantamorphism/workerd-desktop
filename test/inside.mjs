@@ -3,7 +3,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { launch, shot, windowNamed, x } from "./driver.mjs";
-import { alive, check, finish, sleep, temp, tree } from "./lib.mjs";
+import { alive, check, coreTree, finish, sleep, temp } from "./lib.mjs";
 
 const manager = resolve("target/debug/Cell"), data = join(temp, "data"), env = { CELL_DATA: data };
 
@@ -15,7 +15,7 @@ const PAGE = `<!doctype html><title>x</title><body style="margin:0;background:CO
   socket.onclose = () => drops++;
   addEventListener("keydown", (e) => { if (e.key.length === 1) document.getElementById("t").textContent = typed += e.key; });
   const t = window.__TAURI_INTERNALS__;
-  if (t) for (const [cmd, args] of [["apps", {}], ["settings", {}], ["move_storage", { dir: null }], ["stop", { id: "dev.example.red" }], ["show_window", { which: null, margins: { left: 0, top: 0, right: 0, bottom: 0 }, focus: false }], ["plugin:event|listen", { event: "log", target: { kind: "Any" }, handler: 1 }], ["plugin:webview|reparent", { label: "main", window: "main" }]])
+  if (t) for (const [cmd, args] of [["core", { command: "apps", args: {} }], ["core", { command: "quit", args: {} }], ["move_storage", { dir: null }], ["stop", { id: "dev.example.red" }], ["show_window", { which: null, margins: { left: 0, top: 0, right: 0, bottom: 0 }, focus: false }], ["plugin:event|listen", { event: "log", target: { kind: "Any" }, handler: 1 }], ["plugin:webview|reparent", { label: "main", window: "main" }]])
     t.invoke(cmd, args).then(() => got.push("GOT IN: " + cmd), () => got.push("refused"));
   setInterval(() => fetch("/state", { method: "POST", body: JSON.stringify({ born, typed, drops, got, w: innerWidth, h: innerHeight, path: location.pathname }) }), 100);
 </script>`;
@@ -45,7 +45,7 @@ const app = (name, color, port) => {
   return { dir, id, kept: () => get("/kept"), call: (...a) => get("/call", a), state: async (path = "/") => (await sleep(250), (await get("/state"))[path]) };
 };
 const red = app("red", "#c33", PORT), blue = app("blue", "#36c", PORT + 1);
-const pidOf = (id) => tree(process.pid).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
+const pidOf = (id) => coreTree(join(temp, "data")).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
 
 let p;
 const add = async (dir) => { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); await p.sees("isn't running"); };
@@ -212,7 +212,7 @@ try {
 
   await p.click("Open in new window");
   await windowNamed("The red app");
-  check("closing the manager stops everything", await p.quit("Cell"));
+  check("closing the manager and stopping its core leaves nothing", await p.quit("Cell"));
   await open();
   check("a window opens where it last was", (await windowNamed("The red app", 10000)) !== null && await p.sees("2 running", 10000));
   check("from the storage that was chosen", (await red.kept()) === n + 2);

@@ -37,6 +37,11 @@ export const tree = (root) => {
   return out;
 };
 
+/** The core that runs with this data, if one does. It's a program of its own, so it's in nobody's tree. */
+export const corePid = (data) => { try { return JSON.parse(readFileSync(join(data, "core.json"))).pid; } catch { return null; } };
+/** That core and everything that it runs. */
+export const coreTree = (data) => { const pid = corePid(data); return pid ? [{ pid, args: "" }, ...tree(pid)] : []; };
+
 /** What test/bucket says about its buckets, and whether that's what R2 does. */
 export async function buckets(origin) {
   const r = await fetch(`${origin}/ask`), said = await r.text();
