@@ -326,7 +326,7 @@ try {
   if ((await raw("/files/x", { headers: { connection: "upgrade", upgrade: "websocket", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" } })).status !== 403) not.push("a WebSocket");
   check("nothing else does, however it's written", not.length === 0, not.join(", "));
   const around = await raw("/secret/../files/x");
-  check("the app reads the same address as the gate", around.status === 200 && JSON.parse(around.text)[1] === "/files/x", around.text);
+  check("the app reads the same address as the gate", around.status === 200 && around.text === '["GET","/files/x",null,null,null]', around.text);
   const away = await raw("/files/away");
   check("a redirect leads back to the gate", away.status === 302 && (await raw(away.headers.location)).status === 403);
   const page = await raw("/files/page"), mine = await w.get("/files/page");

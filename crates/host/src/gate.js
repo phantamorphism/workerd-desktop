@@ -71,7 +71,7 @@ export default {
     // The app never sees the session, and only the host says who calls. Without a session, it also gets the
     // address as it was read here, so that both mean the same folder.
     const inner = known ? new Request(req) : new Request(url, req);
-    if (rest.length) inner.headers.set("cookie", rest.join("; "));
+    if (rest.join("")) inner.headers.set("cookie", rest.join("; "));
     else inner.headers.delete("cookie");
     inner.headers.delete("host-session");
     inner.headers.delete("x-called-by");
