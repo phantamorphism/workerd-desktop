@@ -68,6 +68,7 @@ export function renameQueue(app, from, to) {
   if (!renameKey(app.queues, from, to)) return false;
   for (const { b } of bindings(app)) if (b.queue === from) b.queue = to;
   for (const q of Object.values(app.queues)) if (q.deadLetterQueue === from) q.deadLetterQueue = to;
+  for (const j of Object.values(app.jobs ?? {})) if (j.done === from) j.done = to;
   return true;
 }
 
@@ -75,6 +76,12 @@ export function renameTopic(app, from, to) {
   if (!renameKey(app.topics, from, to)) return false;
   for (const { b } of bindings(app)) if (b.topic === from) b.topic = to;
   for (const q of Object.values(app.queues ?? {})) if (q.topic === from) q.topic = to;
+  return true;
+}
+
+export function renameJob(app, from, to) {
+  if (!renameKey(app.jobs, from, to)) return false;
+  for (const { b } of bindings(app)) if (b.job === from) b.job = to;
   return true;
 }
 
@@ -126,13 +133,14 @@ export function tidy(app) {
     for (const k of Object.keys(q)) drop(q, k, empty);
     drop(q, "start", (v) => v === "latest");
   }
+  for (const j of Object.values(app.jobs ?? {})) for (const k of Object.keys(j)) if (k !== "command") drop(j, k, empty);
   for (const t of Object.values(app.topics ?? {})) {
     drop(t, "keepDays", empty);
     drop(t, "shared", (v) => !v);
   }
   if (app.extends) drop(app.extends, "adds", empty);
   for (const a of app.extends?.adds ?? []) drop(a, "info", (v) => v == null || v === "");
-  for (const k of ["services", "windows", "queues", "topics", "port", "accepts", "offers"]) drop(app, k, empty);
+  for (const k of ["services", "windows", "jobs", "queues", "topics", "port", "accepts", "offers"]) drop(app, k, empty);
   drop(app, "access", (v) => v === "windows");
   return app;
 }

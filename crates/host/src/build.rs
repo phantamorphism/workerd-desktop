@@ -92,6 +92,7 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path) -> Result<PathBu
     fs::write(out.join(".offered.js"), include_str!("../../../packages/sdk/offered.js")).map_err(io)?;
     fs::write(out.join(".added.js"), include_str!("../../../packages/sdk/added.js")).map_err(io)?;
     fs::write(out.join(".queues.js"), include_str!("../../../packages/sdk/queues.desktop.js")).map_err(io)?;
+    fs::write(out.join(".jobs.js"), include_str!("../../../packages/sdk/jobs.desktop.js")).map_err(io)?;
     let file = out.join(CONFIG);
     fs::write(&file, config(app)).map_err(io)?;
     Ok(file)
@@ -133,6 +134,10 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
             };
             format!("r2Bucket = {}", with_props(&r2, &json!({ "bucket": name })))
         }
+        Binding::Job(name) => format!(
+            "wrapped = (moduleName = \"cell:jobs\", innerBindings = [(name = \"host\", service = \"host\"), (name = \"name\", text = {})])",
+            quote(name),
+        ),
         Binding::Queue(name) => format!("queue = {}", with_props("host/queues", &json!({ "queue": name }))),
         Binding::Topic(name) => format!("queue = {}", with_props("host/queues", &json!({ "topic": name }))),
         Binding::Added(a) => format!("service = {}", quote(&format!("host/added/{}", at(a)))),
@@ -148,6 +153,9 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
     format!("(name = {}, {value})", quote(name))
 }
 
+/// Lets an AbortSignal go along with a call to another worker.
+const SIGNALS: &str = "enable_abortsignal_rpc";
+
 /// The workerd config. Addresses and folders are left out: they are given when workerd starts.
 fn config(app: &App) -> String {
     let date = quote(&app.compatibility_date);
@@ -157,7 +165,12 @@ fn config(app: &App) -> String {
         writeln!(s, "    (name = {}, worker = (", quote(&format!("worker/{name}"))).unwrap();
         writeln!(s, "      modules = [(name = {0}, esModule = embed {0})],", quote(&format!("{name}.js"))).unwrap();
         writeln!(s, "      compatibilityDate = {date},").unwrap();
-        writeln!(s, "      compatibilityFlags = {},", list(w.compatibility_flags.iter().map(|f| quote(f)))).unwrap();
+        let mut flags = w.compatibility_flags.clone();
+        // So that call() can take a signal. A worker that says something about that flag itself keeps its word.
+        if w.bindings.values().any(|b| matches!(b, Binding::Extensions(_))) && !flags.iter().any(|f| f.ends_with("able_abortsignal_rpc")) {
+            flags.push(SIGNALS.into());
+        }
+        writeln!(s, "      compatibilityFlags = {},", list(flags.iter().map(|f| quote(f)))).unwrap();
         writeln!(s, "      bindings = [").unwrap();
         for (key, b) in &w.bindings {
             writeln!(s, "        {},", binding(app, name, key, b)).unwrap();
@@ -214,7 +227,7 @@ fn config(app: &App) -> String {
         host("host/windows", ".windows.js", &[], vec![service("HOST", "host")]);
     }
     for point in app.points() {
-        host(&format!("host/extensions/{point}"), ".extensions.js", &[], vec![service("HOST", "host"), text("POINT", point)]);
+        host(&format!("host/extensions/{point}"), ".extensions.js", &[SIGNALS], vec![service("HOST", "host"), text("POINT", point)]);
     }
     for what in app.uses() {
         host(&format!("host/offered/{what}"), ".offered.js", &[], vec![service("HOST", "host"), text("NAME", what)]);
@@ -269,6 +282,10 @@ fn config(app: &App) -> String {
     if app.workers.values().any(|w| !w.objects.is_empty()) {
         s += "    (name = \"objects\", disk = (writable = true)),\n";
     }
-    s += "  ],\n  sockets = [(name = \"main\", http = (), service = \"gate\")],\n);\n";
+    s += "  ],\n  sockets = [(name = \"main\", http = (), service = \"gate\")],\n";
+    if !app.jobs.is_empty() {
+        s += "  extensions = [(modules = [(name = \"cell:jobs\", internal = true, esModule = embed \".jobs.js\")])],\n";
+    }
+    s += ");\n";
     s
 }

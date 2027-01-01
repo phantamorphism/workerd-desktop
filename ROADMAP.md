@@ -139,6 +139,16 @@ disk until someone has dealt with them.
 no message is lost when the app is killed with some of them out, never more batches are out than `app.json` says, an
 app that was off gets every event of another app once and in order, and the manager shows what each queue holds.
 
+## 15. Jobs
+
+A worker starts a native program for one piece of work, gives it files and gets files back.
+
+**Works when** a run gets its files and parameters and the worker gets what it made, one that takes too long or too
+much memory is ended with everything it started, no more run at once than `app.json` says, nothing is left running
+when the app stops or is killed, the app hears of a run that ended while it was off, and the manager shows how far
+each one is and can stop it.
+Jobs in containers wait for the choice of how Cell runs containers.
+
 ## Next
 
 - **Sources that aren't on this computer,** such as a Git repository or a list on the web. Each kind is a

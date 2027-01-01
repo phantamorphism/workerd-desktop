@@ -212,7 +212,7 @@ pub fn look(dir: &Path) -> Answer<Found> {
         id: app.id.clone(),
         name: app.name.clone(),
         network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
-        services: app.services.values().map(|s| s.command.join(" ")).collect(),
+        services: app.services.values().map(|s| &s.command).chain(app.jobs.values().map(|j| &j.command)).map(|c| c.join(" ")).collect(),
         secrets: app.secrets(),
         links: Links::of(app),
     })

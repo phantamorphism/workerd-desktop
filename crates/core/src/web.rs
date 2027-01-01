@@ -28,7 +28,7 @@ macro_rules! page {
     ($($name:literal),+) => { &[$(($name, include_bytes!(concat!("../ui/", $name)))),+] };
 }
 const PAGE: &[(&str, &[u8])] = page!(
-    "index.html", "style.css", "main.js", "art.js", "choose.js", "config.js", "desktop.js", "dom.js", "market.js", "queues.js", "settings.js", "view.js", "web.js",
+    "index.html", "style.css", "main.js", "art.js", "choose.js", "config.js", "desktop.js", "dom.js", "jobs.js", "market.js", "queues.js", "settings.js", "view.js", "web.js",
     "gear.svg", "left.svg", "out.svg", "plus.svg", "shop.svg", "side.svg", "sliders.svg"
 );
 

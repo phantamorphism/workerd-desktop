@@ -139,17 +139,18 @@ it can reach before it's in.
 
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
   `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports.
-- **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `bucket`, `queue`, `topic`, `secret`,
-  `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can reach nothing it isn't bound to, apart from the public internet, which
-  `"network": "none"` turns off.
+- **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `job`, `bucket`, `queue`,
+  `topic`, `secret`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
+  reach nothing it isn't bound to, apart from the public internet, which `"network": "none"` turns off.
 - **Secrets:** app.json holds their names. The values are in the system's keychain.
 - **`services`:** native programs that start with the app, such as a vault in Rust. Each answers HTTP
   on a Unix socket: it prints `ready` once it listens, then reads one line from stdin, the only
   process id it should answer. See `examples/notes/vault`.
+- **`jobs`:** native programs that run once for each call, such as one that transcribes a recording. See
+  [Jobs](#jobs).
 - **`windows`:** what opens with the app, and where in the app each one starts.
 - **`access`:** by default only the app's own windows can call it. `"local"` lets in anything on this
   computer, and whoever `--listen` lets in. `port` fixes the port.
-
 - **`queues` and `topics`:** messages and events that are kept until they're dealt with. See
   [Queues and topics](#queues-and-topics).
 - **`schedules`:** when to call a worker's `scheduled()`. See [On a schedule](#on-a-schedule).
@@ -222,6 +223,40 @@ its own place, so it catches up after it was off.
 - **Another app can follow a topic** that's `shared`, by the app's id: `"topic": "dev.example.news/found"`. The
   marketplace shows that before you install it. What's sent while either app is off comes later.
 
+## Jobs
+
+A job is a native program that runs once for each call, for work that's too long or too heavy for a worker. It gets a
+folder of its own, and the worker gets what it leaves there:
+
+```json
+"bindings": { "TRANSCRIBE": { "job": "transcribe" } },
+"jobs": { "transcribe": { "command": ["python3", "{app}/transcribe.py"], "timeout": 7200, "memory": 4096, "done": "transcribed" } },
+"queues": { "transcribed": { "consumer": "web" } }
+```
+
+```ts
+const run = await env.TRANSCRIBE.create({ id: video, params: { language: "en" }, files: { "in.mp3": audio.body } });
+// later, in queue(): each message is { job, id, status }
+const run = await env.TRANSCRIBE.get(message.body.id);
+const { status, output, error } = await run.status();   // "complete", "errored" or "terminated"
+const text = await (await run.file("text.json")).text();
+```
+
+- **The program** starts in the run's folder, with `files` in it. `{app}` in its command is the app's folder. `params`
+  come as JSON on stdin and `args` after the command. What it prints is `output`, what it prints on stderr goes to
+  the app's log, and a line there that starts with `progress: ` is what `status()` says meanwhile.
+- **Limits:** a run ends after an hour, or after `timeout` seconds, and when it uses more than `memory` megabytes.
+  One runs at a time, or as many as `maxConcurrency` says, and the others wait their turn.
+- **It ends with the app,** and everything that it started ends with it. A run that was cut off says so and isn't
+  started again by itself. `restart()` does that, in the folder as it was left.
+- **Waiting for it:** `done` names a queue that hears of each run that's over, also after the app was off. For a short one
+  there's `await run.wait()`.
+- **Kept for 7 days,** or `keepDays`, with its files. The app's settings show the last runs under **Programs**, with a
+  button to stop one.
+
+A `service` runs as long as the app and answers many calls. A job starts for one. The program isn't held back from
+anything that you can reach yourself, just like a service, so the marketplace shows its command before you install it.
+
 ## From when you log in
 
 **Start when I log in**, in Cell's settings under **In the background**, is off until you turn it on. Cell then
@@ -289,6 +324,9 @@ for (const command of await env.COMMANDS.list()) {      // the ones that run now
   await env.COMMANDS.call(command.key, "http://command/roll"); // command.info is what it says about itself
 }
 ```
+
+`call()` takes what `fetch()` does. With `{ signal: AbortSignal.timeout(5000) }` it gives up after 5 seconds, and the
+extension's side of it stops too.
 
 The extension says what it adds and binds to what it needs:
 
@@ -363,6 +401,8 @@ and with the same bundled code, and prints the commands to try and deploy them. 
 
 - **Native services** don't run there. A service's `cloudflare` names a worker that takes its place,
   like `examples/notes/src/vault.cloudflare.ts`.
+- **Jobs** don't either, and nothing takes their place by itself: `create()` and `get()` throw. A worker that should
+  work in both can catch that and call something else, such as a container or a service on the web.
 - **Queues** are Cloudflare's, with the app's id before their name, also in `batch.queue`. Make them before the first
   deploy, as with buckets.
 - **Topics** become a small Worker that sends each event to the queues that follow it. Nothing is kept there for a
