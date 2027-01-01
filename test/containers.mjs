@@ -97,8 +97,9 @@ try {
   const left = mine().length;
   h = await host(state);
   check("after everything is killed at once, the next start clears up", left >= 2 && await none(), `${left} were left`);
+  await h.start(DIR);
   await h.quit();
-  check("sockets included", sockets() === before, sockets());
+  check("and the app's own start its sockets", sockets() === before, sockets());
 
   h = await host(state);
   await h.start(DIR);

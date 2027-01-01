@@ -461,7 +461,7 @@
           "format": "double"
         },
         "fuse": {
-          "description": "Lets programs in it mount folders with FUSE, as they always can on Cloudflare. That makes its walls a lot weaker.",
+          "description": "Lets programs in it mount folders with FUSE, as they always can on Cloudflare. A program that wants to\ncan get out of its container with that, to all that Docker can reach on this computer.",
           "type": "boolean"
         },
         "grace": {

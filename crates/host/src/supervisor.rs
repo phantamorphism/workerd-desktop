@@ -172,16 +172,20 @@ fn open_lock(file: &Path) -> io::Result<File> {
 pub(crate) fn lock(state: &Path) -> io::Result<File> {
     fs::create_dir_all(state)?;
     let mut file = open_lock(&state.join("lock"))?;
-    if !try_lock(&file)? {
-        let mut left = String::new();
-        file.read_to_string(&mut left)?;
-        let (pid, sockets) = left.split_once('\n').unwrap_or_default();
+    let free = try_lock(&file)?;
+    let mut left = String::new();
+    file.read_to_string(&mut left)?;
+    let (pid, sockets) = left.split_once('\n').unwrap_or_default();
+    // It's still there if the supervisor was killed, also when its workerd was killed with it.
+    if Path::new(sockets).file_name().is_some_and(|n| n.to_string_lossy().starts_with("wd-")) {
+        let _ = fs::remove_dir_all(sockets);
+    }
+    if !free {
         if let Ok(pid) = pid.parse::<i32>()
             && pid > 1
         {
             // SAFETY: plain system call. The lock being held means that this process still exists.
             unsafe { libc::kill(pid, libc::SIGKILL) };
-            let _ = fs::remove_dir_all(sockets);
         }
         let end = Instant::now() + DRAIN;
         while !try_lock(&file)? {

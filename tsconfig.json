@@ -3,5 +3,5 @@
     "target": "esnext", "module": "esnext", "moduleResolution": "bundler", "strict": true, "noEmit": true, "skipLibCheck": true,
     "allowImportingTsExtensions": true, "lib": ["esnext"], "types": ["@cloudflare/workers-types", "./examples/files.d.ts"]
   },
-  "include": ["examples", "trials", "packages"]
+  "include": ["examples", "packages"]
 }

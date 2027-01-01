@@ -74,6 +74,7 @@ async function visit(id, name) {
 /** Text that can't be read stays text: the forms would show what was there before it. */
 async function enter() {
   const doc = open.get(current);
+  if (tab === "containers" && !(doc?.app && containers.has(doc.app))) tab = "workers";
   if (doc && !AS_TEXT.includes(tab) && !leaveText(doc)) tab = "file";
   await refreshTab();
 }
@@ -339,10 +340,11 @@ function workerSection(app, name, w) {
     button("Add schedule", () => edit((a) => { const l = (at(a).schedules ??= []); l.push({ cron: ["0 * * * *", "0 6 * * *", "*/15 * * * *"].find((c) => !l.some((s) => s.cron === c)) ?? "" }); }), { class: "add", "aria-label": `Add schedule to ${name}` }),
     h("h4", {}, "Durable Object classes"),
     Object.keys(w.objects ?? {}).length > 0 && h("div", { class: "rows" },
-      head("object", "Class it exports", "Stored under", ""),
+      head("object", "Class it exports", "Stored under", "", ""),
       Object.entries(w.objects).map(([c, o]) => h("div", { class: "row object" },
         input(`${name}/o/${c}`, c, (a, v, el) => { if (!cfg.renameObject(a, name, c, v)) el.value = c; }, { mono: true, "aria-label": `Class ${c}` }),
-        h("span", {}, code(o.storageKey ?? `${name}.${c}`), o.container && h("small", {}, "With a container")),
+        code(o.storageKey ?? `${name}.${c}`),
+        o.container ? button("Its container", () => settle("containers"), { class: "ui-plain", "aria-label": `The container of ${c}` }) : button("Add container", async () => { await edit((a) => { at(a).objects[c].container = containers.first(); }); await settle("containers"); }, { class: "ui-plain", "aria-label": `Add a container to ${c}` }),
         removeButton(`class ${c}`, (a) => { delete at(a).objects[c]; })))),
     button("Add class", () => edit((a) => { const o = (at(a).objects ??= {}); o[cfg.free(o, "NewClass")] = {}; }), { class: "add", "aria-label": `Add class to ${name}` }));
 }
@@ -643,7 +645,7 @@ function renderMain() {
       if (AS_TEXT.includes(e.detail.value) || leaveText(doc)) return settle(e.detail.value);
       e.target.selected = tab;
       renderSave();
-    } }, h("div", { role: "tablist", "aria-label": `Settings of ${app.name}` }, Object.entries(TABS).map(([k, t]) => h("button", { value: k, "data-tab": k, "data-key": `tab/${k}` }, t))));
+    } }, h("div", { role: "tablist", "aria-label": `Settings of ${app.name}` }, Object.entries(TABS).filter(([k]) => k !== "containers" || tab === k || (doc.app && containers.has(doc.app))).map(([k, t]) => h("button", { value: k, "data-tab": k, "data-key": `tab/${k}` }, t))));
     $("main").replaceChildren(h("header", { id: "bar" }),
       h("div", { id: "scroll" }, h("div", { class: "column", id: "head" }), h("div", { class: "column", id: "tabrow" }, tabs),
         h("div", { class: `column body${asText ? " fill" : ""}`, "data-part": tab }, (asText ?? views[tab](doc.app, id)).flat(Infinity).filter(Boolean))),

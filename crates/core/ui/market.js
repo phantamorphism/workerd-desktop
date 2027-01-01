@@ -48,7 +48,7 @@ export function reach(x, app) {
     x.open && ["Open to", "Anything on this computer can call it"],
     x.public.length > 0 && ["Open to all", `${list(x.public)}. Whoever reaches its address can ask for what's there, with no need to be one of its windows. The app decides what they get.`],
     x.secrets.length > 0 && ["Asks for", `Secrets: ${list(x.secrets)}`],
-    x.containers && ["Containers", `Runs Linux containers on this computer, with Docker. They can't get to your files.${x.fuse ? " They can mount folders (FUSE), which makes it easier for a program to get out of one." : ""}`, { class: x.fuse ? "ui-bad" : null }],
+    x.containers && ["Containers", `Runs Linux containers on this computer, with Docker. ${x.fuse ? "They can mount folders (FUSE). A program that wants to can get out of one with that, and then reach your files and your network." : "They can't get to your files."}`, { class: x.fuse ? "ui-bad" : null }],
     x.services.length > 0 && ["Runs", `${list(x.services)}. A native program can do anything that you can on this computer.`, { class: "ui-bad" }]);
 }
 

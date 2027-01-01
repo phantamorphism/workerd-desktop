@@ -2,8 +2,9 @@
 import { button, bytes, check, code, field, glyph, h, icon, invoke } from "./dom.js";
 
 const number = (v) => (/^\d+(\.\d+)?$/.test(v) ? +v : v || undefined);
-/** Every class that has a container, and those that could. */
 const classes = (app) => Object.entries(app.workers).flatMap(([worker, w]) => Object.entries(w.objects ?? {}).map(([name, o]) => ({ worker, name, container: o.container })));
+/** What a class gets first. */
+export const first = () => ({ image: { dockerfile: "Dockerfile" } });
 export const has = (app) => classes(app).some((c) => c.container);
 
 /** What keeps an app from having its containers. It may pass by itself, so it's no error. */
@@ -35,10 +36,10 @@ export function live(now, { id, act, when, ask }) {
 }
 
 export function draw(app, now, does) {
-  const { input, edit, remove } = does, all = classes(app), without = all.filter((c) => !c.container);
+  const { input, edit, remove } = does;
   return [
     h("p", { class: "hint" }, "Each Durable Object of a class here can have a Linux container of its own, which its code starts with ctx.container, as on Cloudflare. They stop with the app. They reach the internet only as far as the code lets them, and this computer's network only when the worker may."),
-    all.filter((c) => c.container).map(({ worker, name, container: c }) => {
+    classes(app).filter((c) => c.container).map(({ worker, name, container: c }) => {
       const at = (a) => a.workers[worker].objects[name].container, key = (k) => `c/${worker}/${name}/${k}`;
       const limit = (label, k, usual, hint) => field(label, input(key(k), c[k], (a, v) => { at(a)[k] = number(v); }, { placeholder: usual }), hint);
       const file = (i, of, k, label) => [
@@ -51,11 +52,9 @@ export function draw(app, now, does) {
           c.image && file(c.image, (a) => at(a).image, "image", "Dockerfile"),
           Object.entries(c.images ?? {}).map(([n, i]) => file(i, (a) => at(a).images[n], n, `Dockerfile of ${n}`)),
           limit("Memory, in MB", "memory", "Any amount"), limit("Processors", "cpus", "All of them"),
-          limit("Seconds to finish when it stops", "grace", "0"),
-          check(key("fuse"), "Can mount folders (FUSE)", c.fuse, (on) => edit((a) => { at(a).fuse = on; }), { hint: "Makes its walls weaker" })));
+          limit("Seconds to finish in", "grace", "None"),
+          check(key("fuse"), "Can mount folders (FUSE)", c.fuse, (on) => edit((a) => { at(a).fuse = on; }), { hint: "A program in it can then get out, if it wants to" })));
     }),
-    without.length > 0 ? h("div", { class: "ui-row" }, without.map((c) => button(`Give ${c.name} a container`, () => edit((a) => { a.workers[c.worker].objects[c.name].container = { image: { dockerfile: "Dockerfile" } }; }), { class: "add" })))
-      : !all.length && h("p", { class: "ui-soft" }, "This app has no Durable Object classes. Add one to a worker first."),
-    has(app) && h("section", {}, h("h3", {}, "On this computer"), live(now, does)),
+    h("section", {}, h("h3", {}, "On this computer"), live(now, does)),
   ];
 }

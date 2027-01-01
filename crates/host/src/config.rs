@@ -410,7 +410,8 @@ pub struct Container {
     /// no new ones start meanwhile. None if left out. Cloudflare gives 15 minutes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grace: Option<u32>,
-    /// Lets programs in it mount folders with FUSE, as they always can on Cloudflare. That makes its walls a lot weaker.
+    /// Lets programs in it mount folders with FUSE, as they always can on Cloudflare. A program that wants to
+    /// can get out of its container with that, to all that Docker can reach on this computer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fuse: bool,
 }

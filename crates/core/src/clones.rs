@@ -273,10 +273,11 @@ fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<Strin
     }
     let has = |app: &App, what: fn(&Container) -> bool| app.containers().iter().any(|(_, _, c)| what(c));
     if has(new, |_| true) && !old_app.is_some_and(|o| has(o, |_| true)) {
-        all.push("It runs Linux containers on this computer, with Docker. They can't get to your files".into());
+        let kept = if has(new, |c| c.fuse) { "" } else { ". They can't get to your files" };
+        all.push(format!("It runs Linux containers on this computer, with Docker{kept}"));
     }
     if has(new, |c| c.fuse) && !old_app.is_some_and(|o| has(o, |c| c.fuse)) {
-        all.push("Its containers can mount folders (FUSE). A program that wants to get out of one has an easier time with that".into());
+        all.push("Its containers can mount folders (FUSE). A program that wants to can get out of one with that, and then reach your files and your network".into());
     }
     if widest(new) > old_app.map_or(0, widest) {
         all.push(format!("It can reach {}", if widest(new) == 2 { "the internet and your local network" } else { "the public internet" }));
@@ -553,7 +554,7 @@ impl Core {
     fn install_one(&self, job: &str, stage: &Stage, folder: &str, agreed: bool, cancel: &Cancel) -> Answer<String> {
         let dir = app_folder(&stage.clone, folder)?;
         let app = App::load(&dir)?;
-        if within(&app, &dir, &stage.clone).is_none() && !agreed {
+        if (within(&app, &dir, &stage.clone).is_none() || !app.containers().is_empty()) && !agreed {
             return Err(format!("{} runs programs on this computer, so someone has to agree first.", app.name));
         }
         self.registry.vacant(&app.id, &app.name)?;
