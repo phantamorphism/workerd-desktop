@@ -75,6 +75,11 @@ fn usual_logs(data: &Path) -> Answer<PathBuf> {
     Ok(data.join("logs"))
 }
 
+/// The apps in the list of the Cell with this data, whether it runs or not: id, name and folder.
+pub fn listed(data: &Path) -> Answer<Vec<(String, String, PathBuf)>> {
+    Ok(Registry::load(data.join("apps.json"))?.all().into_iter().map(|e| (e.id, e.name, e.dir)).collect())
+}
+
 /// Writes a file in one step, so that nobody can read half of it.
 fn replace(file: &Path, bytes: &[u8]) -> Answer<()> {
     let temp = file.with_extension(format!("tmp-{}", std::process::id()));

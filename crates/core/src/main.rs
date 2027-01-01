@@ -6,6 +6,7 @@
 //!   cell-core serve-login             the core with no port, as the system starts it when its user logs in
 //!   cell-core install <address> [--yes]   adds an app from a Git repository, and runs it
 //!   cell-core update [app] [--yes]        new versions of the apps that came from Git
+//!   cell-core secret <app> [name] [--delete]   the secrets an app asks for, or the value of one, from the terminal or stdin
 //!   cell-core status | stop
 //!   cell-core check                   says whether this build can start with that data, and changes nothing
 //!   cell-core backup [app] [--to <folder>|<bucket>|off] [--endpoint <address>] [--region <name>] [--every <hours>] [--days <number>]
@@ -18,6 +19,8 @@
 //!   cell-core end-pass <app> <who>
 //!
 //! The environment has the rest: CELL_DATA, CELL_PORT, CELL_LISTEN, CELL_NAME, CELL_TOKEN, CELL_SECRETS.
+
+mod secret;
 
 use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
@@ -465,28 +468,7 @@ fn keys() -> Answer<Option<Value>> {
     if id.is_empty() {
         return Ok(None);
     }
-    eprint!("Secret access key (it doesn't show): ");
-    // Ctrl-C waits until the terminal shows what's typed again.
-    // SAFETY: plain system calls on structs that live here, for this process's own terminal and its one thread.
-    let (before, interrupt) = unsafe {
-        let mut interrupt: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&raw mut interrupt);
-        libc::sigaddset(&raw mut interrupt, libc::SIGINT);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const interrupt, std::ptr::null_mut());
-        let mut t: libc::termios = std::mem::zeroed();
-        libc::tcgetattr(0, &raw mut t);
-        let hidden = libc::termios { c_lflag: t.c_lflag & !libc::ECHO, ..t };
-        libc::tcsetattr(0, libc::TCSANOW, &raw const hidden);
-        (t, interrupt)
-    };
-    let secret = line();
-    // SAFETY: as above.
-    unsafe {
-        libc::tcsetattr(0, libc::TCSANOW, &raw const before);
-        eprintln!();
-        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const interrupt, std::ptr::null_mut());
-    }
-    Ok(Some(json!({ "id": id, "secret": secret? })))
+    Ok(Some(json!({ "id": id, "secret": secret::typed("Secret access key (it doesn't show): ")?.trim() })))
 }
 
 fn backup(args: &[String]) -> Answer<()> {
@@ -629,6 +611,15 @@ fn main() -> ExitCode {
         ("start", _) => start(&apps),
         ("install", _) if words.len() == 1 => install(&words[0], yes),
         ("update", _) if words.len() < 2 => update(words.first().map(String::as_str), yes),
+        ("secret", _) => {
+            let delete = words.iter().position(|w| w == "--delete").map(|i| words.remove(i)).is_some();
+            match &words[..] {
+                [app] if !delete => secret::run(app, None, false),
+                [app, name] => secret::run(app, Some(name), delete),
+                // It may be the value, so it isn't said again.
+                _ => Err("Give an app, or an app and a secret's name. The value isn't part of the command: it's asked for, or read from stdin.".into()),
+            }
+        }
         ("status", []) => status(),
         ("stop", []) => stop(),
         ("check", []) => data_folder().and_then(|data| cell_core::check(&data)),
@@ -641,7 +632,7 @@ fn main() -> ExitCode {
         ("unshare", [_]) => running().and_then(|core| core.ask::<Value>("unshare", json!({ "id": named(&core, &words[0])? })).map(drop)),
         ("pass", [_] | [_, _] | [_, _, _]) => pass(&words[0], word(1), word(2)),
         ("end-pass", [_, _]) => running().and_then(|core| core.ask::<Value>("end_pass", json!({ "id": named(&core, &words[0])?, "pass": words[1] })).map(drop)),
-        _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, install <address>, update [app], status, stop, check, backup, copies <app>, restore <app> <copy>, tunnel, share, unshare, pass or end-pass".into()),
+        _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, install <address>, update [app], secret <app> [name], status, stop, check, backup, copies <app>, restore <app> <copy>, tunnel, share, unshare, pass or end-pass".into()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

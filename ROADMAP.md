@@ -184,7 +184,14 @@ A repository with a list of others is a source in the marketplace.
 **Works when** adding one runs and installs nothing, each app shows what it reaches from its own repository before it's
 installed, a list can't lead to files of whoever adds it, and the last list is still there with no network.
 
-## 20. An app on the internet
+## 20. What a terminal can do
+
+An app's secrets can be set without a window, which a container and an app that runs by itself need.
+
+**Works when** a value that's typed never shows, one from another program arrives whole, neither is in a command, a log or
+a list of processes, and the app has it from its next start, in Cell and by itself.
+
+## 21. An app on the internet
 
 Someone shares an app through a tunnel of theirs at Tailscale or Cloudflare, and makes a pass for each agent or browser
 that may use it.

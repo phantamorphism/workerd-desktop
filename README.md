@@ -18,6 +18,7 @@ cell status                           # what runs, also with the window closed
 cell stop                             # stops all of it
 cell install someone/app              # adds an app from a Git repository, and runs it
 cell update                           # new versions of the apps that came from Git
+cell secret notes AUTHOR              # sets a password or key that an app asks for
 cell backup --to <folder>             # keeps copies of the apps' data there
 ```
 
@@ -232,7 +233,10 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `job`, `bucket`, `queue`,
   `topic`, `secret`, `assets`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
   reach nothing it isn't bound to, apart from the public internet, which `"network": "none"` turns off.
-- **Secrets:** app.json holds their names. The values are in the system's keychain.
+- **Secrets:** app.json holds their names. The values are in the system's keychain. Set them in the app's settings, or
+  from a terminal: `cell secret <app> <name>` asks for the value without showing it, or reads it from another program,
+  as in `cell secret notes KEY < key.txt`. The value is never part of the command, where the shell and other programs
+  could see it. `<app>` can be a folder too, for an app that only runs by itself.
 - **`services`:** native programs that start with the app, such as a vault in Rust. Each answers HTTP
   on a Unix socket: it prints `ready` once it listens, then reads one line from stdin, the only
   process id it should answer. See `examples/notes/vault`.

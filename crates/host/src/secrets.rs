@@ -43,6 +43,10 @@ fn change(file: &Path, f: impl FnOnce(&mut Kept)) -> Result<(), String> {
     let mut kept = read(file)?;
     f(&mut kept);
     let temp = file.with_extension("tmp");
+    // The first secret can come before anything else that Cell keeps.
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    }
     let _ = fs::remove_file(&temp);
     let write = || {
         let mut to = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp)?;
