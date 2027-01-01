@@ -241,6 +241,8 @@ pub struct Found {
     /// Folders that answer also without being one of its windows.
     public: Vec<String>,
     services: Vec<String>,
+    /// Whether it can run code that isn't in its folder.
+    loads: bool,
     /// Whether anything on this computer can call it.
     open: bool,
     secrets: Vec<String>,
@@ -309,6 +311,7 @@ fn found(dir: PathBuf, app: App) -> Found {
         network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
         public: app.public.clone(),
         services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
+        loads: app.loads_code(),
         open: app.access == Access::Local,
         secrets: app.secrets(),
         links: Links::of(app),

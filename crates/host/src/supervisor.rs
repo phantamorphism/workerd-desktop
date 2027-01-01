@@ -61,7 +61,7 @@ pub(crate) struct Spec {
     pub has_queues: bool,
     /// The folders of files that workers serve.
     pub assets: BTreeMap<String, PathBuf>,
-    /// For what workerd calls experimental: its R2, and one worker calling another's `scheduled()`.
+    /// For what workerd calls experimental: its R2, loading code, and one worker calling another's `scheduled()`.
     pub experimental: bool,
     pub env: BTreeMap<String, String>,
 }

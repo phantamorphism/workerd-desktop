@@ -124,6 +124,9 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     if !app.jobs.is_empty() {
         notes.push("Jobs are native programs, and those don't run there: create() and get() throw. The nearest thing is a Container.".into());
     }
+    if app.loads_code() {
+        notes.push("Loading code there needs a paid Workers plan, and limits.cpuMs holds there, unlike here.".into());
+    }
     if app.access == Access::Windows {
         notes.push("On the desktop only the app's own windows can call it. There, anyone with its address can, unless you put something like Cloudflare Access in front.".into());
     }
@@ -176,7 +179,7 @@ fn topics_script(app: &App) -> String {
 
 fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn(&str) -> String, host: &str) -> Script {
     let (mut objects, mut services, mut vars, mut secrets) = (Vec::new(), Vec::new(), serde_json::Map::new(), Vec::new());
-    let (mut buckets, mut producers) = (Vec::new(), Vec::new());
+    let (mut buckets, mut producers, mut loaders) = (Vec::new(), Vec::new(), Vec::new());
     let mut needs = BTreeSet::new();
     for (key, b) in &w.bindings {
         let mut service = |to: String, entrypoint: Option<&str>| {
@@ -206,6 +209,7 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
             }
             Binding::Job(_) => service(host.to_owned(), Some("Job")),
             Binding::Assets(_) => {}
+            Binding::Loader(_) => loaders.push(json!({ "binding": key })),
             Binding::Windows(_) => service(host.to_owned(), Some("Windows")),
             Binding::Extensions(_) => service(host.to_owned(), Some("Extensions")),
             Binding::Offered(_) | Binding::Added(_) => unreachable!("refused before"),
@@ -260,6 +264,7 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
     set("queues", json!({ "producers": producers, "consumers": consumers }), none);
     let crons: Vec<_> = w.schedules.iter().map(|s| &s.cron).collect();
     set("triggers", json!({ "crons": crons }), crons.is_empty());
+    set("worker_loaders", json!(loaders), loaders.is_empty());
     set("r2_buckets", json!(buckets), buckets.is_empty());
     set("services", json!(services), services.is_empty());
     // Also when there are none: without the list, `wrangler dev` gives every Worker all of .dev.vars.
