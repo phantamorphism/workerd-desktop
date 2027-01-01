@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use cell_core::client::Client;
-use cell_core::{Answer, Hello, data_folder, serve};
+use cell_core::{Answer, Hello, already, data_folder, serve};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -139,6 +139,11 @@ fn install(address: &str, yes: bool) -> Answer<()> {
         let all: Vec<_> = got.apps.iter().map(|a| format!("  {}: cell install '{at}#{named}:{}'", plain(&a.name), plain(&a.folder))).collect();
         return Err(format!("There are {} there. Say which one:\n{}", many(got.apps.len(), "app"), all.join("\n")));
     };
+    let here: Vec<Value> = core.ask("apps", json!({}))?;
+    if let Some(same) = here.iter().find(|a| a["id"] == app.id.as_str()) {
+        drop_it()?;
+        return Err(already(same["name"].as_str().unwrap_or(&app.name), same["dir"].as_str().unwrap_or_default(), same["git"]["address"].as_str()));
+    }
     println!("{} {}, from {}", plain(&app.name), got.at, got.address);
     say_all("What it does and can reach:", &app.reach);
     let nothing = ["Nothing outside the app".to_owned()];
@@ -149,7 +154,6 @@ fn install(address: &str, yes: bool) -> Answer<()> {
     };
     had(app);
     // Those that are here already stay as they are.
-    let here: Vec<Value> = core.ask("apps", json!({}))?;
     let with: Vec<_> = app.with.iter().filter(|w| !here.iter().any(|a| a["id"] == w.id.as_str())).collect();
     for w in &with {
         say_all(&format!("It comes with {}, which does and can reach:", plain(&w.name)), if w.reach.is_empty() { &nothing } else { &w.reach });
@@ -256,6 +260,8 @@ fn status() -> Answer<()> {
     };
     let hello: Hello = core.ask("hello", json!({}))?;
     let memory: HashMap<String, u64> = core.ask("memory", json!({}))?;
+    // A core from before an update doesn't know of these.
+    let troubles: HashMap<String, String> = core.ask("container_troubles", json!({})).unwrap_or_default();
     let window = if hello.window { "with its window open" } else { "with no window" };
     let name = hello.name.map_or(String::new(), |n| format!(" \"{n}\""));
     println!("Cell{name} runs {window}, as process {}.", hello.pid);
@@ -265,8 +271,11 @@ fn status() -> Answer<()> {
         None => println!("  In a browser: not now. `cell start` opens a port for one."),
     }
     println!("  {}{}", many(hello.running.len(), "app"), if hello.running.is_empty() { " running" } else { " running:" });
-    for (id, name) in &hello.running {
-        println!("    {name} ({id}){}", memory.get(id).map_or(String::new(), |b| format!(", {} MB", b / 1024 / 1024)));
+    for (id, name) in hello.running {
+        println!("    {name} ({id}){}", memory.get(&id).map_or(String::new(), |b| format!(", {} MB", b / 1024 / 1024)));
+        if let Some(why) = troubles.get(&id) {
+            why.lines().for_each(|line| println!("      {}", plain(line)));
+        }
     }
     if !hello.shared.is_empty() {
         println!("  On the internet, for whoever has a pass:");
@@ -622,9 +631,6 @@ fn main() -> ExitCode {
     cell_host::init();
     let mut args = std::env::args_os().skip(1);
     let command = args.next().unwrap_or_default();
-    if command == "tend" {
-        return cell_core::tend::keep(args);
-    }
     let args: Vec<_> = args.collect();
     let mut words: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let git = ["install", "update"].iter().any(|c| command == *c);

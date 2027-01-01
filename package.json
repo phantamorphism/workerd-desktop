@@ -1,6 +1,6 @@
 {
   "name": "cell",
-  "version": "0.1.8",
+  "version": "0.1.10",
   "private": true,
   "type": "module",
   "bin": {
@@ -23,6 +23,7 @@
     "test:package": "npm run build && test/ui.sh test/package.mjs",
     "test:npm": "npm run npm && test/ui.sh test/npm.mjs",
     "test:internet": "cargo build -p cell-core -p notes-vault && node test/outside.mjs && node test/internet.mjs",
+    "test:containers": "npm run build && node test/containers.mjs && node test/agent.mjs && node test/containers-page.mjs",
     "test:cloudflare": "npm run build && node test/cloudflare.mjs",
     "schema": "UPDATE_SCHEMA=1 cargo test -p cell-host the_schema_file_is_current"
   },
@@ -32,6 +33,7 @@
     "workerd": "1.20261229.1"
   },
   "devDependencies": {
+    "@cloudflare/containers": "^0.3.7",
     "@cloudflare/workers-types": "5.20261229.1",
     "@tauri-apps/cli": "2.13.1",
     "typescript": "7.1.2"

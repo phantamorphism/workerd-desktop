@@ -3,11 +3,11 @@
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use cell_host::tend::{Cancel, Errand};
 use serde::{Deserialize, Serialize};
 
 use crate::Answer;
 use crate::apps::plain;
-use crate::tend::{Cancel, Errand};
 use crate::versions::{Version, newest};
 
 /// How long a look at a repository can take, and getting one.
@@ -67,6 +67,24 @@ impl Address {
 pub fn name_of(url: &str) -> &str {
     let last = url.trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or(url);
     last.strip_suffix(".git").unwrap_or(last)
+}
+
+/// Whether two addresses are of the same repository. People clone over https or ssh, and with `.git` or without.
+pub fn same_place(a: &str, b: &str) -> bool {
+    fn place(url: &str) -> String {
+        let (scheme, rest) = url.split_once("://").map_or((None, url), |(scheme, rest)| (Some(scheme), rest));
+        let (host, path) = match scheme {
+            None if rest.starts_with('/') => ("", rest),
+            None => rest.split_once(':').unwrap_or((rest, "")),
+            Some(_) => rest.split_once('/').unwrap_or((rest, "")),
+        };
+        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+        // The port is the server's way in for https or ssh, so it says nothing about which repository it is.
+        let host = host.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(host, _)| host);
+        let path = path.trim_matches('/');
+        format!("{host}/{}", path.strip_suffix(".git").unwrap_or(path)).to_lowercase()
+    }
+    place(a) == place(b)
 }
 
 fn web(url: &str) -> Answer<(String, Option<String>)> {
@@ -342,6 +360,14 @@ pub fn changed(clone: &Path, commit: &str) -> Answer<Vec<String>> {
     Ok(said.split('\0').filter(|l| !l.is_empty()).map(str::to_owned).collect())
 }
 
+/// The repository that this folder was cloned from, and where in it the folder is, with nothing for its top. This asks
+/// only the clone itself.
+pub fn cloned_from(dir: &Path) -> Option<(String, String)> {
+    let top = dir.ancestors().find(|d| d.join(".git").exists())?;
+    let url = git(top, &["config", "--local", "--get", "remote.origin.url"], LOOK, &Cancel::default(), None).ok()?;
+    Some((url.trim().to_owned(), dir.strip_prefix(top).ok()?.to_str()?.to_owned()))
+}
+
 /// The folders in a clone that have an app in them, as paths from its top. None lies deep.
 pub fn apps_in(clone: &Path, file: &str) -> Vec<PathBuf> {
     fn look(clone: &Path, at: &Path, deep: usize, file: &str, found: &mut Vec<PathBuf>) {
@@ -397,6 +423,18 @@ mod tests {
             assert!(why.contains("out of the address") && !why.contains("secret"), "{why}");
         }
         assert_eq!(name_of("git@h:a/b.git"), "b");
+    }
+
+    #[test]
+    fn one_repository_has_several_addresses() {
+        let one = "https://github.com/a/b";
+        for same in ["https://github.com/a/b.git", "git@github.com:a/b.git", "ssh://git@github.com/a/b", "ssh://git@github.com:22/A/b/", "https://me@github.com/a/b"] {
+            assert!(same_place(one, same), "{same}");
+        }
+        for other in ["https://github.com/a/bb", "https://github.com/c/b", "https://example.com/a/b", "git@example.com:a/b", "/a/b", ""] {
+            assert!(!same_place(one, other), "{other}");
+        }
+        assert!(same_place("/srv/b.git", "file:///srv/b.git") && !same_place("/srv/b", "/srv/c"));
     }
 
     #[test]

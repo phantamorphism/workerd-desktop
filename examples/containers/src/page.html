@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Boxes</title>
+<style>
+  :root { color-scheme: light dark; font: 14px system-ui; }
+  body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto 1fr auto; }
+  header, form { display: flex; gap: 8px; padding: 12px; align-items: center; }
+  pre { margin: 0; padding: 12px; overflow: auto; font: 13px ui-monospace, monospace; border-block: 1px solid #8884; white-space: pre-wrap; }
+  input, select, button { font: inherit; padding: 5px 10px; } form input { flex: 1; font-family: ui-monospace, monospace; }
+</style>
+<header><select aria-label="Box"><option>one<option>two<option>three</select><span id="state">No container yet</span><span style="flex:1"></span><button id="keep">Keep files</button><button id="stop">Stop</button></header>
+<pre></pre>
+<form><input aria-label="Command" placeholder="uname -a; echo hello > note.txt; ls" autofocus><button>Run</button></form>
+<script type="module">
+  const $ = (s) => document.querySelector(s), out = $("pre"), box = $("select");
+  const say = (t) => { out.textContent += t + "\n"; out.scrollTop = out.scrollHeight; };
+  const ask = async (what, body) => { $("#state").textContent = "Working"; const r = await (await fetch(`/box/${box.value}/${what}`, { method: "POST", body })).json(); $("#state").textContent = r.error ? "Failed" : what === "stop" ? "Stopped" : "Running"; if (r.error) say(r.error); return r; };
+  $("form").onsubmit = async (e) => { e.preventDefault(); const i = $("form input"), c = i.value; if (!c) return; i.value = ""; say(`${box.value} $ ${c}`); const r = await ask("run", c); if (!r.error) say(r.text.trimEnd() + (r.exitCode ? `\n(exit ${r.exitCode})` : "")); };
+  $("#keep").onclick = async () => { const r = await ask("keep"); if (!r.error) say(`${box.value}: files kept`); };
+  $("#stop").onclick = async () => { await ask("stop"); say(`${box.value}: stopped`); };
+  box.onchange = () => { $("#state").textContent = ""; };
+</script>

@@ -36,6 +36,12 @@ pub struct Entry {
     pub others: Map<String, Value>,
 }
 
+/// Why an app doesn't come in beside one with its id. The one that's here is called this, and is from there.
+pub fn already(name: &str, dir: &str, address: Option<&str>) -> String {
+    let from = address.map_or_else(|| format!("the folder {dir}"), str::to_owned);
+    plain(&format!("{name} is in Cell already, from {from}. There's nothing to install, and nothing that you have to remove."))
+}
+
 fn known_places<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, Place>, D::Error> {
     let all = BTreeMap::<String, Value>::deserialize(from)?;
     Ok(all.into_iter().filter_map(|(name, place)| Some((name, serde_json::from_value(place).ok()?))).collect())
@@ -111,8 +117,7 @@ impl Registry {
             return Err(format!("{name} is in the list already, added by another version of Cell that this one can't follow"));
         }
         match self.find(id) {
-            Ok(same) if same.git.is_some() => Err(format!("{name} is in the list already, from {}. Two apps with one id would share their data.", same.git.map(|g| g.address).unwrap_or_default())),
-            Ok(same) => Err(format!("{} has the same id, {id}. Two apps with one id would share their data.", same.dir.display())),
+            Ok(same) => Err(already(&same.name, &same.dir.to_string_lossy(), same.git.as_ref().map(|g| g.address.as_str()))),
             Err(_) => Ok(()),
         }
     }
@@ -167,6 +172,8 @@ pub struct Links {
     /// Its topics that other apps can follow, and those of others that it follows, as `<app>/<topic>`.
     topics: Vec<String>,
     follows: Vec<String>,
+    /// Whether any of its Durable Objects has a container.
+    containers: bool,
     /// Whether it has a picture of its own.
     icon: bool,
     /// The paths that others can reach once it's shared. Nothing when it doesn't say.
@@ -190,7 +197,7 @@ impl Links {
         let kinds = app.kinds.iter().map(|(id, k)| NewKind { from: format!("{}/{id}", app.id), name: k.name.clone(), about: k.about.clone(), gives: k.gives }).collect();
         let topics = app.shares().map(str::to_owned).collect();
         let follows = app.follows().into_iter().map(|(id, topic)| format!("{id}/{topic}")).collect();
-        Self { topics, follows, uses, kinds, shares, icon: app.icon.is_some(), outside: app.outside, accepts: app.accepts, extends: app.extends }
+        Self { containers: !app.containers().is_empty(), topics, follows, uses, kinds, shares, icon: app.icon.is_some(), outside: app.outside, accepts: app.accepts, extends: app.extends }
     }
 }
 
@@ -238,6 +245,8 @@ pub struct Found {
     /// Folders that answer also without being one of its windows.
     public: Vec<String>,
     services: Vec<String>,
+    /// Whether its containers can mount folders, which makes their walls weaker.
+    fuse: bool,
     /// Whether anything on this computer can call it.
     open: bool,
     secrets: Vec<String>,
@@ -306,6 +315,7 @@ fn found(dir: PathBuf, app: App) -> Found {
         network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
         public: app.public.clone(),
         services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
+        fuse: app.containers().iter().any(|(_, _, c)| c.fuse),
         open: app.access == Access::Local,
         secrets: app.secrets(),
         links: Links::of(app),

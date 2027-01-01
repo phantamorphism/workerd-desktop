@@ -147,7 +147,7 @@ A worker starts a native program for one piece of work, gives it files and gets 
 much memory is ended with everything it started, no more run at once than `app.json` says, nothing is left running
 when the app stops or is killed, the app hears of a run that ended while it was off, and the manager shows how far
 each one is and can stop it.
-Jobs in containers wait for the choice of how Cell runs containers.
+A job in a container is an object that starts one, and hears when it ended. See 20.
 
 ## 16. A folder of files
 
@@ -199,6 +199,16 @@ An app says which extensions come with it, and they're added with it and start a
 Git and for an app that a command opens; and one Restart runs the new code of the app and of its extensions, where a
 mistake in the app stops nothing and one in an extension leaves that one running as it was.
 
+## 22. An app on the internet
+
+Someone shares an app through a tunnel of theirs at Tailscale or Cloudflare, and makes a pass for each agent or browser
+that may use it.
+
+**Works when** a call with a pass reaches that app with its streams and WebSockets, and one without reaches nothing; no
+name, address or header in a call leads to Cell itself or another app; ending a pass or the sharing closes what was open;
+and no tunnel is left after `cell stop`, a crash, or a kill of any of the programs. Tested with stand-ins for the two
+tunnels' programs. It hasn't been tried with a real one.
+
 ## Next
 
 - **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.
@@ -213,3 +223,14 @@ mistake in the app stops nothing and one in an extension leaves that one running
 - Updates, storage migrations, signing and notarizing
 - A hardened sandbox for apps you don't trust
 - Windows, the operating system
+
+## 20. Containers
+
+A Durable Object has a Linux container of its own, with the code that it would have on Cloudflare. Docker or OrbStack
+runs it.
+
+**Works when** an app that uses Cloudflare's library for containers runs unchanged; no container can reach this computer,
+what runs on it, its network or another container, and none of those can reach into it; every web request that one makes
+goes through the worker, if the worker says so; the app starts without Docker, says what's missing and goes on by itself
+once it's there; nothing is left running after a stop, a quit or a crash; one that's asked to stop has the time it was
+given to finish; and a new version's images are built while the old one runs. Tested on Linux.
