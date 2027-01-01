@@ -68,6 +68,11 @@ export default {
       inner.headers.delete("host-session");
       return env.APP.fetch(inner);
     }
+    // The host asks what the app is in the middle of, before it stops it.
+    if (url.pathname === "/.host/busy") {
+      if (!same(req.headers.get("host-session"), session)) return refuse();
+      return env.BUSY.fetch(`http://busy/${url.search}`);
+    }
     const cookies = req.headers.get("cookie") ?? "";
     const [ours, rest] = [[], []];
     for (const c of cookies.split(/;\s*/)) (c.startsWith("host-session=") ? ours : rest).push(c);

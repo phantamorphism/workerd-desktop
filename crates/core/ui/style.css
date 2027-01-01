@@ -47,7 +47,8 @@ ui-shell:not([data-side=none]) #bar > [data-ui-fold] { display: none } ui-shell:
 .top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-space-3) } .top > .ui-head { flex: 1 1 auto; min-width: 0 }
 .column > :is(.problem, .trouble) { margin-top: var(--ui-space-4) } #problem :is(.problem, .trouble) { margin: 0 var(--ui-space-3) var(--ui-space-3) }
 .problem > .ui-grow { white-space: pre-wrap; max-height: 160px; overflow: auto; font: 12px/1.6 var(--ui-mono) }
-section { margin-top: var(--ui-space-6) } section > header { display: flex; align-items: center; gap: var(--ui-space-2); min-height: 28px; margin-bottom: var(--ui-space-3) } section > header > :first-child { flex: 1; min-width: 0 }
+section { margin-top: var(--ui-space-6) } .waiting b { font-weight: var(--ui-weight-strong) } #waits .waiting { flex-wrap: wrap; margin: 0; padding: 12px } #waits .waiting > .ui-grow { flex-basis: 70% } #waits .waiting > .ui-row { margin-inline-start: auto }
+section > header { display: flex; align-items: center; gap: var(--ui-space-2); min-height: 28px; margin-bottom: var(--ui-space-3) } section > header > :first-child { flex: 1; min-width: 0 }
 #installed:first-child > :first-child { margin-top: 0 }
 section h3 { font-size: calc(var(--ui-size-title) + 2px); font-weight: var(--ui-weight-strong); letter-spacing: -.01em; overflow-wrap: anywhere } section > h3 { margin-bottom: var(--ui-space-3) } section h4 { margin: var(--ui-space-5) 0 var(--ui-space-2); font-size: var(--ui-size-text); font-weight: var(--ui-weight-strong) }
 section > header small { color: var(--ui-faint); font-size: var(--ui-size-small); overflow-wrap: anywhere } small { font-size: var(--ui-size-small) }

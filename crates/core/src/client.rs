@@ -83,7 +83,7 @@ impl Client {
         // The new one does what the old one did.
         let mut env = hello.hand_on();
         let apps = running.up()?;
-        running.quit(data)?;
+        crate::patience::during(&running, false, false, || running.quit(data, false))?;
         Self::start(data, program, &env, &apps).map_err(|problem| {
             // The old one is still there only when the new one is somewhere else.
             let Some(old) = hello.program.filter(|p| build_of(p).is_ok_and(|build| build == hello.build)) else { return problem };
@@ -96,8 +96,9 @@ impl Client {
     }
 
     /// Ends it, and waits until it has let go of its data. Until then no other core can start with that.
-    pub fn quit(&self, data: &Path) -> Answer<()> {
-        self.ask::<Value>("quit", json!({}))?;
+    /// With `now` it waits for no app that's in the middle of something.
+    pub fn quit(&self, data: &Path, now: bool) -> Answer<()> {
+        self.ask::<Value>("quit", json!({ "now": now }))?;
         let end = Instant::now() + Duration::from_secs(60);
         while is_held(data) {
             if Instant::now() > end {

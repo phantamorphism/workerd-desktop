@@ -15,7 +15,7 @@ cell examples/notes                   # opens an app in the manager
 cell hello.ts                         # one worker, with no app.json
 cell examples/notes --standalone      # by itself, without the manager
 cell status                           # what runs, also with the window closed
-cell stop                             # stops all of it
+cell stop                             # stops all of it. With --now it waits for nothing
 cell install someone/app              # adds an app from a Git repository, and runs it
 cell update                           # new versions of the apps that came from Git
 cell restart notes                    # runs its new code, and that of its extensions
@@ -238,7 +238,7 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
   `wrangler deploy --dry-run --outdir dist`, `"bundled": true` runs that as it is. `objects` lists the Durable Object classes a worker exports, which can have
   [containers](#containers), and `assets` a [folder of files](#a-folder-of-files) that it serves.
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `job`, `bucket`, `queue`,
-  `topic`, `secret`, `assets`, `loader`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
+  `topic`, `secret`, `assets`, `busy`, `loader`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
   reach nothing it isn't bound to, apart from the public internet, which `"network": "none"` turns off.
 - **Secrets:** app.json holds their names. The values are in the system's keychain. Set them in the app's settings, or
   from a terminal: `cell secret <app> <name>` asks for the value without showing it, or reads it from another program,
@@ -412,8 +412,8 @@ const answer = await this.ctx.container.getTcpPort(8080).fetch("http://box/");
   don't exist anywhere.
 - **`memory`** in megabytes and **`cpus`** are limits for each container. Without them it can use all there is.
 - **`grace`** is how many seconds containers get to finish when the app stops or gets an update. They hear `SIGTERM` right
-  away, and are ended after that time, or when you press **Stop now**. Without it they end at once, and Quit waits
-  for 10 seconds at most.
+  away, and are ended after that time, or when you press **Stop now**. Quit and `cell stop` give them the same time
+  and say so, and a shutdown waits for 10 seconds at most. Without it they end at once.
 - **`fuse`** lets a container mount file systems of its own. A program that wants to can get out of its container with
   that, to all that Docker can reach here, your files too. So it's off unless `app.json` says so, and shown before an app
   is installed. No other privilege can be asked for, and no folder of this computer can be mounted.
@@ -498,6 +498,39 @@ const answer = await tool.getEntrypoint().fetch(req);
 - **Whoever installs the app is told once,** before it's added or when an update brings this, that it can run code that
   isn't in its repository. Cell doesn't ask about each thing that it loads.
 
+## An app that's in the middle of something
+
+Stopping an app can cut off what it's doing, such as an agent that's halfway through its work. An app that says what
+that is gets to finish first. It has a binding for it:
+
+```json
+"web": { "main": "src/web.ts", "bindings": { "BUSY": { "busy": true } } }
+```
+
+```ts
+using work = await env.BUSY.start("Writing the report");
+if (!work) return later();      // Cell is about to stop the app, so begin nothing now
+await work.say("Checking the report");
+```
+
+- **Before a stop,** Cell asks the app and waits until nothing is left: also before a restart, an update of the app or of Cell
+  itself, putting back a backup, moving the data, removing the app, and Quit. Cell's window and the terminal say what it waits
+  for and until when, and whoever is there can have it stop now, or go on after all. An app that says nothing stops as fast
+  as it always did.
+- **Work is over** when it's disposed of, which `using` does, after `work.end()`, or by itself once the request or the object that
+  began it is gone. A Durable Object keeps it in a field for work that no request waits for.
+- **While Cell waits,** `start()` gives `null` and `env.BUSY.stopping()` is true, so that an app can leave the rest for its next
+  start. If someone has it go on, it can begin again.
+- **It can't hold Cell up for good.** Cell waits for an hour at most. An app that doesn't answer within 3 seconds isn't
+  waited for, or within 30 seconds if it was busy just before.
+- **Not everything waits.** When the computer shuts down, you log out, or something ends Cell with a signal, apps stop at once, as
+  after a crash. So write things down on the way: this saves work, and doesn't keep data whole.
+- **In a terminal,** `cell stop --now` doesn't wait, nor do `restart`, `update` and `restore` with `--now`. Where Cell or an app
+  runs in the terminal itself, Ctrl-C waits, and a second one ends it. The window of an app by itself asks when it closes.
+  Ending that with Ctrl-C waits for nothing.
+
+On Cloudflare nobody asks, and `start()` gives work that nothing waits for.
+
 ## From when you log in
 
 **Start when I log in**, in Cell's settings under **In the background**, is off until you turn it on. Cell then
@@ -517,7 +550,7 @@ says that your apps may need a change.
   there's no button. Files that git doesn't know stay where they are.
 - **The new version is built first,** in the `versions` folder where Cell keeps its data, while your apps go on. It shares
   the clone's `target` folder. Then Cell checks that it can start.
-- **Then every app stops for a moment.** The new version starts with the apps that ran, and with the window if it was open.
+- **Then every app stops for a moment,** once it's done with what it's [in the middle of](#an-app-thats-in-the-middle-of-something). The new version starts with the apps that ran, and with the window if it was open.
   Your clone goes forward last, and `cell` there starts that same version for as long as you change nothing.
 - **If Cell or all of the apps don't start with it,** the version before comes back. If workerd changed, the apps' data does
   too, as it was. One app that doesn't start is no reason to go back: it may have a fault of its own.

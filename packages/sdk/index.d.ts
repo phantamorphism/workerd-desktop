@@ -30,6 +30,27 @@ export interface Windows {
   list(): Promise<OpenWindow[]>;
 }
 
+/** A piece of work that Cell waits for. */
+export interface Work extends Disposable {
+  /** Changes what it's called, for whoever waits. */
+  say(what: string): Promise<void>;
+  /** It's done. That happens by itself when the request or the object that holds this is gone. */
+  end(): Promise<void>;
+}
+
+/**
+ * What this app is in the middle of, from a binding of the kind `{ "busy": true }`. Cell waits for it before it stops
+ * the app, for an hour at most, and whoever stops it can choose not to wait.
+ *
+ * On Cloudflare nobody asks: `start()` gives a piece of work that nothing waits for.
+ */
+export interface Busy {
+  /** Starts a piece of work, called what people see. `null` when Cell is waiting to stop the app: don't begin then. */
+  start(what: string): Promise<Work | null>;
+  /** Whether Cell is waiting to stop the app, for one that wants to leave something for later. */
+  stopping(): Promise<boolean>;
+}
+
 /** How a run of a job is. The times are in milliseconds since 1970. */
 export interface JobStatus {
   id: string;

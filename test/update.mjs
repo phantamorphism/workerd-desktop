@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { app, ask, clone, count, data, env, git, hold, home, push, ruined, until } from "./clone.mjs";
 import { check, corePid, coreTree, finish, gone, temp } from "./lib.mjs";
 
@@ -101,6 +101,27 @@ try {
   was = corePid(data);
   check("and `cell` there doesn't undo it", cell("start").code === 0 && corePid(data) === was);
   check("the newer one can come back", u.back === second.slice(0, 7));
+
+  // An app that's in the middle of something.
+  const fourth = push("nothing"), busy = "dev.example.busy";
+  await ask("look_for_update");
+  spawnSync(join(clone, "target/debug/cell-core"), ["start", resolve("test/busy")], { env });
+  const say = async (path) => { const url = await ask("window_url", { id: busy, path: "/" }), first = await fetch(url, { redirect: "manual" }); return (await fetch(new URL(path, url), { headers: { cookie: first.headers.get("set-cookie").split(";")[0] } })).json(); };
+  const waits = () => until(async () => (await ask("waiting")).find((w) => w.id === busy));
+  await until(async () => (await ask("apps")).find((a) => a.id === busy)?.status.state === "running");
+  await say("/begin");
+  was = corePid(data);
+  await ask("update");
+  check("an update waits for it", (await waits())?.work[0]?.what === "Writing the report" && (await ask("updates")).doing === "Waiting" && corePid(data) === was);
+  await ask("keep_running", { id: busy });
+  u = await settled();
+  check("if it's let go on, nothing has changed", corePid(data) === was && u.problem === null && u.offer?.version === fourth.version && u.back === second.slice(0, 7) && (await count()) === 6, JSON.stringify(u));
+  check("and it can begin something else", await say("/begin?desk=two"));
+  await ask("update");
+  await waits();
+  await say("/end"); await say("/end?desk=two");
+  u = await over(was);
+  check("once it's done, the update goes on", u.commit === fourth.tagged.slice(0, 7) && u.last.done && head() === fourth.main && (await count()) === 7, JSON.stringify(u.last));
 
   // Tags of all sorts.
   push("nothing", { version: "0.9.0" });

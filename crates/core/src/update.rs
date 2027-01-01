@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use cell_backup::Why;
 use cell_host::config::THIS;
 use cell_host::tend::{Cancel, Errand};
-use cell_host::{JobState, Tools};
+use cell_host::{JobState, KEPT, Tools};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -404,7 +404,7 @@ impl Core {
             let mut now = core.updates.now.lock().unwrap();
             // Once the switch has begun, this core is about to end.
             if let Err(e) = done {
-                (now.doing, now.problem) = (None, Some(e));
+                (now.doing, now.problem) = (None, Some(e).filter(|e| e != KEPT));
             }
             drop(now);
             core.events.tell("updates", ());
@@ -433,7 +433,7 @@ impl Core {
             }
             core.back_up_before();
             it.ending.check()?;
-            core.switch(&old, &new)
+            core.switch(&old, &new).inspect_err(|_| it.sweep(Some(&new)))
         })
     }
 
@@ -463,15 +463,21 @@ impl Core {
         })
     }
 
-    /// Leaves the rest to a program of the version that runs now, since this process has to end for it.
+    /// Waits for what the apps are in the middle of, and leaves the rest to a program of the version that runs now, since
+    /// this process has to end for it. So it only comes back when nothing came of it, such as when someone lets an app go on.
     fn switch(&self, old: &Path, new: &Path) -> Answer<()> {
+        self.say_doing("Waiting");
+        let _ready = self.ready_to_quit()?;
         self.say_doing("Switching");
         let log = fs::OpenOptions::new().append(true).create(true).open(self.data.join("update.log")).map_err(|e| e.to_string())?;
         let program = old.join("cell-core");
         let mut switch = Command::new(&program);
         settle(&mut switch, &program);
         switch.arg("switch").arg(new).current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(log).process_group(0);
-        switch.spawn().map(drop).map_err(|e| format!("{}: {e}", program.display()))
+        let mut child = switch.spawn().map_err(|e| format!("{}: {e}", program.display()))?;
+        // That one ends this core, so nothing comes after this unless it gave up before.
+        let _ = child.wait();
+        Err(format!("Cell couldn't make the switch. {} says more.", self.data.join("update.log").display()))
     }
 }
 
@@ -562,7 +568,8 @@ pub fn switch(data: &Path, new: &Path) -> Answer<()> {
     let (env, window) = (hello.hand_on(), hello.window);
     let back = holds(&will.repo, &will.main, &was.main);
 
-    running.quit(data)?;
+    // It has waited for its apps already.
+    running.quit(data, true)?;
 
     let storage = settings["storage"].as_str().map(PathBuf::from).filter(|_| workerd_in(&old) != workerd_in(new));
     let copy = Copy::of(data, storage);
@@ -586,7 +593,7 @@ pub fn switch(data: &Path, new: &Path) -> Answer<()> {
         Err(e) => {
             let mut note = e;
             if let Some(core) = Client::find(data) {
-                let _ = core.quit(data);
+                let _ = core.quit(data, true);
             }
             // Without a copy, the new one never started, and nothing has changed.
             if let Some(Err(e)) = copy.ok().map(|copy| copy.put_back()) {

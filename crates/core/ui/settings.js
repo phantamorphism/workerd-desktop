@@ -46,7 +46,7 @@ function update() {
   const o = cell.offer, was = cell.last, big = "This is a bigger step than usual, and your apps may need a change for it.";
   const breaks = `Every app then stops for a moment, and those that run now start again.${cell.jobs ? ` ${cell.jobs === 1 ? "1 job is running, and it ends" : `${cell.jobs} jobs are running, and they end`}.` : ""}`;
   const go = (command) => tell(() => invoke(command));
-  const news = cell.doing ? `${cell.doing}. ${cell.doing === "Building" || cell.doing === "Backing up" ? "Your apps go on, and this can take some minutes." : "The apps stop for a moment."}`
+  const news = cell.doing ? `${cell.doing}. ${cell.doing === "Building" || cell.doing === "Backing up" ? "Your apps go on, and this can take some minutes." : cell.doing === "Waiting" ? "Your apps finish what they're in the middle of." : "The apps stop for a moment."}`
     : o ? `Cell ${o.version} is out.${o.blocked ? ` ${o.blocked} Sort that out, and then you can update.` : ""}`
     : cell.checked ? `Nothing newer on ${new Date(cell.checked).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.` : "It hasn't looked for anything newer yet.";
   const section = part("This Cell", cell.repo ? null : "It updates itself only where it runs from a clone of its repo, with the usual data.",
