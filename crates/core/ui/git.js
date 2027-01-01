@@ -130,16 +130,18 @@ function choose(got, x, job, does) {
   const several = got.apps.length > 1 && h("ul", { class: "ui-list several", "aria-label": "Apps in this repository" }, got.apps.map((y) => h("li", {},
     h("button", { type: "button", class: "ui-item", "aria-current": y === x, "data-folder": y.folder, onclick: () => choose(got, y, job, does) }, art.draw(y), h("span", { class: "ui-item-text" }, y.name, h("small", {}, y.folder || "At the top"))))));
   const no = () => drop(job), comes = bringing(x, x.with, does, (b) => [had(b), steps(b)]);
-  show(got.apps.length > 1 ? `Install from ${got.name}` : `Install ${x.name}?`, { no, submit: () => install(x, job, does, comes.chosen()) }, several,
+  const open = () => { no(); close(); return does.open(here.id); }, one = here ? `${here.name} is here already` : `Install ${x.name}?`;
+  show(got.apps.length > 1 ? `Install from ${got.name}` : one, { no, submit: here ? open : () => install(x, job, does, comes.chosen()) }, several,
     h("div", { class: "what" }, art.draw(x), h("div", {}, h("b", {}, x.name), h("small", {}, `${got.at} · ${shortly(got.address)}`))),
     x.description && h("p", {}, x.description),
-    x.extends && !host && h("p", {}, `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.`),
-    had(x),
-    asksFirst(x) && h("p", {}, "It asks for secrets, so it doesn't start yet. Fill them in, then press Start."),
-    reach(x, host), steps(x), comes.draw(),
-    here && h("p", { class: "ui-bad" }, `${here.name} is in the list already, with the same id. Remove it first.`),
+    // What it would take to install says nothing about the one that's here.
+    here ? h("p", {}, `You have it ${here.git ? `from ${shortly(here.git.address)}` : `from the folder ${here.dir}`}. There's nothing to install, and nothing that you have to remove.`) : [
+      x.extends && !host && h("p", {}, `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.`),
+      had(x),
+      asksFirst(x) && h("p", {}, "It asks for secrets, so it doesn't start yet. Fill them in, then press Start."),
+      reach(x, host), steps(x), comes.draw()],
     got.broken.length > 0 && h("details", {}, h("summary", {}, "Some of it can't be read"), got.broken.map((b) => h("pre", { class: "ui-code" }, b))),
-    h("footer", {}, button("Cancel", () => { no(); close(); }), main(x.build.length || x.with.some((w) => w.build.length) ? "Run this and install" : "Install", { disabled: !!here })));
+    h("footer", {}, button("Cancel", () => { no(); close(); }), main(here ? `Open ${here.name}` : x.build.length || x.with.some((w) => w.build.length) ? "Run this and install" : "Install")));
 }
 
 const install = (x, job, does, more) => wait({

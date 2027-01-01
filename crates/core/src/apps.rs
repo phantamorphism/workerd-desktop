@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::clones::Origin;
+use crate::display::Display;
 use crate::{Answer, replace};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,12 +25,21 @@ pub struct Entry {
     /// Windows that someone moved, and where to. The others go where the settings say.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "known_places")]
     pub places: BTreeMap<String, Place>,
+    /// How someone wants it to show here.
+    #[serde(default, skip_serializing_if = "Display::is_usual", deserialize_with = "Display::known")]
+    pub display: Display,
     /// Where it came from, if Cell got it from Git. Then its folder is Cell's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<Origin>,
     /// What another version of Cell says about it. That stays in the file for when that one runs again.
     #[serde(flatten)]
     pub others: Map<String, Value>,
+}
+
+/// Why an app doesn't come in beside one with its id. The one that's here is called this, and is from there.
+pub fn already(name: &str, dir: &str, address: Option<&str>) -> String {
+    let from = address.map_or_else(|| format!("the folder {dir}"), str::to_owned);
+    plain(&format!("{name} is in Cell already, from {from}. There's nothing to install, and nothing that you have to remove."))
 }
 
 fn known_places<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, Place>, D::Error> {
@@ -107,8 +117,7 @@ impl Registry {
             return Err(format!("{name} is in the list already, added by another version of Cell that this one can't follow"));
         }
         match self.find(id) {
-            Ok(same) if same.git.is_some() => Err(format!("{name} is in the list already, from {}. Two apps with one id would share their data.", same.git.map(|g| g.address).unwrap_or_default())),
-            Ok(same) => Err(format!("{} has the same id, {id}. Two apps with one id would share their data.", same.dir.display())),
+            Ok(same) => Err(already(&same.name, &same.dir.to_string_lossy(), same.git.as_ref().map(|g| g.address.as_str()))),
             Err(_) => Ok(()),
         }
     }
@@ -127,7 +136,7 @@ impl Registry {
                     format!("{} has the same id, {}. Two apps with one id would share their data.", same.dir.display(), app.id)
                 });
             }
-            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), git, others: Map::new() });
+            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), display: Display::default(), git, others: Map::new() });
             Ok(app.id)
         })
     }
@@ -163,6 +172,8 @@ pub struct Links {
     /// Its topics that other apps can follow, and those of others that it follows, as `<app>/<topic>`.
     topics: Vec<String>,
     follows: Vec<String>,
+    /// Whether any of its Durable Objects has a container.
+    containers: bool,
     /// Whether it has a picture of its own.
     icon: bool,
 }
@@ -184,7 +195,7 @@ impl Links {
         let kinds = app.kinds.iter().map(|(id, k)| NewKind { from: format!("{}/{id}", app.id), name: k.name.clone(), about: k.about.clone(), gives: k.gives }).collect();
         let topics = app.shares().map(str::to_owned).collect();
         let follows = app.follows().into_iter().map(|(id, topic)| format!("{id}/{topic}")).collect();
-        Self { topics, follows, uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
+        Self { containers: !app.containers().is_empty(), topics, follows, uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
     }
 }
 
@@ -203,10 +214,15 @@ pub struct Listed {
 }
 
 impl Listed {
-    pub fn of(entry: Entry, status: Status) -> Self {
+    pub fn of(mut entry: Entry, status: Status) -> Self {
+        let app = entry.app().ok();
+        // Someone may have edited the file since it was added.
+        if let Some(app) = &app {
+            entry.name.clone_from(&app.name);
+        }
         let (at, newer) = entry.git.as_ref().map_or((None, None), |g| (Some(g.at.label()), g.newer.as_ref().map(crate::git::At::label)));
         let large = entry.git.as_ref().is_some_and(|g| g.newer.as_ref().and_then(crate::git::At::version).zip(g.at.version()).is_some_and(|(to, from)| to.is_large(&from)));
-        Self { status, at, newer, large, links: App::load(&entry.dir).map(Links::of).unwrap_or_default(), entry }
+        Self { status, at, newer, large, links: app.map(Links::of).unwrap_or_default(), entry }
     }
 }
 
@@ -227,6 +243,8 @@ pub struct Found {
     /// Folders that answer also without being one of its windows.
     public: Vec<String>,
     services: Vec<String>,
+    /// Whether its containers can mount folders, which makes their walls weaker.
+    fuse: bool,
     /// Whether anything on this computer can call it.
     open: bool,
     secrets: Vec<String>,
@@ -295,6 +313,7 @@ fn found(dir: PathBuf, app: App) -> Found {
         network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
         public: app.public.clone(),
         services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
+        fuse: app.containers().iter().any(|(_, _, c)| c.fuse),
         open: app.access == Access::Local,
         secrets: app.secrets(),
         links: Links::of(app),

@@ -1,18 +1,20 @@
-//! Runs other programs for the core, such as Git, that never outlive it. Each one is run by this same program,
-//! started again as its keeper: the keeper's stdin closes when the core ends, however that happens, or when
+//! Runs other programs, such as Git and Docker, that never outlive this one. Each one is run by this same program,
+//! started again as its keeper: the keeper's stdin closes when this one ends, however that happens, or when
 //! someone cancels, and then it kills all that it ran.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{ChildStdin, Command, ExitCode, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::Answer;
+type Answer<T> = Result<T, String>;
+
+pub(crate) const TEND: &str = "--cell-host-tend";
 
 /// How many of its last lines to keep, to say what went wrong.
 const LAST: usize = 20;
@@ -69,7 +71,7 @@ impl<'a> Errand<'a> {
         // By its name it could be another one by now, or none, when Cell was built again while it runs.
         let mut command = Command::new(if cfg!(target_os = "linux") { Path::new("/proc/self/exe") } else { &program });
         command.arg0(&program);
-        command.arg("tend").arg(self.program).args(&self.args).current_dir(self.dir);
+        command.arg(TEND).arg(self.program).args(&self.args).current_dir(self.dir);
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // What the core was told, its token above all, is for the core.
         for (name, _) in std::env::vars_os().filter(|(n, _)| n.to_string_lossy().starts_with("CELL_")) {
@@ -162,7 +164,7 @@ pub fn scrub(line: &str) -> String {
 const NOT_THERE: u8 = 127;
 
 /// The keeper. Nothing that it runs can ask for anything in a terminal, since it has none.
-pub fn keep(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+pub(crate) fn keep(mut args: impl Iterator<Item = OsString>) -> u8 {
     // SAFETY: plain system calls, with no other thread yet. The core holds signals back, and what runs from here
     // has to hear them.
     unsafe {
@@ -174,12 +176,12 @@ pub fn keep(mut args: impl Iterator<Item = OsString>) -> ExitCode {
         #[cfg(target_os = "linux")]
         libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1);
     }
-    let Some(program) = args.next() else { return ExitCode::from(2) };
+    let Some(program) = args.next() else { return 2 };
     let mut child = match Command::new(program).args(args).stdin(Stdio::null()).process_group(0).spawn() {
         Ok(child) => child,
         Err(e) => {
             eprintln!("{e}");
-            return ExitCode::from(if e.kind() == io::ErrorKind::NotFound { NOT_THERE } else { 126 });
+            return if e.kind() == io::ErrorKind::NotFound { NOT_THERE } else { 126 };
         }
     };
     let group = i32::try_from(child.id()).expect("a process id");
@@ -208,8 +210,8 @@ pub fn keep(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     end_strays();
     match status {
         // One that someone killed didn't do what it should.
-        Ok(status) => ExitCode::from(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(if status.signal().is_some() { 137 } else { 1 })),
-        Err(_) => ExitCode::FAILURE,
+        Ok(status) => status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(if status.signal().is_some() { 137 } else { 1 }),
+        Err(_) => 1,
     }
 }
 

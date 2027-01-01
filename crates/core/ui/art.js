@@ -1,19 +1,22 @@
-// An app's picture: its own, or its first letter on a color that stays the same for it.
+// An app's picture: the one that someone chose for it, its own, or its first letter on a color that stays the same for it.
 import { h, invoke } from "./dom.js";
 
-/** By folder. One that can't be read is null, and drawn like one that isn't there. */
+/** One that can't be read is null, and drawn like one that isn't there. */
 const pictures = new Map();
+/** An app's own picture goes by its folder, and one that someone chose by when that was. */
+const source = (x) => x.display?.icon ? `${x.id} ${x.display.icon}` : x.icon ? x.dir : null;
 
 /** Reads the pictures of these apps that aren't here yet, or all of them `again`. */
 export async function load(apps, again = false) {
-  await Promise.all(apps.filter((x) => x.icon && (again || !pictures.has(x.dir))).map(async ({ dir }) => {
-    const old = pictures.get(dir);
-    try { pictures.set(dir, URL.createObjectURL(new Blob([await invoke("icon", { dir })], { type: "image/png" }))); } catch (e) { pictures.set(dir, null); console.warn(e); }
+  await Promise.all(apps.filter((x) => source(x) && (again || !pictures.has(source(x)))).map(async (x) => {
+    const from = source(x), old = pictures.get(from);
+    const read = () => x.display?.icon ? invoke("chosen_icon", { id: x.id }) : invoke("icon", { dir: x.dir });
+    try { pictures.set(from, URL.createObjectURL(new Blob([await read()], { type: "image/png" }))); } catch (e) { pictures.set(from, null); console.warn(e); }
     if (old) URL.revokeObjectURL(old);
   }));
 }
 
-const picture = (x) => (x.icon && pictures.get(x.dir)) || null;
+const picture = (x) => pictures.get(source(x)) || null;
 export const draw = (x) => h("ui-avatar", { name: x.name, kind: "app", src: picture(x) });
 
 const drawn = new Map();

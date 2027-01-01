@@ -20,7 +20,7 @@ use time::OffsetDateTime;
 use crate::client::{Client, build_of};
 use crate::serve::is_held;
 use crate::settings::copy;
-use crate::tend::{Cancel, Errand};
+use cell_host::tend::{Cancel, Errand};
 use crate::versions::{self, Version};
 use crate::{Answer, Core, Hello, replace};
 

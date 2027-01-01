@@ -9,13 +9,13 @@ use std::thread;
 use std::time::Instant;
 
 use cell_host::config::FILE;
+use cell_host::tend::{Cancel, scrub};
 use serde::{Deserialize, Serialize};
 
 use crate::apps::plain;
 use crate::clones::{DAY, HOUR, now, remove};
 use crate::git::{self, Address, Follows, name_of};
 use crate::market::Source;
-use crate::tend::{Cancel, scrub};
 use crate::{Answer, Core, replace};
 
 /// What a marketplace has at its top, or in the folder that its address names.

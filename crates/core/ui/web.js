@@ -56,6 +56,8 @@ async function settle() {
   for (const [id, windows] of open) if (!pages[id]) { for (const w of windows.values()) w.frame?.remove(); open.delete(id); }
   for (const [id, all] of Object.entries(pages)) {
     if (!open.has(id)) open.set(id, new Map(all.filter((w) => w.opens).map((w) => [w.name, w])));
+    // The app may be called something else since.
+    for (const w of all) if (open.get(id).has(w.name)) open.get(id).get(w.name).title = w.title;
   }
   return pages;
 }

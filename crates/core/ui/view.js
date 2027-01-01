@@ -11,11 +11,14 @@ const chosen = new Map();
 
 export const load = async () => { open = await invoke("windows"); };
 export const windowsOf = (id) => open[id] ?? [];
+/** What the apps are called here, which a window without a title has in its place. */
+let names = new Map();
+export const call = (apps) => { names = new Map(apps.map((a) => [a.id, a.name])); };
 export const choose = (id, name) => { chosen.set(id, name); };
 
 /** Every window that can be shown: the ones in app.json, and those that the app opened itself. */
 export function known(id, app) {
-  const all = Object.entries(app?.windows ?? {}).map(([name, w]) => ({ name, title: w.title || app.name, opens: w.open !== false }));
+  const all = Object.entries(app?.windows ?? {}).map(([name, w]) => ({ name, title: w.title || names.get(id) || app.name, opens: w.open !== false }));
   for (const w of windowsOf(id)) {
     const same = all.find((x) => x.name === w.name);
     same ? Object.assign(same, w) : all.push({ ...w });
@@ -30,7 +33,7 @@ export function selected(id, app) {
 }
 
 /** What stands in the app's place when there's no page to see. */
-function notice(app, w, wrong, { start, act, settings, render }) {
+function notice(app, w, wrong, { start, act, settings, render, finishing, stop }) {
   const { state, again } = app.status, id = app.id;
   const say = (title, text, ...buttons) => {
     const el = empty(title, text, wrong && h("pre", { class: "ui-code wrong", role: "alert", tabindex: 0 }, wrong), buttons.length > 0 && h("div", { class: "ui-row" }, buttons));
@@ -38,6 +41,8 @@ function notice(app, w, wrong, { start, act, settings, render }) {
     return el;
   };
   if (state === "starting") return say(`${app.name} is starting`);
+  const until = state === "stopping" && finishing(id);
+  if (until) return say(`${app.name} is stopping`, `Its containers finish what they're doing first, until ${until} at the latest.`, button("Stop now", () => stop(id)));
   if (state === "stopping") return say(`${app.name} is stopping`);
   if (state !== "running") return say(state === "failed" ? `${app.name} stopped with an error` : `${app.name} isn't running`, again ? "It starts again by itself in a moment. Its log says what happened." : null, button(again ? "Start now" : "Start", () => start(id), { class: "ui-main", "aria-label": `Start ${app.name}` }));
   if (!w && app.kinds.length) return say(`${app.name} has no window`, `It runs, and adds to what you can choose under Add binding: ${app.kinds.map((k) => k.name).join(", ")}.`);
