@@ -62,7 +62,7 @@ pub struct App {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub public: Vec<String>,
     /// What others can reach when someone shares this app on the internet: paths, each with all that's below it, like
-    /// `/mcp`. Everything if left out, and nothing if it's empty. Whoever calls needs a pass either way.
+    /// `/mcp`, and `/` for everything. Without any the app can't be shared. Whoever calls needs a pass either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outside: Option<Vec<String>>,
     /// The points where extensions can add something to this app.
@@ -524,7 +524,7 @@ impl App {
     /// Whether someone with a pass can reach this path from the internet.
     pub fn is_outside(&self, path: &str) -> bool {
         let below = |all: &String| path.strip_prefix(all.as_str()).is_some_and(|rest| all.ends_with('/') || rest.is_empty() || rest.starts_with('/'));
-        self.outside.as_ref().is_none_or(|paths| paths.iter().any(below))
+        self.outside.as_ref().is_some_and(|paths| paths.iter().any(below))
     }
 
     /// What to run in `dir`, the app's folder, after it was fetched from Git.
@@ -1076,7 +1076,7 @@ mod tests {
         for (path, yes) in [("/mcp", true), ("/mcp/x", true), ("/mcpx", false), ("/", false), ("/v1", false), ("/v1/a", true), ("/files", true), ("/start", false), ("/MCP", false)] {
             assert_eq!(listed.is_outside(path), yes, "{path}");
         }
-        assert!(with("{}").unwrap().is_outside("/anything") && with(r#"{"outside":["/"]}"#).unwrap().is_outside("/a"));
-        assert!(!with(r#"{"outside":[]}"#).unwrap().is_outside("/"));
+        assert!(with(r#"{"outside":["/"]}"#).unwrap().is_outside("/a"));
+        assert!(!with("{}").unwrap().is_outside("/") && !with(r#"{"outside":[]}"#).unwrap().is_outside("/"));
     }
 }

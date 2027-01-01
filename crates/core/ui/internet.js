@@ -28,7 +28,9 @@ function toCopy(text, what) {
 }
 
 /** What someone outside can do once they have a pass. */
-const reach = (app, paths) => paths ? [`Whoever has a pass reaches what ${app.name} has for others: `, paths.flatMap((p, n) => [n ? ", " : "", code(p)]), "."] : `${app.name} doesn't say what's for others, so whoever has a pass can do all that you can in it.`;
+const reach = (app, paths) => paths?.includes("/") ? `Whoever has a pass can do all that you can in ${app.name}.` : paths?.length ? [`Whoever has a pass reaches what ${app.name} has for others: `, paths.flatMap((p, n) => [n ? ", " : "", code(p)]), "."] : `${app.name} has nothing for others any more, so nobody gets to it.`;
+/** Whether the app says that it's made for this. */
+const isFor = (app) => app.outside?.length > 0;
 
 function shareDialog(app, { act }) {
   const host = h("input", { class: "ui-input ui-mono", required: true, autofocus: true, spellcheck: "false", autocomplete: "off", placeholder: "notes.example.com", value: of(app.id)?.host ?? "" });
@@ -42,7 +44,7 @@ function shareDialog(app, { act }) {
 
 /** A new pass, which can't be shown again. */
 function shown(app, made) {
-  const tools = !app.outside || app.outside.some((p) => p === "/mcp" || p === "/");
+  const tools = app.outside?.some((p) => p === "/mcp" || p === "/");
   ask({
     title: `A pass for ${made.name}`, say: "Copy what you need now. It isn't shown again, and whoever has it gets in.", no: "Done",
     more: [
@@ -88,13 +90,13 @@ export function draw(app, does) {
     })));
   return h("div", { id: "internet" }, [
     h("h2", { class: "part" }, "On the internet"),
-    h("p", { class: "hint" }, on ? reach(app, a.paths) : app.outside?.length === 0 ? `${app.name} isn't meant to be reached from outside. Its app.json says so.` : `Nobody outside this computer can reach ${app.name}. You can share it through ${nameOf(now.way)}, for example with an agent in the cloud.`),
+    h("p", { class: "hint" }, on ? reach(app, a.paths) : !isFor(app) ? [`Nobody outside this computer can reach ${app.name}, and it isn't made for that. An app that is says what's for others in its app.json, in `, code("outside"), "."] : `Nobody outside this computer can reach ${app.name}. You can share it through ${nameOf(now.way)}, for example with an agent in the cloud.`),
     on && h("div", { class: "ui-card sharing" },
       h("p", { class: "state" }, going(a)),
       a.tunnel?.state === "asks" && toCopy(a.tunnel.link, "the address to allow it at"),
       a.address && toCopy(a.address, "the address")),
     on ? button("Stop sharing", () => act(app.id, () => change("unshare", { id: app.id })), { class: "add" })
-      : app.outside?.length !== 0 && button("Share", () => shareDialog(app, does), { class: "ui-main add" }),
+      : isFor(app) && button("Share", () => shareDialog(app, does), { class: "ui-main add" }),
     (on || passes.length > 0) && [
       h("h2", { class: "part" }, "Passes"),
       h("p", { class: "hint" }, passes.length ? on ? null : "They open nothing while the app isn't shared." : "Nobody gets in yet. Make a pass for each agent or browser that should."),

@@ -180,9 +180,9 @@ try {
   check("nobody has to hear what more others could reach, when nobody can", (await lookUpdate(id)).grown.length === 0);
   await api("make_pass", { id, name: "Claude", days: null });
   check("once someone can, a new version says it", (await lookUpdate(id)).grown.join() === "From the internet, whoever has a pass can reach /c", (await lookUpdate(id)).grown.join());
-  out.put({ "app.json": app(id) }, "v1.2.0");
+  out.put({ "app.json": app(id, { outside: ["/"] }) }, "v1.2.0");
   const change = await lookUpdate(id);
-  check("also that it's all of it", /can reach everything in it/.test(change.grown.join()) && /has to agree first/.test((await api("git_update", { job: change.job, id, agreed: false })).error), change.grown.join());
+  check("also that it's all of it", change.grown.join().endsWith("can reach /") && /has to agree first/.test((await api("git_update", { job: change.job, id, agreed: false })).error), change.grown.join());
   await api("forget", { id });
   check("taking the app off the list ends its passes", (await api("outside")).apps.length === 0 && !readFileSync(join(data, "outside.json"), "utf8").includes(id));
 } catch (e) { check("sharing ran to its end", false, e.stack); }

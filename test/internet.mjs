@@ -1,5 +1,5 @@
 // Sharing an app by clicking, in Cell's own page. What the sharing itself lets in is in outside.mjs.
-import { cpSync } from "node:fs";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:https";
 import { join } from "node:path";
 import { browse } from "./driver.mjs";
@@ -12,9 +12,19 @@ const copied = (p, what) => p.run((what) => document.querySelector(`[aria-label=
 let c, p;
 try {
   cpSync("test/outside", join(temp, "app"), { recursive: true });
-  c = await serve(coreEnv("internet", programs), join(temp, "app"));
+  cpSync("test/outside", join(temp, "silent"), { recursive: true });
+  const { outside, ...silent } = JSON.parse(readFileSync(join(temp, "silent/app.json")));
+  writeFileSync(join(temp, "silent/app.json"), JSON.stringify({ ...silent, id: "dev.example.silent", name: "Silent" }));
+  c = await serve(coreEnv("internet", programs), join(temp, "silent"), join(temp, "app"));
   p = await browse(c.address);
-  await p.sees("1 running");
+  await p.sees("2 running");
+  await sleep(500); // it shows each app as it arrives
+  await p.click("css:[data-app='dev.example.silent']");
+  await p.tab("internet");
+  check("an app that isn't made for it has no button to share it", await p.sees("it isn't made for that") && !(await p.run(() => [...document.querySelectorAll("#internet button")].length)));
+  await p.picture("internet-silent");
+  await p.click("css:[data-app='dev.example.out']");
+  await p.until("the app itself", () => p.run(() => !document.querySelector("#head")));
   await p.tab("internet");
   check("an app says that nobody outside can reach it", await p.sees("Nobody outside this computer can reach Out") && !(await p.text()).includes("New pass"));
   await p.picture("internet-off");

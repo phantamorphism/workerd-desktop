@@ -21,8 +21,8 @@ const say = (...args) => { const r = spawnSync(core, args, { env, encoding: "utf
 const app = (id, more = {}) => {
   const dir = join(temp, id);
   cpSync("test/outside", dir, { recursive: true });
-  const { outside, ...it } = JSON.parse(readFileSync(join(dir, "app.json")));
-  writeFileSync(join(dir, "app.json"), JSON.stringify({ ...it, id, name: id.split(".").at(-1), ...more }));
+  const it = JSON.parse(readFileSync(join(dir, "app.json")));
+  writeFileSync(join(dir, "app.json"), JSON.stringify({ ...it, outside: ["/"], id, name: id.split(".").at(-1), ...more }));
   return dir;
 };
 const ask = (send, options, body) => new Promise((done, fail) => {
@@ -57,6 +57,41 @@ const WS = { connection: "upgrade", upgrade: "websocket", "sec-websocket-version
 const frame = (text) => Buffer.concat([Buffer.from([0x81, 0x80 | text.length, 0, 0, 0, 0]), Buffer.from(text)]);
 
 let c, p;
+
+// A Cell that was in use before it could do any of this. Whatever it runs for a tunnel would leave a line in `ran`.
+try {
+  const ran = join(temp, "ran"), spy = join(temp, "spy"), old = coreEnv("before", { CELL_NAME: "before", CELL_TAILSCALE: spy, CELL_CLOUDFLARED: spy });
+  writeFileSync(spy, `#!/bin/sh\necho "$@" >> '${ran}'\n`, { mode: 0o755 });
+  const silent = app("dev.example.silent", { outside: undefined });
+  const cell = async (name, args = {}) => { const at = new URL(c.address), r = await ask(plain, { port: +at.port, path: `/api/${name}`, method: "POST", headers: { host: at.host, authorization: `Bearer ${at.hash.slice(1)}` } }, JSON.stringify(args)); return r.status === 200 ? r.json : { error: r.json }; };
+  const run = () => until(async () => { const all = await cell("apps"); return all.length === 2 && all.every((a) => a.status.state === "running"); });
+  c = await serve(old, app("dev.example.ready"), silent);
+  await run();
+  c.kill("SIGTERM"); await c.code;
+  c = await serve(old);
+  check("its apps start again, as they did", await run());
+  const page = await browse(c.address);
+  await page.sees("2 running"); await page.click("css:[data-app='dev.example.ready']"); await page.tab("internet");
+  await page.sees("Nobody outside this computer"); await page.click("css:[data-page=settings]"); await page.sees("Shared now");
+  await page.leave();
+  await sleep(1500);
+  const shown = await cell("outside");
+  check("nothing is shared, no program runs for it, and nothing of it is kept", shown.apps.length === 0 && shown.tunnel === null && !existsSync(ran) && !existsSync(join(old.CELL_DATA, "outside.json")), `${JSON.stringify(shown)} ${existsSync(ran) && readFileSync(ran, "utf8")}`);
+  check("there's no keeper for a tunnel either", !tree(c.pid).some((t) => t.args.includes("--cell-host-keeper")));
+  const r = await cell("share", { id: "dev.example.silent" });
+  check("an app that doesn't say it's made for outside can't be shared, by a click or a command", /isn't made to be reached/.test(r.error) && /isn't made/.test(spawnSync(core, ["share", "silent"], { env: old, encoding: "utf8" }).stderr) && !existsSync(ran) && (await cell("outside")).apps.length === 0, JSON.stringify(r));
+  // Not even by way of the file.
+  c.kill("SIGTERM"); await c.code;
+  writeFileSync(join(old.CELL_DATA, "outside.json"), JSON.stringify({ way: "tailscale", apps: { "dev.example.silent": { on: true, port: 443, passes: [] } } }));
+  c = await serve({ ...old, ...programs });
+  await until(() => way("tailscale-443"));
+  await run();
+  const made = await cell("make_pass", { id: "dev.example.silent", name: "x" });
+  check("and with a pass, its door opens onto nothing", (await Promise.all(["/", "/echo", "/streams"].map((path) => call(path, { pass: made.pass })))).every((r) => r.status === 404));
+  c.kill("SIGTERM"); await c.code;
+  check("its tunnel ends with it", !way("tailscale-443"));
+} catch (e) { check("a Cell from before ran to its end", false, e.stack); c?.kill("SIGTERM"); await c?.code; }
+
 try {
   c = await serve(env, app(OUT, { outside: JSON.parse(readFileSync("test/outside/app.json")).outside }), app(OTHER));
   const home = +new URL(c.address).port, token = new URL(c.address).hash.slice(1);
@@ -219,12 +254,12 @@ try {
   s = await up(OTHER);
   check("a second app gets the next port", s.address === `https://${HOST}:8443/` && s.port === 8443);
   r = await call("/streams", { pass: foreign, port: 8443, host: `${HOST}:8443` });
-  check("an app that lists no paths is open as a whole, with a pass for it", r.status === 200 && (await call("/echo", { pass: two.pass, port: 8443 })).status === 401);
+  check("an app that lists / is open as a whole, with a pass for it", r.status === 200 && (await call("/echo", { pass: two.pass, port: 8443 })).status === 401);
   check("and knows its port", (await call("/echo", { pass: foreign, port: 8443 })).json.url === `https://${HOST}:8443/echo`);
   await cell("share", { id: more[0] });
   check("a fourth is refused", (await state(more[0])).port === 10000 && /room for three/.test((await cell("share", { id: more[1] })).error));
   await cell("open", { dir: app("dev.example.shy", { outside: [] }) });
-  check("and so is one that says no", /isn't meant/.test((await cell("share", { id: "dev.example.shy" })).error));
+  check("and so is one that says no", /isn't made/.test((await cell("share", { id: "dev.example.shy" })).error));
 
   // In a browser.
   const mine = await cell("make_pass", { id: OUT, name: "Me" });

@@ -101,7 +101,7 @@
       }
     },
     "outside": {
-      "description": "What others can reach when someone shares this app on the internet: paths, each with all that's below it, like\n`/mcp`. Everything if left out, and nothing if it's empty. Whoever calls needs a pass either way.",
+      "description": "What others can reach when someone shares this app on the internet: paths, each with all that's below it, like\n`/mcp`, and `/` for everything. Without any the app can't be shared. Whoever calls needs a pass either way.",
       "type": [
         "array",
         "null"

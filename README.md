@@ -90,7 +90,8 @@ knock too. Native services have to be built for Linux to run there.
 ## On the internet
 
 An app can be reached from anywhere, for example by an agent in the cloud, through a tunnel of yours at Tailscale or
-Cloudflare. Nothing is until you share it, and then it's that app alone.
+Cloudflare. Nothing is until you share it, and then it's that app alone. It has to be
+[made for that](#what-an-app-can-do-about-it).
 
 ```sh
 cell share artifacts              # prints its address, such as https://mac.tail1234.ts.net/
@@ -149,11 +150,12 @@ cell share notes notes.example.com
 "outside": ["/mcp", "/v1"]
 ```
 
-- **`outside`** lists what's for others: paths, each with all that's below it. Without it that's the whole app, and with
-  `[]` the app can't be shared.
+- **`outside`** lists what's for others: paths, each with all that's below it, and `/` for everything. An app without it
+  can't be shared.
 - **`cell-caller`** is a header that says who calls: `{ "pass": "<id>", "name": "Claude", "in": "program" }`, or `"browser"`. A
   request without it is from the app's own window. Nobody else can set it.
-- **An app that trusts whoever reaches it,** because only its own windows could, trusts everyone with a pass.
+- **Look first at what the app trusts.** One that lets in whoever reaches it, because only its own windows could, does that
+  for everyone with a pass.
 
 ## The manager
 

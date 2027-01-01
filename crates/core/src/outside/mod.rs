@@ -259,9 +259,7 @@ fn plain(name: &str) -> Answer<String> {
 
 /// The paths for others that `new` has and `old` doesn't.
 fn more_paths(old: &App, new: &App) -> Option<String> {
-    old.outside.as_ref()?;
-    let Some(paths) = &new.outside else { return Some("everything in it, and not only what it has for others".into()) };
-    let more: Vec<_> = paths.iter().filter(|p| !old.is_outside(p)).map(String::as_str).collect();
+    let more: Vec<_> = new.outside.iter().flatten().filter(|p| !old.is_outside(p)).map(String::as_str).collect();
     (!more.is_empty()).then(|| more.join(", "))
 }
 
@@ -429,8 +427,9 @@ impl Core {
     /// Puts an app on the internet, for whoever has a pass.
     pub(crate) fn share(self: &Arc<Self>, id: &str, port: Option<u16>, host: Option<String>) -> Answer<()> {
         let app = cell_host::App::load(&self.registry.find(id)?.dir)?;
-        if app.outside.as_ref().is_some_and(Vec::is_empty) {
-            return Err(format!("{} isn't meant to be reached from outside. Its app.json says so, in \"outside\".", app.name));
+        // Many apps trust whoever reaches them, since only their own windows could. So it's for the app to say.
+        if app.outside.as_ref().is_none_or(Vec::is_empty) {
+            return Err(format!("{} isn't made to be reached from outside. An app that is says what's for others in its app.json, in \"outside\".", app.name));
         }
         let host = host.map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase()).filter(|h| !h.is_empty());
         if let Some(h) = host.as_ref().filter(|h| !is_host(h)) {
@@ -538,10 +537,10 @@ mod tests {
     #[test]
     fn a_new_version_says_what_more_others_can_reach() {
         let app = |outside: &str| App::parse(&format!(r#"{{"id":"a.b","name":"A","compatibilityDate":"2026-12-01","workers":{{"web":{{"main":"a.js"}}}}{outside}}}"#)).unwrap();
-        let (all, some, none) = (app(""), app(r#","outside":["/a","/b/"]"#), app(r#","outside":[]"#));
+        let (none, some, empty) = (app(""), app(r#","outside":["/a","/b/"]"#), app(r#","outside":[]"#));
         assert_eq!(more_paths(&some, &app(r#","outside":["/a/x","/b","/c"]"#)).as_deref(), Some("/b, /c"));
-        assert!(more_paths(&some, &all).is_some_and(|m| m.starts_with("everything")));
-        assert!([(&all, &some), (&all, &all), (&some, &some), (&some, &none)].iter().all(|(old, new)| more_paths(old, new).is_none()));
+        assert_eq!((more_paths(&none, &some).as_deref(), more_paths(&empty, &some).as_deref()), (Some("/a, /b/"), Some("/a, /b/")));
+        assert!([(&none, &none), (&some, &some), (&some, &none), (&some, &empty)].iter().all(|(old, new)| more_paths(old, new).is_none()));
     }
 
     #[test]
