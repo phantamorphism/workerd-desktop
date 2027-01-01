@@ -979,6 +979,10 @@
             "$ref": "#/$defs/Binding"
           }
         },
+        "bundled": {
+          "description": "Whether `main` is one file that's ready to run, made by another tool such as Wrangler. Cell then leaves it as it is.",
+          "type": "boolean"
+        },
         "compatibilityFlags": {
           "type": "array",
           "items": {
