@@ -184,6 +184,8 @@ pub struct Links {
     topics: Vec<String>,
     follows: Vec<String>,
     folders: Vec<Asked>,
+    /// Whether any of its Durable Objects has a container.
+    containers: bool,
     /// Whether it has a picture of its own.
     icon: bool,
 }
@@ -221,7 +223,7 @@ impl Links {
         let topics = app.shares().map(str::to_owned).collect();
         let follows = app.follows().into_iter().map(|(id, topic)| format!("{id}/{topic}")).collect();
         let folders = Asked::all(&app);
-        Self { topics, follows, folders, uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
+        Self { containers: !app.containers().is_empty(), topics, follows, folders, uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
     }
 }
 
@@ -269,6 +271,8 @@ pub struct Found {
     /// Folders that answer also without being one of its windows.
     public: Vec<String>,
     services: Vec<String>,
+    /// Whether its containers can mount folders, which makes their walls weaker.
+    fuse: bool,
     /// Whether anything on this computer can call it.
     open: bool,
     secrets: Vec<String>,
@@ -337,6 +341,7 @@ fn found(dir: PathBuf, app: App) -> Found {
         network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
         public: app.public.clone(),
         services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
+        fuse: app.containers().iter().any(|(_, _, c)| c.fuse),
         open: app.access == Access::Local,
         secrets: app.secrets(),
         links: Links::of(app),

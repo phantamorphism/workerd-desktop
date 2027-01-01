@@ -6,7 +6,7 @@ import { launch, shot, x, windowNamed } from "./driver.mjs";
 import { check, coreTree, finish, sleep, temp } from "./lib.mjs";
 
 const manager = resolve("target/debug/Cell"), data = join(temp, "data"), env = { CELL_DATA: data };
-const C = "dev.example.chat", T = "dev.example.chat-tools", N = "dev.example.notes", F = "dev.example.files", S = "dev.example.shared-bucket", P = "dev.example.plain-text";
+const B = "dev.example.boxes", C = "dev.example.chat", T = "dev.example.chat-tools", N = "dev.example.notes", F = "dev.example.files", S = "dev.example.shared-bucket", P = "dev.example.plain-text";
 const running = (id) => coreTree(join(temp, "data")).some((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`));
 
 // A second source: an app without a picture, one that can't be read, and a copy of an example.
@@ -25,12 +25,12 @@ const has = (name) => p.until(name, () => p.run((n) => [...document.querySelecto
 try {
   p = await launch(manager, [], env);
   await p.click("Browse the marketplace");
-  check("the examples are there from the start", await p.until("six", async () => (await cards()).join() === [C, T, F, N, P, S].join()) && await p.sees("Comes with Cell"), await cards());
-  check("each with its own picture", await p.until("drawn", () => p.run(() => [...document.querySelectorAll(".ui-card ui-avatar")].filter((a) => a.shadowRoot.querySelector("img")?.naturalWidth === 1024).length === 6)));
+  check("the examples are there from the start", await p.until("seven", async () => (await cards()).join() === [C, T, B, F, N, P, S].join()) && await p.sees("Comes with Cell"), await cards());
+  check("each with its own picture", await p.until("drawn", () => p.run(() => [...document.querySelectorAll(".ui-card ui-avatar")].filter((a) => a.shadowRoot.querySelector("img")?.naturalWidth === 1024).length === 7)));
   await p.click("Extensions");
   check("extensions can be shown alone", await p.until("extensions", async () => (await cards()).join() === [T, S].join()));
   await p.click("Apps");
-  check("and apps", await p.until("apps", async () => (await cards()).join() === [C, F, N, P].join()));
+  check("and apps", await p.until("apps", async () => (await cards()).join() === [C, B, F, N, P].join()));
   await p.click("All");
   await p.type("[type=search]", "vault rust");
   check("search looks at what they do", (await cards()).join() === N && await p.run(() => document.activeElement.type === "search"));
@@ -81,7 +81,7 @@ try {
   check("so is one that's there already", await p.sees("that folder is a source already"));
   await p.click("Cancel");
   await addSource(mine);
-  check("a source can be added", await p.until("eight", async () => (await cards()).join() === [C, T, F, N, P, S, C, "local.clock"].join()) && await p.sees(mine), await cards());
+  check("a source can be added", await p.until("nine", async () => (await cards()).join() === [C, T, B, F, N, P, S, C, "local.clock"].join()) && await p.sees(mine), await cards());
   check("what can't be read there is set apart", await p.sees("1 app can't be read"));
   check("what an app says is only text", await p.sees("Says <b>what time</b> it is."));
   check("one without a picture gets a letter", await p.run(() => document.querySelector("[data-item='local.clock'] ui-avatar").shadowRoot.textContent) === "C");

@@ -50,6 +50,12 @@ fn main() {
                 json!({ "error": host.run_schedule(a, worker, &cron.replace('_', " ")).err() })
             }
             "queues" => json!(host.queues(a)),
+            "containers" => json!(host.app(a).map(|app| host.containers(&app))),
+            "unsave" => json!({ "error": host.delete_saved(a, b).err() }),
+            "forget" => {
+                host.delete_images(a);
+                json!({})
+            }
             "back" => json!(host.send_back(a, b)),
             "empty" => json!(host.empty_queue(a, b)),
             // With a number, it's let go after so many milliseconds.

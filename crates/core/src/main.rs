@@ -255,6 +255,8 @@ fn status() -> Answer<()> {
     };
     let hello: Hello = core.ask("hello", json!({}))?;
     let memory: HashMap<String, u64> = core.ask("memory", json!({}))?;
+    // A core from before an update doesn't know of these.
+    let troubles: HashMap<String, String> = core.ask("container_troubles", json!({})).unwrap_or_default();
     let window = if hello.window { "with its window open" } else { "with no window" };
     let name = hello.name.map_or(String::new(), |n| format!(" \"{n}\""));
     println!("Cell{name} runs {window}, as process {}.", hello.pid);
@@ -266,6 +268,9 @@ fn status() -> Answer<()> {
     println!("  {}{}", many(hello.running.len(), "app"), if hello.running.is_empty() { " running" } else { " running:" });
     for (id, name) in hello.running {
         println!("    {name} ({id}){}", memory.get(&id).map_or(String::new(), |b| format!(", {} MB", b / 1024 / 1024)));
+        if let Some(why) = troubles.get(&id) {
+            why.lines().for_each(|line| println!("      {}", plain(line)));
+        }
     }
     Ok(())
 }
@@ -516,9 +521,6 @@ fn main() -> ExitCode {
     cell_host::init();
     let mut args = std::env::args_os().skip(1);
     let command = args.next().unwrap_or_default();
-    if command == "tend" {
-        return cell_core::tend::keep(args);
-    }
     let args: Vec<_> = args.collect();
     let mut words: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let git = ["install", "update"].iter().any(|c| command == *c);

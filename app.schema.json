@@ -469,6 +469,60 @@
         }
       ]
     },
+    "Container": {
+      "type": "object",
+      "properties": {
+        "cpus": {
+          "description": "How many processors each can keep busy on this computer, like 0.5 or 2. All of them if left out.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "fuse": {
+          "description": "Lets programs in it mount folders with FUSE, as they always can on Cloudflare. A program that wants to\ncan get out of its container with that, to all that Docker can reach on this computer.",
+          "type": "boolean"
+        },
+        "grace": {
+          "description": "How many seconds each has to finish what it's doing when the app stops or is updated. It's told with SIGTERM, and\nno new ones start meanwhile. None if left out. Cloudflare gives 15 minutes.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "image": {
+          "description": "The image that it starts when the code doesn't name one, as Cloudflare's library for containers doesn't.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Image"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "images": {
+          "description": "In place of that, several to choose from: by the names they have in `ctx.container.images`.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Image"
+          }
+        },
+        "memory": {
+          "description": "How many megabytes of memory each can have on this computer. Any amount if left out.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "Extends": {
       "type": "object",
       "properties": {
@@ -528,6 +582,26 @@
         "force-trailing-slash",
         "drop-trailing-slash",
         "none"
+      ]
+    },
+    "Image": {
+      "type": "object",
+      "properties": {
+        "context": {
+          "description": "The folder that it can copy from, in the app's folder. The one that it's in if left out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dockerfile": {
+          "description": "A Dockerfile in the app's folder.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "dockerfile"
       ]
     },
     "Job": {
@@ -681,6 +755,17 @@
     "Object": {
       "type": "object",
       "properties": {
+        "container": {
+          "description": "Gives each object of this class a Linux container of its own, as `ctx.container`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Container"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "storageKey": {
           "description": "What the stored data is filed under. Set it before renaming a worker or a class, to the old\n`<worker>.<Class>`, or the renamed class starts empty.",
           "type": [

@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::build;
-use crate::config::{Access, App, Binding, Bucket, FILE, Network, Worker};
+use crate::config::{Access, App, Binding, Bucket, Container, FILE, Image, Network, Worker};
 
 #[derive(Debug, Serialize)]
 pub struct Project {
@@ -77,7 +77,18 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
                 notes.push(format!("{name}.{class} was called {key} before. If that is deployed already, add the rename to \"exports\" first, or it starts empty."));
             }
         }
-        add(script_name.clone(), config(&app, name, w, &script_name, &script, &host))?;
+        let mut made = config(&app, name, w, &script_name, &script, &host);
+        containers(w, dir, &script_name, &mut made.config)?;
+        add(script_name.clone(), made)?;
+    }
+    for (worker, class, c) in app.containers() {
+        notes.push(match &c.image {
+            Some(_) => format!("{class} in {worker} gets a container of the size {}, going by \"memory\" and \"cpus\" in app.json.", size(c)),
+            None => format!("{class} in {worker} says how large its containers are with \"instance\" in start(). \"memory\" and \"cpus\" in app.json mean nothing there."),
+        });
+    }
+    if !app.images().is_empty() {
+        notes.push("Containers need a paid Workers plan, Docker running when you deploy, and an image for linux/amd64. What's in them is gone when they stop.".into());
     }
     build::copy_assets(&app, dir, |name| out.join("assets").join(script(name)))?;
     for (name, s) in &app.services {
@@ -122,7 +133,7 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
         notes.push("Schedules are Cron Triggers, at the same times. \"missed\" in app.json means nothing there.".into());
     }
     if !app.jobs.is_empty() {
-        notes.push("Jobs are native programs, and those don't run there: create() and get() throw. The nearest thing is a Container.".into());
+        notes.push("Jobs are native programs, and those don't run there: create() and get() throw. The nearest thing is a container that a Durable Object starts, which runs here too.".into());
     }
     if !app.folders.is_empty() {
         notes.push("There are no folders of anyone's computer there. info() answers null, as it does here before someone chooses one, and the other calls throw. For files there, use a bucket.".into());
@@ -271,6 +282,46 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
     let none = vars.is_empty();
     set("vars", Value::Object(vars), none);
     Script { config, needs }
+}
+
+/// The containers of a Worker's objects. Each class names its own, and Wrangler builds the images.
+fn containers(w: &Worker, dir: &Path, script_name: &str, config: &mut Value) -> Result<(), String> {
+    let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut all = Vec::new();
+    for (class, c) in w.objects.iter().filter_map(|(n, o)| Some((n, o.container.as_ref()?))) {
+        let name = format!("{script_name}-{}", class.to_ascii_lowercase());
+        let file = |i: &Image| dir.join(&i.dockerfile).to_string_lossy().into_owned();
+        let context = |i: &Image| i.context.as_ref().map(|c| dir.join(c).to_string_lossy().into_owned());
+        // One that the code doesn't name belongs to the class, and those it picks from are for the class to manage.
+        if let Some(i) = &c.image {
+            let mut one = json!({ "name": name, "class_name": class, "image": file(i), "instance_type": size(c) });
+            if let Some(context) = context(i) {
+                one["image_build_context"] = context.into();
+            }
+            all.push(one);
+            continue;
+        }
+        let images: BTreeMap<_, _> = c.images.iter().map(|(n, i)| {
+            let mut image = json!({ "dockerfile": file(i) });
+            if let Some(context) = context(i) {
+                image["build_context"] = context.into();
+            }
+            (n, image)
+        }).collect();
+        config["exports"][class]["container"] = name.clone().into();
+        all.push(json!({ "name": name, "scheduling_policy": "durable_object", "images": images }));
+    }
+    if !all.is_empty() {
+        config["containers"] = all.into();
+    }
+    Ok(())
+}
+
+/// The smallest kind of container there that has what this class may use here.
+fn size(c: &Container) -> &'static str {
+    let (memory, cpus) = (c.memory.unwrap_or(0), c.cpus.unwrap_or(0.0));
+    let all = [("lite", 256, 0.0625), ("basic", 1024, 0.25), ("standard-1", 4096, 0.5), ("standard-2", 6144, 1.0), ("standard-3", 8192, 2.0)];
+    all.iter().find(|(_, m, n)| *m >= memory && *n >= cpus).map_or("standard-4", |(name, ..)| name)
 }
 
 /// Each script after the ones it needs. Also says whether some need each other.
