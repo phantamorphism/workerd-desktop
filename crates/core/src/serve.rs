@@ -39,7 +39,7 @@ fn asked_address() -> Answer<(bool, IpAddr, Option<u16>)> {
 }
 
 /// Keeps secrets in a file, when the environment asks for that.
-fn place_secrets(data: &Path) {
+pub fn place_secrets(data: &Path) {
     match named("CELL_SECRETS").as_deref() {
         None | Some("keychain") => {}
         Some("file") => secrets::keep_in(data.join("secrets.json")),
