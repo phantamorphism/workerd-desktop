@@ -2,7 +2,7 @@
 // on in a dialog that says how far it is.
 import * as art from "./art.js";
 import { button, field, h, icon, invoke, listen } from "./dom.js";
-import { isExtension, reach } from "./market.js";
+import { bringing, isExtension, reach } from "./market.js";
 
 /** A name for what's under way, to go on with it or to cancel it. */
 const newJob = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -120,6 +120,8 @@ export function look(address, does) {
 const steps = (x) => x.build.length > 0 && h("div", { class: "ui-stack runs" },
   h("div", { class: "ui-notice ui-is-wait" }, icon("warn"), h("span", { class: "ui-grow" }, "To get it ready, this runs on your computer. It can do anything that you can.")), h("pre", { class: "ui-code" }, x.build.join("\n")));
 
+const had = (x) => x.data && h("p", { class: "ui-bad" }, `An app with the same id, ${x.id}, left data here. This one gets that data, and the secrets saved for it.`);
+
 /** One that needs secrets waits for them, unless it's an extension, which has no page to wait on. */
 export const asksFirst = (x) => !isExtension(x) && x.secrets.length > 0;
 
@@ -127,23 +129,23 @@ function choose(got, x, job, does) {
   const host = x.extends && does.apps().find((a) => a.id === x.extends.app), here = does.apps().find((a) => a.id === x.id);
   const several = got.apps.length > 1 && h("ul", { class: "ui-list several", "aria-label": "Apps in this repository" }, got.apps.map((y) => h("li", {},
     h("button", { type: "button", class: "ui-item", "aria-current": y === x, "data-folder": y.folder, onclick: () => choose(got, y, job, does) }, art.draw(y), h("span", { class: "ui-item-text" }, y.name, h("small", {}, y.folder || "At the top"))))));
-  const no = () => drop(job);
-  show(got.apps.length > 1 ? `Install from ${got.name}` : `Install ${x.name}?`, { no, submit: () => install(x, job, does) }, several,
+  const no = () => drop(job), comes = bringing(x, x.with, does, (b) => [had(b), steps(b)]);
+  show(got.apps.length > 1 ? `Install from ${got.name}` : `Install ${x.name}?`, { no, submit: () => install(x, job, does, comes.chosen()) }, several,
     h("div", { class: "what" }, art.draw(x), h("div", {}, h("b", {}, x.name), h("small", {}, `${got.at} · ${shortly(got.address)}`))),
     x.description && h("p", {}, x.description),
     x.extends && !host && h("p", {}, `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.`),
-    x.data && h("p", { class: "ui-bad" }, `An app with the same id, ${x.id}, left data here. This one gets that data, and the secrets saved for it.`),
+    had(x),
     asksFirst(x) && h("p", {}, "It asks for secrets, so it doesn't start yet. Fill them in, then press Start."),
-    reach(x, host), steps(x),
+    reach(x, host), steps(x), comes.draw(),
     here && h("p", { class: "ui-bad" }, `${here.name} is in the list already, with the same id. Remove it first.`),
     got.broken.length > 0 && h("details", {}, h("summary", {}, "Some of it can't be read"), got.broken.map((b) => h("pre", { class: "ui-code" }, b))),
-    h("footer", {}, button("Cancel", () => { no(); close(); }), main(x.build.length ? "Run this and install" : "Install", { disabled: !!here })));
+    h("footer", {}, button("Cancel", () => { no(); close(); }), main(x.build.length || x.with.some((w) => w.build.length) ? "Run this and install" : "Install", { disabled: !!here })));
 }
 
-const install = (x, job, does) => wait({
+const install = (x, job, does, more) => wait({
   title: `Installing ${x.name}`, job,
-  run: () => invoke("git_install", { job, folder: x.folder, agreed: true }),
-  then: async (id) => { close(); await does.came(id, x); },
+  run: () => invoke("git_install", { job, folder: x.folder, agreed: true, with: more.map((w) => w.folder) }),
+  then: async ({ id, with: came, failed }) => { close(); await does.came(id, x, came, failed); },
 });
 
 // --- New versions ---

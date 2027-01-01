@@ -45,6 +45,7 @@ check("--headless needs no window", run("--headless").out === `cell-core|open|${
 check("also for one app by itself", run("app", "--headless", "--standalone").out === `cell-core|run ${work}/app|${tools}`);
 check("backup names an app as Cell does, and passes on what it's told", run("backup", "notes", "--to", "/there", "--every", "6").out === `cell-core|backup notes --to /there --every 6|${tools}` && run("backup").out === `cell-core|backup|${tools}`, run("backup", "notes", "--to", "/there").out);
 check("so do copies and restore", run("copies", "notes").out === `cell-core|copies notes|${tools}` && run("restore", "notes", "abcd").out === `cell-core|restore notes abcd|${tools}`);
+check("and restart", run("restart", "notes").out === `cell-core|restart notes|${tools}`);
 check("and secret", run("secret", "notes", "KEY", "--delete").out === `cell-core|secret notes KEY --delete|${tools}` && run("secret", "notes").out === `cell-core|secret notes|${tools}`);
 r = run("secret", "notes", "KEY", "hush");
 check("which takes no value there, and doesn't say it", r.code === 2 && r.err.includes("isn't part of the command") && !r.err.includes("hush"), r.err);
