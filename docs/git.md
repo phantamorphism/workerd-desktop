@@ -100,7 +100,7 @@ terminal. Cell never asks for a password or a token, refuses an address with one
 ## What runs, and when
 
 - **Looking at an address runs nothing of it.** Cell gets the files and reads `app.json`. Hooks don't run, and
-  submodules aren't fetched. If you need those, get them in `build`.
+  submodules and files in Git LFS aren't fetched. If you need those, get them in `build`.
 - **`build` runs as you,** with all that you can do, before the app is in workerd's sandbox. So does whatever it
   installs. That's why Cell shows the lines and waits for a yes. It gets no variables of Cell's own, such as the token
   for the browser.

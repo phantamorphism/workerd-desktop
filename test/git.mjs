@@ -105,6 +105,11 @@ try {
 
 try {
   console.log("# What runs on this computer");
+  const large = repo("large");
+  writeFileSync(settings, `${readFileSync(settings, "utf8")}[filter "lfs"]\n\tsmudge = echo skips $GIT_LFS_SKIP_SMUDGE\n`);
+  large.put({ "app.json": app("dev.test.large"), "web.js": page("x"), "big.bin": "a pointer", ".gitattributes": "big.bin filter=lfs\n" });
+  check("files in LFS stay where they are", (await install(large.bare)) === "dev.test.large" && readFileSync(join((await entry("dev.test.large")).dir, "big.bin"), "utf8") === "skips 1\n");
+  await api("forget", { id: "dev.test.large" });
   const built = repo("built"), ran = join(temp, "ran");
   built.put({ "app.json": app("dev.test.built", { build: [`echo getting ready; echo "$PWD" > '${ran}'; env > '${ran}.env'`, "cp made.txt src.js"] }), "made.txt": page("built"), "web.js": `export * from "./src.js"; export { default } from "./src.js";` }, "v1.0.0");
   let got = await look(built.bare);

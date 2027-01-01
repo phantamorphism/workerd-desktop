@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::Answer;
+use crate::apps::plain;
 use crate::tend::{Cancel, Errand};
 use crate::versions::{Version, newest};
 
@@ -36,7 +37,7 @@ impl Address {
         let (at, folder) = rest.map_or((None, None), |r| r.split_once(':').map_or((Some(r), None), |(at, folder)| (Some(at), Some(folder))));
         let given = |s: Option<&str>| s.map(|s| s.trim_matches('/').to_owned()).filter(|s| !s.is_empty());
         let (at, folder) = (given(at), given(folder));
-        if url.is_empty() || url.starts_with('-') || url.chars().any(|c| c.is_control() || c.is_whitespace() && !url.starts_with('/')) {
+        if url.is_empty() || plain(text) != text || url.starts_with('-') || url.chars().any(|c| c.is_control() || c.is_whitespace() && !url.starts_with('/')) {
             return Err(format!("{HOW}."));
         }
         if at.as_ref().is_some_and(|at| !is_ref(at)) {
@@ -91,7 +92,7 @@ fn short(text: &str) -> Option<String> {
     let name = |s: &str| !s.is_empty() && !s.starts_with(['.', '-']) && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
     if let Some((host, path)) = text.split_once(':') {
         let (who, host) = host.split_once('@').map_or(("git", host), |(w, h)| (w, h));
-        return (name(who) && name(host) && !path.is_empty() && !path.starts_with('-')).then(|| text.to_owned());
+        return (name(who) && name(host) && !path.is_empty() && !path.starts_with(['-', ':'])).then(|| text.to_owned());
     }
     let parts: Vec<_> = text.trim_end_matches('/').split('/').collect();
     match parts[..] {
@@ -140,7 +141,7 @@ impl At {
 
     /// For people: `1.2.0`, or `main, 3f2a1bc`.
     pub fn label(&self) -> String {
-        self.version().map_or_else(|| format!("{}, {}", self.name, &self.commit[..self.commit.len().min(7)]), |v| v.to_string())
+        self.version().map_or_else(|| format!("{}, {}", plain(&self.name), &self.commit[..self.commit.len().min(7)]), |v| v.to_string())
     }
 }
 
@@ -247,6 +248,8 @@ fn git(dir: &Path, args: &[&str], limit: Duration, cancel: &Cancel, about: Optio
         ("LC_ALL", "C"),
         // Nobody is there to type a password, so it says that it can't sign in.
         ("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", ""), ("SSH_ASKPASS_REQUIRE", "never"), ("GCM_INTERACTIVE", "never"),
+        // What's kept in LFS comes from wherever the repository says. Its build can get that, after a yes.
+        ("GIT_LFS_SKIP_SMUDGE", "1"),
         ("GIT_ALLOW_PROTOCOL", if http { "https:ssh:file:http" } else { "https:ssh:file" }),
         ("GIT_CEILING_DIRECTORIES", dir.parent().and_then(Path::to_str).unwrap_or("/")),
     ];
@@ -359,7 +362,7 @@ mod tests {
         ] {
             assert_eq!(url(text).as_deref(), Ok(expected), "{text}");
         }
-        for text in ["", "b", "./b", "../b", "--upload-pack=x", "ext::sh -c x", "git://h/a", "http://h/a/b", "https://h", "-x@h:a", "h:-x", "https://-h/a", "a/b c", "https://h/a\nb"] {
+        for text in ["", "b", "./b", "../b", "--upload-pack=x", "ext::sh -c x", "ext::sh", "https://h/\u{202e}a/b", "a/b#:x\u{200b}", "git://h/a", "http://h/a/b", "https://h", "-x@h:a", "h:-x", "https://-h/a", "a/b c", "https://h/a\nb"] {
             assert!(url(text).is_err(), "{text}");
         }
         for text in ["https://me:secret@h/a/b", "https://secret@h/a/b", "ssh://me:secret@h/a"] {
