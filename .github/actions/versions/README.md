@@ -49,6 +49,7 @@ jobs:
 - **Something that may ask for changes elsewhere** is for whoever makes it to say, by raising the middle number in
   `package.json` in the same pull request: `0.3.4` becomes `0.4.0`. That one never comes in by itself. Each project that
   uses it gets an issue that says what is new.
+- **If somebody merges while the tests run,** what was tested still gets its version, and an update waits for the next day.
 - **If the tests fail**, nothing changes, and an issue links to what failed.
 
 The number is in `package.json`. Every `app.json` that had the same number gets the new one too, and Cell reads it there.
