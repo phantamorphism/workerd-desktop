@@ -324,6 +324,45 @@ try {
   check("a repository that's gone is a note, and the app runs on", /no such repository/.test((await entry(b)).git.problem) && (await asks(b)).version === "b2");
   check("no Git is left running", gitsOf(c.pid).length === 0);
 
+  console.log("# Versions for a newer Cell");
+  const ahead = repo("ahead"), A = "dev.test.ahead", THIS = JSON.parse(readFileSync("package.json")).version, typed = (...args) => { const r = spawnSync(core, args, { env, encoding: "utf8", input: "" }); return { code: r.status, said: r.stdout + r.stderr }; };
+  // `spells` is what an app.json has that this Cell never heard of.
+  const release = (version, more = {}) => ahead.put({ "app.json": app(A, { name: "Ahead", access: "local", ...more }), "web.js": page(version) }, `v${version}`);
+  const left = clones(".new").length, waits = (version, needs) => `${version} is out, and needs Cell ${needs} or later. This is ${THIS}.`;
+  release("2.0.0", { cell: "99.1.0", spells: {} });
+  r = await look(ahead.bare);
+  check("an app that needs a newer Cell says which", r.error?.includes(`Ahead needs Cell 99.1.0 or later, and this is ${THIS}. Update Cell first.`) && !r.error.includes("spells"), r.error);
+  check("in a terminal too", typed("install", ahead.bare).said.includes(`Ahead needs Cell 99.1.0 or later, and this is ${THIS}.`));
+  release("1.0.0"); release("1.1.0", { cell: THIS }); release("1.2.0", { cell: "99.0.0" });
+  r = await look(ahead.bare);
+  check("with an older version that runs here, that's the one to install", r.at === "1.1.0" && r.follows === "newest" && r.waits === waits("2.0.0", "99.1.0"), r.error ?? `${r.at}: ${r.waits}`);
+  await api("git_drop", { job: r.job });
+  check("which a terminal says as well", ((t) => t.said.includes("Ahead 1.1.0, from") && t.said.includes(waits("2.0.0", "99.1.0")))(typed("install", ahead.bare)));
+  check("a version that someone names is that or none", /needs Cell 99.0.0/.test((await look(`${ahead.bare}#v1.2.0`)).error));
+  r = await look(ahead.bare);
+  check("it installs", (await api("git_install", { job: r.job, folder: "", agreed: false })) === A && (await api("start", { id: A })) === null && (await asks(A)).version === "1.1.0");
+  await api("git_check", { id: A });
+  e = await entry(A);
+  check("the daily look offers nothing that wouldn't run, and says what waits", e.newer === null && e.waits === waits("2.0.0", "99.1.0") && !e.git.problem && (await api("git_look_update", { job: "w", id: A })) === null, JSON.stringify(e.git));
+  r = typed("update", "Ahead");
+  check("nor does a terminal", r.code === 0 && r.said.includes(`Ahead 1.1.0 is the newest that runs here. ${waits("2.0.0", "99.1.0")}`), r.said);
+  release("1.3.0"); release("2.1.0", { cell: "99.2.0" });
+  await api("git_check", { id: A });
+  e = await entry(A);
+  check("one in between that runs here is offered", e.newer === "1.3.0" && e.waits === waits("2.1.0", "99.2.0"), `${e.newer}: ${e.waits}`);
+  check("and taken", (await api("git_look_update", { job: "w", id: A })).to === "1.3.0" && (await api("git_update", { job: "w", id: A, agreed: true })) === null && (await asks(A)).version === "1.3.0" && (await entry(A)).at === "1.3.0" && (await entry(A)).newer === null);
+  // Without versions there is only the newest.
+  const plainly = repo("untagged"), U = "dev.test.untagged", put = (more) => plainly.put({ "app.json": app(U, { name: "Untagged", ...more }), "web.js": page("x") });
+  put({}); await install(plainly.bare); put({ cell: "99.0.0" });
+  await api("git_check", { id: U });
+  e = await entry(U);
+  check("so it is without versions", e.newer === null && /^main, [0-9a-f]{7} is out, and needs Cell 99.0.0/.test(e.waits), e.waits);
+  put({ spells: {} });
+  r = (await api("git_look_update", { job: "w", id: U })).error;
+  check("a line that this Cell doesn't know stops it, and is named", r.includes("app.json, spells: unknown field `spells`") && r.includes("something that a newer Cell knows") && (await entry(U)).waits === null, r);
+  check("and nothing is left of all that", clones(".new").length === left, clones(".new"));
+  for (const id of [A, U]) await api("forget", { id });
+
   console.log("# Removing");
   check("what was changed in a clone can be asked", (await api("git_changed", { id })).length === 0);
   await api("forget", { id });

@@ -241,19 +241,26 @@ impl Refs {
         Ok((if follows == Follows::Branch(self.main.clone().unwrap_or_default()) { Follows::Newest } else { follows }, folder))
     }
 
-    /// What's newer than `had` for someone who follows this, if anything is.
-    pub fn newer(&self, follows: &Follows, had: &At) -> Answer<Option<At>> {
-        if matches!(follows, Follows::Tag(_)) {
-            return Ok(None);
+    /// What's newer than `had` for someone who follows this, the newest first. Without `had`, that's all that there is.
+    pub fn newer(&self, follows: &Follows, had: Option<&At>) -> Answer<Vec<At>> {
+        if had.is_some() && matches!(follows, Follows::Tag(_)) {
+            return Ok(Vec::new());
         }
         let now = self.now(follows)?;
-        let newer = match (now.version(), had.version()) {
+        let mut all: Vec<_> = if *follows == Follows::Newest && now.tag {
+            self.tags.iter().filter_map(|(tag, _)| self.tag(tag)).filter_map(|at| Some((at.version().filter(|v| !v.is_early())?, at))).collect()
+        } else {
+            Vec::new()
+        };
+        all.sort_by(|a, b| b.0.cmp(&a.0));
+        let all = if all.is_empty() { vec![now] } else { all.into_iter().map(|(_, at)| at).collect() };
+        let newer = |now: &At| had.is_none_or(|had| match (now.version(), had.version()) {
             (Some(now), Some(had)) => now > had,
             // Without versions, every change counts. One whose versions went away has nothing to offer.
             (None, Some(_)) => false,
             (_, None) => now.commit != had.commit,
-        };
-        Ok(newer.then_some(now))
+        });
+        Ok(all.into_iter().filter(newer).collect())
     }
 }
 
@@ -463,13 +470,16 @@ mod tests {
         let newest = refs.now(&Follows::Newest).unwrap();
         assert_eq!((newest.label().as_str(), newest.commit.as_str()), ("1.10.0", "ddd"));
         assert_eq!(refs.now(&Follows::Tag("v1.2.0".into())).unwrap().commit, "ccc");
-        let newer = |follows: Follows, had: At| refs.newer(&follows, &had).unwrap().map(|n| n.name);
+        let newer = |follows: Follows, had: At| refs.newer(&follows, Some(&had)).unwrap().into_iter().next().map(|n| n.name);
         assert_eq!(newer(Follows::Newest, at("v1.2.0", "ccc", true)).as_deref(), Some("1.10.0"));
         assert_eq!(newer(Follows::Newest, at("v1.11.0", "zzz", true)), None);
         assert_eq!(newer(Follows::Newest, at("main", "aaa", false)).as_deref(), Some("1.10.0"));
         assert_eq!(newer(Follows::Tag("v1.2.0".into()), at("v1.2.0", "ccc", true)), None);
         assert_eq!(newer(Follows::Branch("main".into()), at("main", "aaa", false)), None);
         assert_eq!(newer(Follows::Branch("main".into()), at("main", "old", false)).as_deref(), Some("main"));
+        let all = |had: Option<&At>| refs.newer(&Follows::Newest, had).unwrap().into_iter().map(|n| n.name).collect::<Vec<_>>();
+        assert_eq!(all(None), ["1.10.0", "v1.2.0"]);
+        assert_eq!(all(Some(&at("v1.2.0", "ccc", true))), ["1.10.0"]);
         let plain = Refs::parse("aaa\tHEAD\nbbb\trefs/heads/a\naaa\trefs/heads/main\n");
         assert_eq!(plain.now(&Follows::Newest).unwrap().label(), "main, aaa");
         assert!(Refs::parse("").now(&Follows::Newest).is_err());
