@@ -8,14 +8,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cell_host::{App, Event, Host, Status, Tools, secrets};
+use cell_host::{App, Event, Host, Status, StopsFor, Tools, secrets};
 use serde_json::json;
 
 use crate::client::{FOUND, Found};
+use crate::patience::told;
 use crate::web::{Inside, serve_port, serve_socket};
 use crate::{Access, Answer, Core, data_folder};
 
@@ -23,6 +24,8 @@ use crate::{Access, Answer, Core, data_folder};
 const IDLE: Duration = Duration::from_secs(10);
 /// The longest path of a socket that every system takes.
 const SOCKET_PATH: usize = 100;
+/// What Ctrl-C does while this waits for its apps.
+const AGAIN: &str = "Press Ctrl-C again to stop it now.";
 
 fn named(variable: &str) -> Option<String> {
     std::env::var(variable).ok().filter(|v| !v.is_empty())
@@ -68,24 +71,59 @@ fn signals() -> libc::sigset_t {
     }
 }
 
-/// Runs `end` on the first signal to end. One that comes a while later ends the program at once, and its
-/// supervisor then stops what it ran. Ctrl-C can come twice: from the terminal, and from the `cell` command.
-pub fn on_signal(end: impl FnOnce() + Send + 'static) {
-    fn wait() {
+/// Where a program stands that got a signal to end.
+enum Ending {
+    No,
+    /// It waits for what its apps are in the middle of.
+    Waits(Instant),
+    Ends(Instant),
+}
+
+/// Runs `end` when a signal says to. Ctrl-C comes from someone who's there, so `ready` can wait first, and say why not
+/// to end at all. Once more, and it waits no longer. The system's own signals never wait: it would only kill this.
+/// A signal that comes while this ends already makes it end at once, and its supervisor then stops what it ran.
+/// Ctrl-C can come twice at the same time: from the terminal, and from the `cell` command.
+pub fn on_signal<T>(ready: impl Fn() -> Answer<T> + Send + Sync + 'static, hurry: impl Fn() + Send + 'static, end: impl Fn() + Send + Sync + 'static) {
+    const TWICE: Duration = Duration::from_secs(1);
+    let stands = Arc::new(Mutex::new(Ending::No));
+    let does = Arc::new((ready, end));
+    thread::spawn(move || loop {
         let (set, mut signal) = (signals(), 0);
         // SAFETY: both live until this returns.
         unsafe { libc::sigwait(&raw const set, &raw mut signal) };
-    }
-    thread::spawn(move || {
-        wait();
-        let first = Instant::now();
-        thread::spawn(move || {
-            while first.elapsed() < Duration::from_secs(1) {
-                wait();
+        let asks = signal == libc::SIGINT;
+        let mut now = stands.lock().unwrap();
+        match *now {
+            Ending::No if asks => {
+                *now = Ending::Waits(Instant::now());
+                let (stands, does) = (stands.clone(), does.clone());
+                thread::spawn(move || {
+                    let held = does.0();
+                    let mut now = stands.lock().unwrap();
+                    // Another signal may have ended it meanwhile.
+                    if !matches!(*now, Ending::Waits(_)) {
+                        return;
+                    }
+                    if let Err(why) = held {
+                        *now = Ending::No;
+                        eprintln!("{why}");
+                        return;
+                    }
+                    *now = Ending::Ends(Instant::now());
+                    drop(now);
+                    does.1();
+                });
             }
-            std::process::exit(1);
-        });
-        end();
+            Ending::Waits(since) if asks && since.elapsed() < TWICE => {}
+            Ending::No | Ending::Waits(_) => {
+                *now = Ending::Ends(Instant::now());
+                hurry();
+                let does = does.clone();
+                thread::spawn(move || does.1());
+            }
+            Ending::Ends(since) if since.elapsed() < TWICE => {}
+            Ending::Ends(_) => std::process::exit(1),
+        }
     });
 }
 
@@ -174,10 +212,15 @@ fn begin(apps: Vec<PathBuf>, apart: bool, kept: bool) -> Answer<()> {
     }
 
     let closing = core.clone();
-    on_signal(move || {
-        closing.close();
-        let _ = end.send(());
-    });
+    let (waits, hurries) = (core.clone(), core.clone());
+    on_signal(
+        move || told(|| waits.host().waiting(), AGAIN, || waits.ready_to_quit()),
+        move || hurries.host().stop_now(None),
+        move || {
+            closing.close();
+            let _ = end.send(());
+        },
+    );
     let given: Vec<_> = apps.iter().filter_map(|dir| core.listed(dir).inspect_err(|e| eprintln!("{e}")).ok()).collect();
     let resume = core.store.get().resume;
     core.run_all(core.registry.all().into_iter().filter(|e| (resume && e.on) || given.iter().any(|g| g.id == e.id)).collect());
@@ -258,9 +301,18 @@ pub fn run(dir: &Path) -> Answer<()> {
         Event::Log { line, .. } if line.source == "worker" => drop(writeln!(std::io::stdout(), "{}", line.text)),
         Event::Log { line, .. } => eprintln!("{}: {}", line.source, line.text),
         Event::Status { status: Status::Failed { reason, again: None }, .. } => drop(failed.send(Err(reason))),
-        Event::Status { .. } | Event::Schedules { .. } | Event::Containers { .. } => {}
+        Event::Status { .. } | Event::Schedules { .. } | Event::Containers { .. } | Event::Waiting => {}
     })?);
-    on_signal(move || drop(end.send(Ok(()))));
+    let (waits, hurries, id) = (host.clone(), host.clone(), app.id.clone());
+    on_signal(
+        move || told(|| waits.waiting(), AGAIN, || {
+            let ready = waits.settle(std::slice::from_ref(&id), StopsFor::Quit)?;
+            waits.finish();
+            Ok(ready)
+        }),
+        move || hurries.stop_now(None),
+        move || drop(end.send(Ok(()))),
+    );
     let result = (|| {
         host.start(dir)?;
         let access = Access::load(&host.state_dir(&app.id), named("CELL_NAME").as_deref())?;

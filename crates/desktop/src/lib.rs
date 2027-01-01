@@ -4,6 +4,9 @@
 //! hosts many apps, its [`Home`]. It can move between the two while it's open, and its page goes on
 //! as it was.
 
+#[cfg(target_os = "macos")]
+pub mod quit;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
