@@ -6,6 +6,7 @@ use std::sync::Mutex;
 
 use cell_host::Place;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::market::Source;
 use crate::{Answer, replace};
@@ -30,11 +31,14 @@ pub struct Settings {
     /// Where the marketplace looks, besides what comes with the manager.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<Source>,
+    /// Settings of another version of Cell. They stay in the file for when that one runs again.
+    #[serde(flatten)]
+    pub others: Map<String, Value>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { place: Place::Inside, resume: true, save_logs: true, log_megabytes: 10, folded: false, storage: None, logs: None, sources: Vec::new() }
+        Self { place: Place::Inside, resume: true, save_logs: true, log_megabytes: 10, folded: false, storage: None, logs: None, sources: Vec::new(), others: Map::new() }
     }
 }
 
@@ -43,16 +47,33 @@ pub struct Store {
     /// Where data and logs go when the settings don't say.
     usual: (PathBuf, PathBuf),
     now: Mutex<Settings>,
+    /// Settings of ours with a value that only another version of Cell knows. The usual one counts here, and
+    /// the file keeps what it says until someone changes that setting.
+    unread: Mutex<Map<String, Value>>,
+}
+
+/// These can't fall back to the usual folder, which would look like a lot of apps with no data.
+const NEEDED: [&str; 2] = ["storage", "logs"];
+
+/// Another version of Cell may have written this, and its settings shouldn't keep this one from starting.
+fn read(bytes: &[u8]) -> serde_json::Result<(Settings, Map<String, Value>)> {
+    let (mut known, mut unread) = (Map::new(), Map::new());
+    for (name, value) in serde_json::from_slice::<Map<_, _>>(bytes)? {
+        let alone = Map::from_iter([(name.clone(), value.clone())]);
+        let fits = NEEDED.contains(&name.as_str()) || serde_json::from_value::<Settings>(alone.into()).is_ok();
+        if fits { &mut known } else { &mut unread }.insert(name, value);
+    }
+    Ok((serde_json::from_value(known.into())?, unread))
 }
 
 impl Store {
     pub fn load(file: PathBuf, storage: PathBuf, logs: PathBuf) -> Answer<Self> {
-        let now = match fs::read(&file) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+        let (now, unread) = match fs::read(&file) {
+            Ok(bytes) => read(&bytes).map_err(|e| format!("{}: {e}", file.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), Map::new()),
             Err(e) => return Err(format!("{}: {e}", file.display())),
         };
-        Ok(Self { file, usual: (storage, logs), now: Mutex::new(now) })
+        Ok(Self { file, usual: (storage, logs), now: Mutex::new(now), unread: Mutex::new(unread) })
     }
 
     pub fn get(&self) -> Settings {
@@ -67,8 +88,13 @@ impl Store {
         // The usual folder needs no mention, so it still follows the usual one later.
         next.storage.take_if(|s| *s == self.usual.0);
         next.logs.take_if(|l| *l == self.usual.1);
-        replace(&self.file, serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?.as_bytes())?;
-        *now = next.clone();
+        let (Ok(Value::Object(before)), Ok(Value::Object(mut after))) = (serde_json::to_value(&*now), serde_json::to_value(&next)) else { unreachable!("settings are an object") };
+        let mut unread = self.unread.lock().unwrap();
+        let mut still = unread.clone();
+        still.retain(|name, _| before.get(name) == after.get(name));
+        after.extend(still.clone());
+        replace(&self.file, serde_json::to_string_pretty(&after).map_err(|e| e.to_string())?.as_bytes())?;
+        (*now, *unread) = (next.clone(), still);
         Ok(next)
     }
 
@@ -198,5 +224,34 @@ mod tests {
     fn a_file_without_a_setting_gets_the_usual_one() {
         let s: Settings = serde_json::from_str(r#"{ "place": "own" }"#).unwrap();
         assert_eq!(s, Settings { place: Place::Own, ..Settings::default() });
+    }
+
+    #[test]
+    fn what_another_version_wrote_stays_in_the_file() {
+        let temp = std::env::temp_dir().join(format!("wdt-others-{}", std::process::id()));
+        fs::create_dir_all(&temp).unwrap();
+        let file = temp.join("settings.json");
+        let load = || Store::load(file.clone(), temp.join("apps"), temp.join("logs"));
+        let saved = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
+        let later = serde_json::json!({ "place": "elsewhere", "theme": { "dark": true }, "resume": false, "sources": [{ "later": { "url": "x" } }, { "folder": "/a" }] });
+        fs::write(&file, later.to_string()).unwrap();
+
+        let store = load().unwrap();
+        let now = store.get();
+        assert_eq!((now.place, now.resume, now.sources.len()), (Place::Inside, false, 2));
+        store.change(|s| s.log_megabytes = 20).unwrap();
+        for name in ["place", "theme", "resume", "sources"] {
+            assert_eq!(saved()[name], later[name], "{name}");
+        }
+        store.change(|s| s.place = Place::Own).unwrap();
+        assert_eq!(saved()["place"], "own", "someone chose another");
+        store.change(|s| s.place = Place::Inside).unwrap();
+        assert_eq!(saved()["place"], "inside");
+
+        fs::write(&file, r#"{ "storage": { "later": 1 } }"#).unwrap();
+        assert!(load().is_err(), "apps without their data would be worse than no start");
+        fs::write(&file, "[").unwrap();
+        assert!(load().is_err());
+        fs::remove_dir_all(temp).unwrap();
     }
 }

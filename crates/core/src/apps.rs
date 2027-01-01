@@ -7,7 +7,8 @@ use std::sync::Mutex;
 
 use cell_host::config::{Added, Extends, FILE, Gives, Network};
 use cell_host::{App, Place, Status};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
 
 use crate::{Answer, replace};
 
@@ -20,31 +21,53 @@ pub struct Entry {
     /// Whether it was running when Cell last ended. If so, it starts again with it.
     pub on: bool,
     /// Windows that someone moved, and where to. The others go where the settings say.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "known_places")]
     pub places: BTreeMap<String, Place>,
+    /// What another version of Cell says about it. That stays in the file for when that one runs again.
+    #[serde(flatten)]
+    pub others: Map<String, Value>,
+}
+
+fn known_places<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, Place>, D::Error> {
+    let all = BTreeMap::<String, Value>::deserialize(from)?;
+    Ok(all.into_iter().filter_map(|(name, place)| Some((name, serde_json::from_value(place).ok()?))).collect())
 }
 
 /// The list of apps, kept in one file.
 pub struct Registry {
     file: PathBuf,
     entries: Mutex<Vec<Entry>>,
+    /// Apps that only another version of Cell can read. They stay in the file, after the others.
+    unread: Vec<Value>,
 }
 
 impl Registry {
     pub fn load(file: PathBuf) -> Answer<Self> {
-        let entries = match fs::read(&file) {
+        let all: Vec<Value> = match fs::read(&file) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(format!("{}: {e}", file.display())),
         };
-        Ok(Self { file, entries: Mutex::new(entries) })
+        let (mut entries, mut unread) = (Vec::new(), Vec::new());
+        for one in all {
+            match serde_json::from_value(one.clone()) {
+                Ok(entry) => entries.push(entry),
+                Err(e) => {
+                    eprintln!("{}: this Cell can't read {}: {e}", file.display(), one["name"]);
+                    unread.push(one);
+                }
+            }
+        }
+        Ok(Self { file, entries: Mutex::new(entries), unread })
     }
 
     pub fn change<T>(&self, f: impl FnOnce(&mut Vec<Entry>) -> Answer<T>) -> Answer<T> {
         let mut entries = self.entries.lock().unwrap();
         let mut next = entries.clone();
         let result = f(&mut next)?;
-        replace(&self.file, serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?.as_bytes())?;
+        let mut all = next.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        all.extend(self.unread.iter().cloned());
+        replace(&self.file, serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?.as_bytes())?;
         *entries = next;
         Ok(result)
     }
@@ -72,6 +95,9 @@ impl Registry {
     pub fn add(&self, dir: &Path) -> Answer<String> {
         let dir = folder(dir)?;
         let app = App::load(&dir)?;
+        if self.unread.iter().any(|one| one["id"] == *app.id) {
+            return Err(format!("{} is in the list already, added by another version of Cell that this one can't follow", app.name));
+        }
         self.change(|all| {
             if let Some(same) = all.iter().find(|e| e.id == app.id) {
                 return Err(if same.dir == dir {
@@ -80,7 +106,7 @@ impl Registry {
                     format!("{} has the same id, {}. Two apps with one id would share their data.", same.dir.display(), app.id)
                 });
             }
-            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new() });
+            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), others: Map::new() });
             Ok(app.id)
         })
     }
@@ -201,5 +227,32 @@ pub fn check(id: &str, text: &str) -> Option<String> {
         Err(e) => Some(e),
         Ok(app) if app.id != id => Some(format!("{FILE}, id: it names the app's data and secrets, so it has to stay {id}")),
         Ok(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_another_version_listed_stays_in_the_list() {
+        let temp = std::env::temp_dir().join(format!("wdt-apps-{}", std::process::id()));
+        fs::create_dir_all(&temp).unwrap();
+        let (temp, file) = (temp.canonicalize().unwrap(), temp.join("apps.json"));
+        let ours = serde_json::json!({ "dir": "/a", "id": "a.one", "name": "One", "on": true, "places": { "main": "own", "side": "elsewhere" }, "version": "1.2.0" });
+        let theirs = serde_json::json!({ "from": { "later": "x" }, "id": "a.two", "name": "Two", "on": true });
+        fs::write(&file, serde_json::json!([theirs, ours]).to_string()).unwrap();
+
+        let registry = Registry::load(file.clone()).unwrap();
+        let all = registry.all();
+        assert_eq!((all.len(), all[0].id.as_str(), all[0].places.len()), (1, "a.one", 1));
+        registry.set_on("a.one", false).unwrap();
+        let saved: Vec<Value> = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!((&saved[0]["version"], &saved[0]["on"], &saved[1]), (&ours["version"], &false.into(), &theirs));
+
+        // Two apps with one id would share their data, also when this Cell can't show one of them.
+        fs::write(temp.join("app.json"), r#"{"id":"a.two","name":"Two","compatibilityDate":"2026-12-01","workers":{"web":{"main":"a.js"}}}"#).unwrap();
+        assert!(registry.add(&temp).unwrap_err().contains("another version of Cell"));
+        fs::remove_dir_all(temp).unwrap();
     }
 }
