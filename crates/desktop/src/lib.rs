@@ -13,12 +13,13 @@ use std::time::Duration;
 
 use cell_host::config::{App, Window, is_name, is_path};
 pub use cell_host::Place;
+use cell_host::sites::Site;
 use cell_host::{Host, WindowCall};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
 use tauri::utils::config::BackgroundThrottlingPolicy;
-use tauri::webview::{PlatformWebview, WebviewBuilder};
+use tauri::webview::{PageLoadEvent, PlatformWebview, WebviewBuilder};
 use tauri::window::WindowBuilder;
 use tauri::{AppHandle, Assets, LogicalPosition, LogicalSize, Manager, Rect, Runtime, Webview, WebviewUrl, WindowEvent, Wry};
 
@@ -137,6 +138,8 @@ pub struct Windows {
     apps: Box<dyn Apps>,
     // Never held while Tauri is called, which may wait for the main thread.
     state: Mutex<State>,
+    /// The sites whose frames each app can show, as its app.json has them now.
+    frames: Arc<Mutex<BTreeMap<String, Vec<Site>>>>,
     count: AtomicU64,
 }
 
@@ -161,6 +164,7 @@ impl Windows {
             home,
             apps,
             state: Mutex::new(State { views: BTreeMap::new(), shown: None, margins }),
+            frames: Arc::default(),
             count: AtomicU64::new(0),
         })
     }
@@ -189,6 +193,11 @@ impl Windows {
         rx.recv().map_err(|_| "the program is closing".to_owned())?
     }
 
+    fn know(&self, app: &App) {
+        let sites = app.frames.iter().filter_map(|s| Site::parse(s).ok()).collect();
+        self.frames.lock().unwrap().insert(app.id.clone(), sites);
+    }
+
     fn changed(&self, id: &str) {
         if let Some(home) = &self.home {
             home.changed(id);
@@ -198,6 +207,7 @@ impl Windows {
     /// Opens one of an app's windows, or brings it to the front when it's open already. Without a
     /// home, every window is one of its own.
     pub fn open(self: &Arc<Self>, app: &App, name: &str, window: &Window, place: Place, returns: bool) -> Result<(), String> {
+        self.know(app);
         let label = label(&app.id, name);
         if self.view(&label).is_some() {
             return self.focus(&app.id, name);
@@ -222,10 +232,27 @@ impl Windows {
         if self.view(&label).is_some() {
             return Ok(());
         }
-        let origin = url.origin();
+        let (start, origin, id, frames) = (url.clone(), url.origin(), view.id.clone(), self.frames.clone());
+        let listed = move |to: &tauri::Url| {
+            let Some(host) = to.host_str() else { return false };
+            frames.lock().unwrap().get(&id).is_some_and(|all| all.iter().any(|s| s.fits(to.scheme(), host, to.port())))
+        };
+        let (own, app, other) = (origin.clone(), view.id.clone(), listed.clone());
         let builder = WebviewBuilder::new(&label, WebviewUrl::External(url))
-            // The page has no Tauri commands, and it can't leave its own app.
-            .on_navigation(move |to| to.origin() == origin)
+            // The page has no Tauri commands, and it can't leave its own app. This is asked for frames too, and doesn't
+            // say for which, so a page that went to a site whose frames it can show is brought back below.
+            .on_navigation(move |to| {
+                let ok = to.origin() == own || matches!(to.as_str(), "about:blank" | "about:srcdoc") || listed(to);
+                if !ok {
+                    eprintln!("{app}: its window didn't show {}. To show a site in a frame, add it to \"frames\" in app.json", to.origin().ascii_serialization());
+                }
+                ok
+            })
+            .on_page_load(move |webview, page| {
+                if page.event() == PageLoadEvent::Started && page.url().origin() != origin && other(page.url()) {
+                    let _ = webview.navigate(start.clone());
+                }
+            })
             // Like a tab in the background, and never suspended: it may hold a connection.
             .background_throttling(BackgroundThrottlingPolicy::Throttle);
         // Every app has its own cookies and storage. They all live on 127.0.0.1, and cookies don't
@@ -455,6 +482,7 @@ impl Windows {
 
     /// The same, but leaves those that are open where they are.
     pub fn open_missing(self: &Arc<Self>, app: &App) -> Result<(), String> {
+        self.know(app);
         for (name, window) in app.windows.iter().filter(|(name, w)| w.open && self.view(&label(&app.id, name)).is_none()) {
             self.open_or_focus(app, name, window)?;
         }
