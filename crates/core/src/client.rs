@@ -52,35 +52,70 @@ impl Client {
         Some(Self { socket: found.socket })
     }
 
-    /// The core that runs with this data, or a new one that goes on by itself. One of another build gives
-    /// way to `program`, and its apps start again.
-    pub fn find_or_start(data: &Path, program: &Path) -> Answer<Self> {
+    /// The core that runs with this data, or a new one that goes on by itself. One of another build gives way
+    /// to `program`, and its apps start again. When that one is from another folder, `instead` is asked first.
+    pub fn find_or_start(data: &Path, program: &Path, instead: impl FnOnce(&str) -> bool) -> Answer<Self> {
+        let Some(running) = Self::find(data) else { return Self::start(data, program, &HashMap::new(), &[]) };
+        let hello: Hello = running.ask("hello", json!({}))?;
+        if hello.build == build_of(program)? {
+            return Ok(running);
+        }
+        let folder = |p: &Path| p.parent().map(Path::to_owned).unwrap_or_default();
+        if let Some(from) = hello.program.as_deref().map(folder).filter(|f| *f != folder(program)) {
+            let other = format!("Cell runs already, from {}. This one is in {}.", from.display(), folder(program).display());
+            if !instead(&other) {
+                return Err(format!("{other} To use this one, run `cell stop` first. To have both, give this one data of its own with --data."));
+            }
+        }
+        // Before the one that works has to go.
+        let checked = Command::new(program).arg("check").env("CELL_DATA", data).output().map_err(|e| format!("{}: {e}", program.display()))?;
+        if !checked.status.success() {
+            return Err(format!("This Cell can't start, so the one that runs goes on. {}", String::from_utf8_lossy(&checked.stderr).trim()));
+        }
+        eprintln!("Cell has changed since its core started, so that starts again.");
+        // The new one does what the old one did.
         let mut env = HashMap::new();
-        if let Some(client) = Self::find(data) {
-            let hello: Hello = client.ask("hello", json!({}))?;
-            if hello.build == build_of(program)? {
-                return Ok(client);
-            }
-            eprintln!("Cell has changed since its core started, so that starts again.");
-            // The new one does what the old one did.
-            if let Some(at) = hello.listens {
-                env.extend([("CELL_LISTEN", at.ip().to_string()), ("CELL_PORT", at.port().to_string())]);
-            }
-            if let Some(name) = hello.name {
-                env.insert("CELL_NAME", name);
-            }
-            if hello.kept {
-                env.insert("CELL_KEEP", "1".into());
-            }
-            client.ask::<Value>("quit", json!({}))?;
+        if let Some(at) = hello.listens {
+            env.extend([("CELL_LISTEN", at.ip().to_string()), ("CELL_PORT", at.port().to_string())]);
         }
-        if std::env::var_os("CELL_DATA").is_some() {
-            // It may have been named from this folder, and the core starts in another.
-            env.insert("CELL_DATA", data.to_string_lossy().into_owned());
+        if let Some(name) = hello.name {
+            env.insert("CELL_NAME", name);
         }
+        if hello.kept {
+            env.insert("CELL_KEEP", "1".into());
+        }
+        let apps = running.up()?;
+        running.ask::<Value>("quit", json!({}))?;
+        Self::start(data, program, &env, &apps).map_err(|problem| {
+            // The old one is still there only when the new one is somewhere else.
+            let Some(old) = hello.program.filter(|p| build_of(p).is_ok_and(|build| build == hello.build)) else { return problem };
+            env.extend([("CELL_WORKERD", hello.workerd.to_string_lossy().into_owned()), ("CELL_ESBUILD", hello.esbuild.to_string_lossy().into_owned())]);
+            match Self::start(data, &old, &env, &apps) {
+                Ok(_) => format!("{problem} The one before runs again."),
+                Err(_) => problem,
+            }
+        })
+    }
+
+    /// The folders of the apps that run, or that are about to start again.
+    fn up(&self) -> Answer<Vec<PathBuf>> {
+        #[derive(Deserialize)]
+        struct Listed {
+            dir: PathBuf,
+            status: Value,
+        }
+        let up = |status: &Value| matches!(status["state"].as_str(), Some("running" | "starting")) || status["again"].is_i64();
+        Ok(self.ask::<Vec<Listed>>("apps", json!({}))?.into_iter().filter(|app| up(&app.status)).map(|app| app.dir).collect())
+    }
+
+    fn start(data: &Path, program: &Path, env: &HashMap<&str, String>, apps: &[PathBuf]) -> Answer<Self> {
         let log = fs::create_dir_all(data).and_then(|()| fs::File::create(data.join("core.log"))).map_err(|e| format!("{}: {e}", data.display()))?;
         let mut start = Command::new(program);
-        start.arg("serve-apart").envs(env).current_dir("/").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(log);
+        start.arg("serve-apart").args(apps).envs(env).current_dir("/").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(log);
+        if std::env::var_os("CELL_DATA").is_some() {
+            // It may have been named from this folder, and the core starts in another.
+            start.env("CELL_DATA", data);
+        }
         // A session of its own, so that neither a closed terminal nor Ctrl-C in it ends the core.
         // SAFETY: setsid is safe to call between fork and exec.
         unsafe { start.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }) };

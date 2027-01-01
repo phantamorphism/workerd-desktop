@@ -5,6 +5,7 @@
 //!   cell-core run <app folder>        one app by itself, with no core
 //!   cell-core serve-login             the core with no port, as the system starts it when its user logs in
 //!   cell-core status | stop
+//!   cell-core check                   says whether this build can start with that data, and changes nothing
 //!
 //! The environment has the rest: CELL_DATA, CELL_PORT, CELL_LISTEN, CELL_NAME, CELL_TOKEN, CELL_SECRETS.
 
@@ -25,7 +26,7 @@ fn open_all(core: &Client, apps: &[PathBuf]) -> Answer<()> {
 }
 
 fn start(apps: &[PathBuf]) -> Answer<()> {
-    let core = Client::find_or_start(&data_folder()?, &std::env::current_exe().map_err(|e| e.to_string())?)?;
+    let core = Client::find_or_start(&data_folder()?, &std::env::current_exe().map_err(|e| e.to_string())?, |_| false)?;
     core.ask::<Value>("keep", json!({}))?;
     let port = std::env::var("CELL_PORT").ok().and_then(|p| p.parse::<u16>().ok());
     let address: String = core.ask("listen", json!({ "port": port, "to": std::env::var("CELL_LISTEN").ok().filter(|a| !a.is_empty()) }))?;
@@ -92,7 +93,8 @@ fn main() -> ExitCode {
         ("start", _) => start(&apps),
         ("status", []) => status(),
         ("stop", []) => stop(),
-        _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, status, or stop".into()),
+        ("check", []) => data_folder().and_then(|data| cell_core::check(&data)),
+        _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, status, stop, or check".into()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
