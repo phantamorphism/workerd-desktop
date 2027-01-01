@@ -498,7 +498,7 @@ struct Copy {
     storage: Option<PathBuf>,
 }
 
-const FILES: [&str; 2] = ["settings.json", "apps.json"];
+const FILES: [&str; 3] = ["settings.json", "apps.json", "outside.json"];
 
 impl Copy {
     fn beside(path: &Path) -> PathBuf {
