@@ -268,6 +268,12 @@ impl Engine {
                     wait(AGAIN);
                     continue;
                 }
+                // What's left of the last run may have been in the way.
+                Err(Trouble::Image(_)) if falls == 0 && !run.is_over() => {
+                    falls = 1;
+                    wait(Duration::from_millis(500));
+                    continue;
+                }
                 Err(Trouble::Image(why)) | Ok(why) => why,
             };
             if run.is_over() {
@@ -453,9 +459,19 @@ impl Engine {
         let name = format!("cell-{}-{}", run.app.id, home(&self.state));
         // While one of them is kept, so is this.
         let owner = if run.beside.values().any(|s| s.spec.keep) { Value::Null } else { run.gate.session.clone().into() };
-        if let Ok(now) = docker.get(&format!("/networks/{name}")) {
-            if now["Labels"][SESSION] == owner || docker.delete(&format!("/networks/{name}")).is_err() {
+        let end = Instant::now() + PATIENCE;
+        while let Ok(now) = docker.get(&format!("/networks/{name}")) {
+            let whose = &now["Labels"][SESSION];
+            if *whose == owner {
                 return Ok(name);
+            }
+            match docker.delete(&format!("/networks/{name}")) {
+                Ok(()) => break,
+                // One that's kept is still on it.
+                Err(_) if whose.is_null() => return Ok(name),
+                // Whoever clears up after another run takes it away in a moment, so it's no use to this one.
+                Err(e) if run.is_over() || Instant::now() > end => return Err(e),
+                Err(_) => thread::sleep(Duration::from_millis(100)),
             }
         }
         let mut labels = json!({ APP: run.app.id, HOME: home(&self.state) });
