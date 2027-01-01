@@ -1,0 +1,23 @@
+# Gives every merge the next version, and brings in small new versions of the projects this one uses once the tests pass.
+# How it works, and how another project does the same: .github/actions/versions/README.md.
+name: versions
+on:
+  push: { branches: [main] }
+  schedule: [{ cron: "47 4 * * *" }]
+  workflow_dispatch:
+permissions: { contents: write, issues: write }
+concurrency: versions
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: ./.github/actions/versions
+        with:
+          bump: node scripts/version.mjs
+          test: node --test .github/actions/versions/versions.test.mjs && npm test
