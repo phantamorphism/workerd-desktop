@@ -230,6 +230,25 @@ try {
   const at = Date.now(), times = [];
   for await (const c of (await fetch(front)).body) times.push([Buffer.from(c).toString(), Date.now() - at]);
   check("a stream arrives as it's written", times.length === 3 && times[2][1] - times[0][1] > 400, JSON.stringify(times));
+
+  // Calls that are given up. Flags on the other side only show that it hears of it.
+  const slow9 = `let gone = 0; export default { async fetch(req) {
+    if (new URL(req.url).pathname === "/gone") return Response.json(gone);
+    req.signal.addEventListener("abort", () => gone++); await scheduler.wait(10000); return new Response("late"); } }`, hears = { compatibilityFlags: ["enable_request_signal"] };
+  await h.start(small("patient", { w: { bindings: { X: { extensions: "slow" }, G: { added: { from: "dev.example.slow/slow", name: "one" } } } }, app: { access: "local", accepts: ["slow"] } }, `export default { async fetch(req, env) {
+    const [x] = await env.X.list(), how = new URL(req.url).pathname.slice(1), at = Date.now(), stop = new AbortController(), url = "http://x/";
+    if (how === "gone") return env.X.call(x.key, "http://x/gone");
+    if (how === "stop") setTimeout(() => stop.abort(new Error("enough")), 300);
+    const signal = how === "stop" ? stop.signal : AbortSignal.timeout(300);
+    try { await (how === "added" ? env.G.fetch(url, { signal }) : how === "request" ? env.X.call(x.key, new Request(url, { signal })) : env.X.call(x.key, url, { signal })); return new Response("came back"); }
+    catch (e) { return new Response([e.name, e.message, Date.now() - at < 3000 ? "in time" : "late"].join("|")); } } }`));
+  await h.start(small("slow", { w: hears, app: { extends: { app: "dev.example.patient", adds: [{ to: "slow", worker: "w" }] }, kinds: { slow: { name: "Slow", about: "Takes long.", gives: "fetch", worker: "w" } } } }, slow9));
+  const patient = new URL((await h.ask("url dev.example.patient /")).url).origin, ended = {};
+  for (const how of ["timeout", "stop", "request", "added"]) ended[how] = await (await fetch(`${patient}/${how}`)).text();
+  check("a call to an extension can be given up", Object.values(ended).every((e) => e.endsWith("in time")) && ended.timeout.startsWith("TimeoutError") && ended.stop.startsWith("Error|enough"), JSON.stringify(ended));
+  let gone9;
+  for (let i = 0; i < 40 && (gone9 = await (await fetch(`${patient}/gone`)).json()) < 4; i++) await sleep(50);
+  check("and the other side hears of it", gone9 === 4, gone9);
   await h.quit();
 
   console.log("\n# 10. Buckets");

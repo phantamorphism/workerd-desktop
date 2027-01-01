@@ -30,6 +30,57 @@ export interface Windows {
   list(): Promise<OpenWindow[]>;
 }
 
+/** How a run of a job is. The times are in milliseconds since 1970. */
+export interface JobStatus {
+  id: string;
+  status: "preparing" | "queued" | "running" | "complete" | "errored" | "terminated";
+  /** What the program last printed on stderr after `progress: `. */
+  progress?: string;
+  /** What it printed on stdout, once it's over: the first megabyte. */
+  output?: string;
+  /** Why it failed. The name is `Failed`, `Timeout`, `Memory`, `NotStarted` or `Interrupted`. */
+  error?: { name: string; message: string };
+  exitCode?: number;
+  created: number;
+  started?: number;
+  ended?: number;
+}
+
+/** One run of a job. It's kept on disk, so another request can `get()` it by its id. */
+export interface JobRun {
+  readonly id: string;
+  status(): Promise<JobStatus>;
+  /** The same, once it's over. */
+  wait(): Promise<JobStatus>;
+  terminate(): Promise<void>;
+  /** Runs it once more, in the folder as it is. */
+  restart(): Promise<void>;
+  /** Takes it and its files away. Those that are over go by themselves after `keepDays`. */
+  delete(): Promise<void>;
+  /** Every file in its folder, those that went in included. */
+  files(): Promise<{ name: string; size: number }[]>;
+  /** One of them, or null. */
+  file(name: string): Promise<Response | null>;
+}
+
+/**
+ * A native program that runs once for each call, from a binding of the kind `{ "job": "<name>" }`. The calls are those
+ * of a Cloudflare Workflow. Native programs don't run on Cloudflare, and both of these throw there.
+ */
+export interface Job {
+  create(options?: {
+    /** Your own name for the run. Creating a second one with it fails. */
+    id?: string;
+    /** What the program reads from stdin, as JSON. */
+    params?: unknown;
+    /** These come after the ones in app.json. No shell reads them. */
+    args?: (string | number)[];
+    /** What's in the folder that it starts in, by name. A stream goes to disk as it comes. */
+    files?: Record<string, BodyInit>;
+  }): Promise<JobRun>;
+  get(id: string): Promise<JobRun>;
+}
+
 /** Something an extension adds to this app. */
 export interface Extension {
   /** Names it in `call`. */
@@ -48,6 +99,9 @@ export interface Extension {
 export interface Extensions {
   /** The ones that are running. */
   list(): Promise<Extension[]>;
-  /** Sends a request to one. Answers 503 if it isn't running any more. */
+  /**
+   * Sends a request to one. Answers 503 if it isn't running any more. With a `signal` in `init`, such as
+   * `AbortSignal.timeout(5000)`, the call ends when that says so, and so does the request at the other side.
+   */
   call(key: string, input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }

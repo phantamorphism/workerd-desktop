@@ -1,0 +1,29 @@
+{
+  "id": "dev.example.job",
+  "name": "Job",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "src/web.js",
+      "objects": { "Heard": {} },
+      "bindings": {
+        "HEARD": { "object": "Heard" },
+        "WORK": { "job": "work" },
+        "BUSY": { "job": "busy" },
+        "SMALL": { "job": "small" },
+        "NONE": { "job": "none" }
+      }
+    }
+  },
+  "windows": { "main": {} },
+  "access": "local",
+  "jobs": {
+    "work": { "command": ["./work.sh"], "timeout": 2, "maxConcurrency": 4, "done": "over" },
+    "busy": { "command": ["./work.sh", "wait", "1"], "maxConcurrency": 2 },
+    "small": { "command": ["python3", "-c", "import time; x = bytearray(150_000_000); time.sleep(20)"], "memory": 100 },
+    "none": { "command": ["./missing"] }
+  },
+  "queues": {
+    "over": { "consumer": "web", "maxBatchTimeout": 0 }
+  }
+}

@@ -1,6 +1,6 @@
 // What the manager shows of the things that happen by themselves, in Chrome: schedules, an app that falls over, and starting at login.
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { get, request } from "node:http";
 import { join } from "node:path";
 import { browse } from "./driver.mjs";
@@ -80,7 +80,38 @@ try {
   await p.sees("nothing", 300);
   await p.tab("queues");
   check("a queue can follow another app's topic", await p.until("place", async () => /Is at event 2/.test(await holds("old") ?? "")) && (await p.run(() => document.querySelector("[data-key='q/old/topic']").selectedOptions[0].textContent)) === "found, from Queue", await holds("old"));
+  // Jobs.
+  const job = copy("job");
+  const slower = JSON.parse(readFileSync(join(job, "app.json")));
+  slower.jobs.busy.command[2] = "20";
+  writeFileSync(join(job, "app.json"), JSON.stringify(slower));
+  await ask("open", { dir: job });
+  await p.sees("nothing", 300);
+  await p.tab("services");
+  const last = (name) => p.run((name) => document.querySelector(`[data-runs="${name}"]`)?.innerText.replace(/\s+/g, " "), name);
+  check("a job that never ran says so", await p.until("none", async () => (await last("busy")) === "No runs yet"), await last("busy"));
+  const at = (await ask("apps", {})).find((a) => a.id === "dev.example.job").status.port, create = (name, what) => fetch(`http://127.0.0.1:${at}/${name}/create`, { method: "POST", body: JSON.stringify(what) }).then((r) => r.json());
+  await create("WORK", { id: "one", args: ["upper", "1.5"], files: { "in/words.txt": "x" } });
+  check("a run shows how far it is", await p.until("half", async () => /^Running one half way Stop/.test(await last("work"))), await last("work"));
+  check("and how it ended", await p.until("done", async () => /^Done one .*after 2 s$/.test(await last("work"))), await last("work"));
+  for (const id of ["a", "b", "c"]) await create("BUSY", { id });
+  await create("WORK", { id: "two", args: ["fail"] });
+  await p.until("waits", async () => /Waiting its turn c/.test(await last("busy")));
+  await p.run(() => document.querySelector("[data-job='work']").scrollIntoView());
+  await p.picture("jobs");
+  await p.click("Stop the run c");
+  check("one can be stopped", await p.until("stopped", async () => /^Stopped c/.test(await last("busy"))), await last("busy"));
+  check("a failure says why", /^Failed two it ended with code 3/.test(await last("work")), await last("work"));
+  await p.fill("[data-key='j/small/args']", '["-c", "pass now"]');
+  await p.fill("[data-key='j/work/name']", "made");
+  await p.click("Save and restart");
+  await p.until("again", async () => (await last("made")) !== undefined);
+  const saved3 = JSON.parse(readFileSync(join(job, "app.json")));
+  check("an argument with a space stays one", JSON.stringify(saved3.jobs.small.command) === '["python3","-c","pass now"]' && saved3.workers.web.bindings.WORK.job === "made", JSON.stringify(saved3.jobs.small.command));
+  await p.click("css:[data-tab=storage]");
+  check("Storage counts the runs and queues", await p.sees("2\u00a0runs") || await p.sees("3\u00a0runs") && await p.sees("Queues and topics"));
   await p.click("css:#side [data-app='dev.example.clock']");
+  await ask("forget", { id: "dev.example.job" });
   await ask("forget", { id: "dev.example.follower" });
   await ask("forget", { id: "dev.example.queue" });
   await p.go("about:blank");
