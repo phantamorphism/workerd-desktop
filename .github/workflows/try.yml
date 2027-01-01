@@ -1,0 +1,32 @@
+# For this branch alone: what only a Mac shows of the programs that apps need.
+name: try
+on: { push: { branches: [claude/service-plugins-6liukt] } }
+permissions: { contents: read }
+jobs:
+  mac:
+    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-15-intel] } }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: npm ci && node scripts/prepare.mjs && cargo build -p cell-core -p cell-host --bins --examples
+      - run: cargo test -p cell-host -p cell-core
+      - if: always()
+        run: node test/programs.mjs
+      - if: always()
+        run: node test/services.mjs
+      - if: always()
+        run: node test/versitygw.mjs
+      - if: always()
+        run: |
+          export CELL_DATA="$RUNNER_TEMP/data with a space"
+          target/debug/cell-core get examples/versitygw --yes
+          at=$(ls "$CELL_DATA"/programs/*/*/versitygw)
+          xattr -l "$at"; codesign -dv "$at" || true; "$at" --version
+          brew --version | head -1
+          # Held back, as a browser's download would be.
+          mkdir held && cp "$at" held/tool && xattr -w com.apple.quarantine "0083;00000000;Safari;" held/tool
+          echo '{"id":"dev.test.held","name":"Held","compatibilityDate":"2026-12-01","workers":{"web":{"main":"a.js"}},"services":{"s":{"command":["tool","{socket}"]}},"programs":{"tool":[{"file":"tool"}]}}' > held/app.json
+          target/debug/cell-core get held --yes; test $? = 1
