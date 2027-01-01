@@ -22,7 +22,7 @@ async function copy(text, at) {
 function toCopy(text, what) {
   const shown = h("code", { class: "ui-mono ui-grow" }, text);
   const go = button("Copy", async () => { if (await copy(text, shown)) { go.textContent = "Copied"; setTimeout(() => { go.textContent = "Copy"; }, 1500); } }, { "aria-label": `Copy ${what}` });
-  return h("div", { class: "copy" }, shown, go);
+  return h("div", { class: "taken" }, shown, go);
 }
 
 /** What someone outside can do once they have a pass. */

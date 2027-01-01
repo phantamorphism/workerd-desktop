@@ -47,9 +47,9 @@ export const bytes = (n) => n < 1024 ? `${n}\u00a0B` : n < 1048576 ? `${Math.rou
 export const dialog = () => document.querySelector("dialog[open]");
 export const closeDialog = () => dialog()?.close();
 
-/** Asks, and runs `then` after a yes. Without `yes` it only says something. */
-export async function ask({ title, say, more = [], yes = null, no = "Cancel", danger, then }) {
-  if (await question({ title, text: say, body: more, yes, no, danger })) await then?.();
+/** Asks, and runs `then` after a yes. Without `yes` it only says something. What `run` throws shows in the dialog, which stays. */
+export async function ask({ title, say, more = [], yes = null, no = "Cancel", danger, run, then }) {
+  if (await question({ title, text: say, body: more, yes, no, danger, run })) await then?.();
 }
 
 /** Asks for a folder, by its path on the computer that Cell runs on. `top` goes under the title, and `extra` above the folder. `run` gets it, and what it throws shows in the dialog. `then` runs after it closes. */
