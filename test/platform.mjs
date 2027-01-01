@@ -27,7 +27,7 @@ try {
   check("a failure shows too", await p.until("failed", async () => /Failed .*\d\d:\d\d/.test(await going("30 2 * * *"))), await going("30 2 * * *"));
   await p.run(() => document.querySelector(".going").closest("section").querySelector("h4").scrollIntoView());
   await p.picture("schedules");
-  await p.click("Add schedule to late");
+  await p.click("Add schedule to late"); await p.css("[data-key='late/s/1/cron']");
   check("a new one starts as every hour", (await p.run(() => document.querySelector("[data-key='late/s/1/cron']").value)) === "0 * * * *");
   await p.fill("[data-key='late/s/1/cron']", "0 25 * * *");
   check("a mistake in it is explained", await p.sees("app.json, workers.late.schedules[1].cron: 25 isn't an hour from 0 to 23"));
@@ -118,7 +118,7 @@ try {
   let page;
   await p.until("its page", async () => page = await p.inside(() => p.run(() => { const el = document.querySelector("h1"); return el?.textContent === "From a module" && getComputedStyle(el).fontFamily.startsWith("Own") && performance.getEntriesByType("resource").map((r) => `${new URL(r.name).pathname} ${r.responseStatus}`).join(); })));
   check("a page gets its script, its style and its font from there", /style.css 200/.test(page) && /parts.js 200/.test(page) && /fonts\/own.woff2 200/.test(page), page);
-  await p.tab("workers");
+  await p.tab("workers"); await p.css("[data-key='web/assets']");
   check("the folders are in the form", await p.run(() => document.querySelector("[data-key='web/assets']").value === "public" && document.querySelector("[data-key='docs/none']").innerText.includes("404.html")));
   await p.picture("assets");
   await p.fill("[data-key='web/assets']", "pages");
