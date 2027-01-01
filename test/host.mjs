@@ -349,8 +349,8 @@ try {
   check("the app reads the same address as the gate", around.status === 200 && around.text === '["GET","/files/x",null,null,null]', around.text);
   const away = await raw("/files/away");
   check("a redirect leads back to the gate", away.status === 302 && (await raw(away.headers.location)).status === 403);
-  const page = await raw("/files/page"), mine = await w.get("/files/page");
-  check("a page from there can't act as the app when it's opened by itself", /sandbox$/.test(page.headers["content-security-policy"]) && page.headers["x-content-type-options"] === "nosniff" && mine.headers.get("content-security-policy") === "default-src 'none'", page.headers["content-security-policy"]);
+  const page = await raw("/files/page"), inApp = await w.get("/files/page");
+  check("a page from there can't act as the app when it's opened by itself", /sandbox$/.test(page.headers["content-security-policy"]) && page.headers["x-content-type-options"] === "nosniff" && inApp.headers.get("content-security-policy") === "default-src 'none'", page.headers["content-security-policy"]);
   check("what's packed stays as it is", (await (await fetch(w.origin + "/files/zipped")).text()).length === 495);
   const among = (cookie) => fetch(w.origin + "/secret", { headers: { cookie } });
   check("another cookie of the session's name keeps nobody out", (await among(`host-session=x; ${w.cookie}`)).status === 200 && (await among(`${w.cookie}; host-session=x`)).status === 200);
