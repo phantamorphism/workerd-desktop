@@ -1019,7 +1019,7 @@ impl calls::Calls for Inner {
                 let args = serde_json::from_str(&asked("args").unwrap_or_default()).unwrap_or_default();
                 say(jobs.create(id, job, asked("id"), args, &params).map(Value::from))
             }
-            ("PUT", [job, run, "files", name]) => match head.whole(from) {
+            ("PUT", [job, run, "files", name]) => match head.whole(head.stream(from)) {
                 Ok(mut body) => {
                     done(jobs.put(id, job, run, name, &mut body))?;
                     // Closing with some of it unread would cut off the answer.

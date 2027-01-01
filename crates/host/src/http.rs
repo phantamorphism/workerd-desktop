@@ -139,9 +139,9 @@ impl Head {
     }
 
     /// The body of a caller that says how it ends, in `cell-end`. See [`Whole`].
-    pub fn whole<R: BufRead>(&self, from: R) -> Result<Whole<Body<R>>, String> {
+    pub fn whole<R: Read>(&self, body: R) -> Result<Whole<R>, String> {
         let end = self.get("cell-end").filter(|e| !e.is_empty()).ok_or("no such call")?;
-        Ok(Whole { from: self.stream(from), end: end.into(), held: Vec::new(), over: false })
+        Ok(Whole { from: body, end: end.into(), held: Vec::new(), over: false })
     }
 
     /// The body, which has to be this long at most.
