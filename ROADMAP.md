@@ -219,6 +219,14 @@ name, address or header in a call leads to Cell itself or another app; ending a 
 and no tunnel is left after `cell stop`, a crash, or a kill of any of the programs. Tested with stand-ins for the two
 tunnels' programs. It hasn't been tried with a real one.
 
+## 24. Code that an app loads while it runs
+
+An app runs code that it got or made itself, with the calls of Cloudflare's Worker Loader.
+
+**Works when** the same app gets the same from it on the desktop, in a published app and under `wrangler dev`; loaded code
+that is given nothing reaches nothing, this computer included; code for which nothing is said reaches no more than the
+worker that loads it; none finds Cell's own parts or another app; and whoever installs or updates the app is told before.
+
 ## Next
 
 - **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.

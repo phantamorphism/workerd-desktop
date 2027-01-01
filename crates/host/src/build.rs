@@ -219,6 +219,9 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
         Binding::Offered(what) => format!("service = {}", quote(&format!("host/offered/{what}"))),
         Binding::Assets(_) => format!("service = (name = {}, entrypoint = \"AssetWorker\")", quote(&format!("assets/{worker}"))),
         Binding::Windows(_) => "service = (name = \"host/windows\", entrypoint = \"Windows\")".into(),
+        // With no id, no other worker shares what it loaded, which may have been given more there. Code for which the
+        // app names no outbound gets this worker's own network.
+        Binding::Loader(_) => "workerLoader = ()".into(),
         Binding::Secret(target) => format!("fromEnvironment = {}", quote(&secret_variable(target))),
         Binding::Value(Value::String(s)) => format!("text = {}", quote(s)),
         Binding::Value(v) => format!("json = {}", quote(&v.to_string())),

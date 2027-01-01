@@ -247,6 +247,8 @@ pub struct Found {
     /// Other sites whose frames its windows can show.
     frames: Vec<String>,
     services: Vec<String>,
+    /// Whether it can run code that isn't in its folder.
+    loads: bool,
     /// Whether its containers can mount folders, which makes their walls weaker.
     fuse: bool,
     /// Whether anything on this computer can call it.
@@ -318,6 +320,7 @@ fn found(dir: PathBuf, app: App) -> Found {
         public: app.public.clone(),
         frames: app.frames.clone(),
         services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
+        loads: app.loads_code(),
         fuse: app.containers().iter().any(|(_, _, c)| c.fuse),
         open: app.access == Access::Local,
         secrets: app.secrets(),

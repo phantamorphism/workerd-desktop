@@ -1,0 +1,47 @@
+// Code that an app loads while it runs. It tries every way out that there is, and says how far it got.
+import { connect } from "cloudflare:sockets";
+import { DurableObject, env as imported } from "cloudflare:workers";
+import { execFileSync } from "node:child_process";
+import dns from "node:dns/promises";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+
+const late = () => new Promise((_, no) => setTimeout(() => no(new Error("no answer")), 3000));
+const tried = async (way) => { try { return { got: await Promise.race([way(), late()]) }; } catch (e) { return { refused: String(e.message) }; } };
+const ASK = "GET / HTTP/1.0\r\n\r\n";
+const ways = {
+  fetch: async (to) => (await fetch(`http://${to}/`)).text(),
+  async socket(to) {
+    const s = connect(to);
+    await s.opened;
+    await s.writable.getWriter().write(new TextEncoder().encode(ASK));
+    return new TextDecoder().decode((await s.readable.getReader().read()).value);
+  },
+  net: (to) => new Promise((yes, no) => { const s = net.connect(+to.split(":")[1], to.split(":")[0], () => s.write(ASK)); s.on("data", (d) => yes(String(d))).on("error", no); }),
+  http: (to) => new Promise((yes, no) => { http.get(`http://${to}/`, (r) => r.on("data", (d) => yes(String(d)))).on("error", no); }),
+  websocket: (to) => new Promise((yes, no) => { const s = new WebSocket(`ws://${to}/`); s.onopen = () => yes("open"); s.onerror = (e) => no(new Error(`refused ${e.message ?? ""}`)); }),
+};
+
+export default {
+  async fetch(req, env, ctx) {
+    const { to = [], modules = [] } = await req.json(), out = { reached: {}, modules: {} };
+    for (const one of to) for (const [name, way] of Object.entries(ways)) out.reached[`${name} ${one}`] = await tried(() => way(one));
+    for (const one of modules) out.modules[one] = await tried(async () => Object.keys(await import(one)).length);
+    out.dns = await tried(() => dns.resolve4("example.com"));
+    out.program = await tried(async () => String(execFileSync("id")));
+    out.env = [...Object.keys(env), ...Object.keys(imported), ...Object.keys(process.env)];
+    out.exports = Object.keys(ctx.exports ?? {});
+    out.files = fs.readdirSync("/", { recursive: true }).map(String).filter((f) => !/^(dev|tmp)/.test(f));
+    return Response.json(out);
+  },
+};
+
+/** An object of the loaded code's own, in a part of the app's object. */
+export class Kept extends DurableObject {
+  add() {
+    this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS t (n)");
+    this.ctx.storage.sql.exec("INSERT INTO t VALUES (1)");
+    return [this.ctx.storage.sql.exec("SELECT count(*) AS n FROM t").one().n, this.ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'mine'").toArray().length];
+  }
+}
