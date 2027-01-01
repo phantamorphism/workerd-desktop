@@ -233,7 +233,9 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
 ```
 
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
-  `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports, which can have
+  `import page from "./page.html"` work. Packages get Node's modules, as `events` or as `node:events`, with the flag
+  `nodejs_compat` or a `compatibilityDate` from 2026-08-04 on. If another tool has made one file of it already, such as
+  `wrangler deploy --dry-run --outdir dist`, `"bundled": true` runs that as it is. `objects` lists the Durable Object classes a worker exports, which can have
   [containers](#containers), and `assets` a [folder of files](#a-folder-of-files) that it serves.
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `job`, `bucket`, `queue`,
   `topic`, `secret`, `app`, `local`, `assets`, `loader`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add
@@ -521,7 +523,8 @@ const answer = await tool.getEntrypoint().fetch(req);
 - **It starts with nothing.** It finds in its `env` what you give it there, and none of the app's bindings or secrets.
 - **What it can reach is yours to say.** With `globalOutbound: null` that's nothing, also not this computer. With an
   entrypoint of your own, such as `ctx.exports.Out()`, every request goes through that. **Left out, it reaches what the worker
-  that loads it does,** and never more: with `"network": "all"` in `app.json` that's your whole network too.
+  that loads it does,** and never more. A list of sites holds for it too, and with `"network": "all"` in `app.json` it has
+  your whole network.
 - **There's no limit on its time here.** `limits.cpuMs` counts on Cloudflare, but workerd on a computer doesn't keep it. Code
   that loops for ever holds up its whole app until you stop that.
 - **It can have an object of its own,** with `getDurableObjectClass()` and `ctx.facets`. What that saves is in the app's data.

@@ -1,6 +1,6 @@
 // What an app may reach: a list of sites, a secret that only one site gets, another app, and one address in the house.
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as tcp } from "node:net";
 import { join } from "node:path";
@@ -19,6 +19,7 @@ exec ${workerd} "$@"
 `);
 chmodSync(around, 0o755);
 
+let raw = 0;
 const got = [], open = (q, s) => s.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${createHash("sha1").update(`${q.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64")}\r\n\r\n\x81\x05hello`, "latin1");
 const site = (port, answer) => new Promise((done) => {
   const s = createServer((q, r) => {
@@ -37,7 +38,7 @@ const servers = await Promise.all([
   site(8802, (q, r) => r.end("two")),
   site(8803, (q, r) => { const own = /^(localhost|127\.0\.0\.1):8803$/.test(q.headers.host); r.statusCode = own ? 200 : 403; r.end(own ? "here" : "not my name"); }),
   site(8804, (q, r) => r.end("moved")),
-  new Promise((done) => { const s = tcp((c) => c.end("raw")).listen(8805, "127.0.0.1", () => done(s)); }),
+  new Promise((done) => { const s = tcp((c) => { raw++; c.end("raw"); }).listen(8805, "127.0.0.1", () => done(s)); }),
 ]);
 
 const R = "dev.example.reach", N = "dev.example.news", dir = join(temp, "reach"), news = join(temp, "news");
@@ -73,12 +74,29 @@ try {
   r = await send("listed", { url: "http://localhost:8801/", ws: 1 });
   check("a WebSocket works", r.status === 101 && r.text === "hello", JSON.stringify(r));
   check("a raw connection doesn't", !(await (await fetchText("listed", { tcp: "localhost:8805" })).includes("raw")));
-  const loaded = [await send("listed", { loads: "http://localhost:8801/" }), await send("listed", { loads: "http://localhost:8802/" })];
-  check("code that it loads is kept to the same list", loaded[0].status === 200 && loaded[1].refused === "http://localhost:8802" && loaded.every((l) => !l.raw.includes("raw")) && !got.length, JSON.stringify(loaded));
+
+  // By the worker itself and by code that it loads, with a list and with nothing at all.
+  const by = "localhost:8801", ways = async (worker, how, to) => { raw = 0; return send(worker, { [how]: to, by }); };
+  const passed = (said) => Object.entries(said).filter(([name, s]) => name !== "env" && name !== "another Host" && !/^(!|403 Cell refused)/.test(s)).map(([name, s]) => `${name}: ${s}`);
+  for (const how of ["tries", "loads"]) {
+    const who = how === "tries" ? "the worker" : "code that it loads";
+    r = await ways("listed", how, "localhost:8801");
+    check(`${who} reaches a site in the list`, ["fetch", "a WebSocket", "an upgrade", "node:http"].every((w) => /^(200 one|open)/.test(r[w])), JSON.stringify(r));
+    for (const to of ["localhost:8802", "localhost:8805"]) {
+      r = await ways("listed", how, to);
+      check(`${who} finds no way to ${to}, which isn't in it`, !passed(r).length && Object.keys(r).length >= 11 && got.every((g) => g.port === 8801 && g.host === by) && !raw, `${passed(r).join()} ${JSON.stringify(got)} ${raw}\n${JSON.stringify(r)}`);
+    }
+    r = await ways("nothing", how, "localhost:8801");
+    check(`with "none", ${who} finds no way to anything`, Object.entries(r).every(([name, s]) => name === "env" || s.startsWith("!")) && !got.length && !raw, JSON.stringify(r));
+  }
+  check("it starts with nothing of the app's", JSON.stringify((await ways("listed", "loads", "localhost:8802")).env) === "[]");
+  r = await ways("keyed", "loads", "localhost:8805");
+  check("without a list it can do what the worker can", r.connect === "raw" && raw > 0, JSON.stringify(r));
+
   r = await send("listed", { url: "http://localhost:8801/slow", ms: 300 });
   check("giving up reaches the site", /TimeoutError/.test(r.error) && await until(() => got.some((g) => g.left === "/slow"), 30), JSON.stringify(r));
   const refusals = (await log()).split("\n").filter((l) => l.includes("refused http://localhost:8802"));
-  check("the log has one line for it", refusals.length === 1, refusals.join(" | "));
+  check("the log has a line for it, and another at the tenth time", refusals.length === 2 && refusals[1].includes("10 times"), refusals.join(" | "));
 
   console.log("# A secret for one site");
   const seen = await app("/keyed?env");
@@ -140,6 +158,9 @@ try {
   await one.ask("restart", { id: R }); app = await one.app(R);
   check("someone can give it another", (await send("keyed", { to: "HERE", url: "http://whatever/" })).text === "moved");
 
+  console.log("# An app from before all this");
+  await before();
+
   console.log("# What someone sees");
   await one.ask("forget", { id: R });
   p = await browse(one.p.address);
@@ -192,6 +213,43 @@ await p?.leave();
 if (one.p) await one.stop();
 servers.forEach((s) => { s.closeAllConnections?.(); s.close(); });
 finish();
+
+/** An app with an app.json from before, in a list that a Cell from before wrote. It reaches what it did, and then it's given a
+ * list. What "public" means is changed for this test, as above, and nothing else is: 8801 stands for a site there. */
+async function before() {
+  const B = "dev.example.before", at = join(temp, "before"), old = cell("old", { CELL_WORKERD: around }), file = join(at, "app.json");
+  cpSync("test/before", at, { recursive: true });
+  mkdirSync(old.data, { recursive: true });
+  writeFileSync(join(old.data, "apps.json"), JSON.stringify([{ dir: at, id: B, name: "Before", on: false }], null, 2));
+  const was = readFileSync(file, "utf8"), site = "http://localhost:8801/", elsewhere = "http://localhost:8802/";
+  const ask = async () => { got.length = 0; return (await old.app(B))(`/?${new URLSearchParams([["to", site], ["to", elsewhere]])}`); };
+  const same = { web: "200 one", public: "200 one", all: "200 one", none: "nothing" }, two = { ...same, web: "200 two", public: "200 two", all: "200 two" };
+  const is = (r, count, one, other) => r.count === count && r.key === SECRET && JSON.stringify(r[site]) === JSON.stringify(one) && JSON.stringify(r[elsewhere]) === JSON.stringify(other) && got.every((g) => g.auth === SECRET);
+  await old.start();
+  try {
+    await old.ask("set_secret", { id: B, name: "KEY", value: SECRET });
+    let r = await old.ask("start", { id: B }); if (r?.error) throw new Error(r.error);
+    r = await ask();
+    check("each worker reaches what it did, and the key is its own", is(r, 1, same, two) && got.length === 6, JSON.stringify(r));
+    check("nothing of this is in between", !/host\/out|STAND_IN/.test(await old.ask("generated", { id: B })));
+    await old.stop(); await old.start();
+    r = await ask();
+    check("it starts again with Cell, with its data", is(r, 2, same, two), JSON.stringify(r));
+    check("and its app.json is as it was", readFileSync(file, "utf8") === was);
+
+    // An update of the app that names its sites.
+    const next = JSON.parse(was);
+    next.workers.web.network = next.workers.public.network = ["http://localhost:8801"];
+    writeFileSync(file, JSON.stringify(next));
+    r = await old.ask("restart", { id: B }); if (r?.error) throw new Error(r.error);
+    r = await ask();
+    check("with a list it keeps its data and key, and loses only the other site", is(r, 3, same, { ...two, web: r[elsewhere].web, public: r[elsewhere].web }) && r[elsewhere].web.startsWith("403 Cell refused"), JSON.stringify(r));
+    writeFileSync(file, was);
+    await old.ask("restart", { id: B });
+    r = await ask();
+    check("and back again, it has all of it", is(r, 4, same, two), JSON.stringify(r));
+  } finally { await old.stop(); }
+}
 
 async function fetchText(worker, args) {
   const url = await one.ask("window_url", { id: R, path: "/" });

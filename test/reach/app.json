@@ -8,15 +8,19 @@
       "main": "web.js",
       "network": "none",
       "bindings": {
+        "NOTHING": { "worker": "nothing" },
         "LISTED": { "worker": "listed" },
         "KEYED": { "worker": "keyed" },
         "SIGNS": { "worker": "signs" }
       }
     },
-    "listed": { "main": "sends.js", "network": ["http://localhost:8801", "*.sites.test"], "bindings": { "LOADER": { "loader": true } } },
+    "listed": { "main": "sends.js", "compatibilityFlags": ["nodejs_compat", "experimental"], "network": ["http://localhost:8801", "*.sites.test"], "bindings": { "LOADER": { "loader": true } } },
+    "nothing": { "main": "sends.js", "compatibilityFlags": ["nodejs_compat", "experimental"], "network": "none", "bindings": { "LOADER": { "loader": true } } },
     "keyed": {
       "main": "sends.js",
+      "compatibilityFlags": ["nodejs_compat", "experimental"],
       "bindings": {
+        "LOADER": { "loader": true },
         "KEY": { "secret": { "name": "KEY", "for": ["http://localhost:8801"] } },
         "UNSET": { "secret": { "name": "UNSET", "for": ["http://localhost:8801"] } },
         "HERE": { "local": "http://localhost:8803" },
