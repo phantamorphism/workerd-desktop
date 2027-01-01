@@ -38,6 +38,7 @@ export function facts(x, app) {
     x.extends && [h("dt", {}, "Can call"), h("dd", {}, x.uses.length ? `${list(x.uses)} from ${app?.name ?? x.extends.app}` : "Nothing in the app")],
     x.follows.length > 0 && [h("dt", {}, "Follows"), h("dd", {}, list(x.follows.map((f) => { const [id, topic] = f.split("/"); return `${topic} from ${nameOf(id)}`; })) + ". It gets every event there")],
     h("dt", {}, "Network"), h("dd", {}, { public: "The public internet", all: "The internet and your local network", none: "None" }[x.network]),
+    x.public.length > 0 && [h("dt", {}, "Open to all"), h("dd", {}, `${list(x.public)}. Whoever reaches its address can ask for what's there, with no need to be one of its windows. The app decides what they get.`)],
     x.secrets.length > 0 && [h("dt", {}, "Asks for"), h("dd", {}, `Secrets: ${list(x.secrets)}`)],
     x.services.length > 0 && [h("dt", {}, "Runs"), h("dd", { class: "bad" }, `${list(x.services)}. A native program can do anything that you can on this computer.`)]);
 }

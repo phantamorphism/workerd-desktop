@@ -170,6 +170,8 @@ pub struct Found {
     links: Links,
     /// The widest network access that any of its workers has.
     network: Network,
+    /// Folders that answer also without being one of its windows.
+    public: Vec<String>,
     services: Vec<String>,
     secrets: Vec<String>,
 }
@@ -186,6 +188,7 @@ pub fn look(dir: &Path) -> Answer<Found> {
         id: app.id.clone(),
         name: app.name.clone(),
         network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
+        public: app.public.clone(),
         services: app.services.values().map(|s| s.command.join(" ")).collect(),
         secrets: app.secrets(),
         links: Links::of(app),

@@ -149,7 +149,8 @@ it can reach before it's in.
 - **`windows`:** what opens with the app, and where in the app each one starts.
 - **`access`:** by default only the app's own windows can call it. `"local"` lets in anything on this
   computer, and whoever `--listen` lets in. `port` fixes the port.
-
+- **`public`:** folders, like `["/files/"]`, that answer without being asked by one of the app's windows. See
+  [Pictures in a sandboxed frame](#pictures-in-a-sandboxed-frame).
 - **`queues` and `topics`:** messages and events that are kept until they're dealt with. See
   [Queues and topics](#queues-and-topics).
 - **`schedules`:** when to call a worker's `scheduled()`. See [On a schedule](#on-a-schedule).
@@ -253,6 +254,25 @@ const cat = await env.PHOTOS.get("2026/cat.jpg", { range: req.headers });
 - **A new bucket** needs only its name in `app.json`: it's made, empty, when the app starts.
 
 To see it, install Files from the marketplace, or run `examples/files`.
+
+## Pictures in a sandboxed frame
+
+An app that shows a page it doesn't trust puts it in a frame with `sandbox`. To a browser that frame is another
+site, so what it asks for comes without the app's session, and Cell refuses it. Name the folder in `app.json`:
+
+```json
+"public": ["/files/"]
+```
+
+**Anyone who reaches the app's address can then ask for what's in it:** other programs on your computer, other apps
+and websites in your browser, and your network if `--listen` opens Cell to it. So the app has to check who may,
+as it does on Cloudflare, for example with a key in each picture's address that is hard to guess and runs out. Cell's
+part is this:
+
+- It only lets them read: `GET` and `HEAD`, and no WebSocket.
+- It refuses an address with `//`, or with an encoded slash, backslash or percent sign in its path.
+- It answers them with `Content-Security-Policy: sandbox`, so a page from there that's opened by itself runs nothing.
+- The app's settings and the marketplace show the folders.
 
 ## App windows from a worker
 

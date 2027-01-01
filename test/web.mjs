@@ -40,6 +40,18 @@ writeFileSync(join(sly, "src/web.js"), `export default { async fetch(req) {
   })()</script>\`, { headers: { "content-type": "text/html" } });
 } };`);
 
+// An app that shows pictures in a sandboxed frame, one from a public folder and one not.
+const framed = join(temp, "framed");
+mkdirSync(framed);
+writeFileSync(join(framed, "app.json"), JSON.stringify({ id: "dev.example.framed", name: "Framed", compatibilityDate: "2026-12-01", workers: { web: { main: "web.js" } }, windows: { main: {} }, public: ["/files/"] }));
+writeFileSync(join(framed, "web.js"), `export default { fetch(req) {
+  const { pathname } = new URL(req.url);
+  if (/dot$/.test(pathname)) return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>', { headers: { "content-type": "image/svg+xml" } });
+  if (pathname === "/files/page") return new Response("<p>quiet</p><script>document.body.append('it ran')</script>", { headers: { "content-type": "text/html" } });
+  const inside = ["/files/dot", "/other/dot"].map((src) => "<img src='" + src + "' onload='parent.postMessage(&quot;" + src + " shows&quot;, &quot;*&quot;)' onerror='parent.postMessage(&quot;" + src + " is missing&quot;, &quot;*&quot;)'>").join("");
+  return new Response("<!doctype html><p>framed</p><script>onmessage = (e) => document.body.append(e.data + ', ')</script><iframe sandbox='allow-scripts' srcdoc=\\"" + inside.replaceAll("&", "&amp;") + "\\"></iframe>", { headers: { "content-type": "text/html" } });
+} };`);
+
 let p, a, b;
 try {
   const one = env("one", { CELL_NAME: "Feature A" }), two = env("two");
@@ -120,6 +132,22 @@ try {
   const said = JSON.parse(await p.inside(async () => { await p.until("said", () => p.run(() => document.getElementById("said")?.textContent)); return p.run(() => document.getElementById("said").textContent); }));
   check("an app's page gets at nothing of Cell's", said.api.startsWith("no") && said.parent.startsWith("no") && said.storage.startsWith("no") && said.token === "null" && said.headers === "", JSON.stringify(said));
   check("nor leads it elsewhere", new URL(await p.url()).origin === `http://cell.localhost:${portA}` && alive(a.pid));
+
+  // Sly also sets a cookie with the session's name for every app here.
+  await p.inside(() => p.run(() => { document.cookie = "host-session=x; domain=cell.localhost; path=/"; }));
+  await p.click("Add app"); await p.fill("dialog input", framed); await p.click("css:dialog button.main");
+  await p.click("Start Framed");
+  check("an app's cookie doesn't lock another one out", await p.sees("4 running") && await p.inside(() => p.sees("framed")), await p.inside(() => p.text()));
+  check("a picture from a public folder shows in a sandboxed frame, and no other", await p.inside(() => p.sees("/files/dot shows")) && await p.inside(() => p.sees("/other/dot is missing")), await p.inside(() => p.text()));
+  const at4 = `http://dev.example.framed.feature-a.cell.localhost:${portA}`;
+  await p.tab("workers");
+  check("its settings say that it has one", await p.sees("only to read: /files/"));
+  await p.picture("web-public");
+  await p.click("Back to Framed");
+  check("a page from there runs nothing for someone without the session", /sandbox/.test((await ask(portA, "/files/page", { host: at4.slice(7) })).headers["content-security-policy"]));
+  await ask(portA, "/api/forget", { method: "POST", headers: auth, body: JSON.stringify({ id: "dev.example.framed" }) });
+  check("and it's gone again", await p.sees("3 running"));
+  await p.click("css:[data-app='dev.example.sly']");
   await p.click("css:[data-window=second]"); await p.click("Open it");
   check("its other windows open from the strip", await p.inside(() => p.sees("the second window")));
   await p.click("Open in new tab");

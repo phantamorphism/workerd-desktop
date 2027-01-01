@@ -11,7 +11,7 @@ const running = (id) => coreTree(join(temp, "data")).some((t) => t.args.includes
 
 // A second source: an app without a picture, one that can't be read, and a copy of an example.
 const mine = join(temp, "my-apps"), app = (dir, json) => { mkdirSync(join(dir, "src"), { recursive: true }); writeFileSync(join(dir, "app.json"), JSON.stringify(json)); };
-app(join(mine, "clock"), { id: "local.clock", name: "Clock", description: "Says <b>what time</b> it is.", version: "1.2.0", compatibilityDate: "2026-12-01", workers: { web: { main: "src/web.js" } }, windows: { main: {} } });
+app(join(mine, "clock"), { id: "local.clock", name: "Clock", description: "Says <b>what time</b> it is.", version: "1.2.0", compatibilityDate: "2026-12-01", workers: { web: { main: "src/web.js" } }, windows: { main: {} }, public: ["/faces/"] });
 writeFileSync(join(mine, "clock/src/web.js"), `export default { fetch: () => new Response("<title>Clock</title>now", { headers: { "content-type": "text/html" } }) };`);
 app(join(mine, "broken"), { expo: {} });
 cpSync("examples/chat", join(mine, "chat"), { recursive: true });
@@ -89,7 +89,9 @@ try {
   await p.click("css:[data-source=my-apps] [data-item='dev.example.chat'] .title");
   check("a copy says that another one is installed", await p.sees(`The one you have installed is in ${resolve("examples/chat")}`));
   await p.click("css:.back");
-  await p.click("Install Clock"); await p.click("css:dialog button.main");
+  await p.click("Install Clock");
+  check("one with a public folder says so first", await p.sees("/faces/. Whoever reaches its address can ask for what's there"));
+  await p.click("css:dialog button.main");
   check("its apps can be installed", await has("Open Clock"));
 
   check("closing works as before", await p.quit("Cell"));

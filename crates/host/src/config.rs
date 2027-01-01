@@ -48,6 +48,11 @@ pub struct App {
     pub port: Option<u16>,
     #[serde(default)]
     pub access: Access,
+    /// Folders of the app, like `/files/`, that answer whoever reaches its port, also without being one of its windows.
+    /// Only to read, and the app itself checks who may. A page in a sandboxed frame has no session in a browser, so its
+    /// pictures need this.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub public: Vec<String>,
     /// The points where extensions can add something to this app.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepts: Vec<String>,
@@ -342,6 +347,11 @@ fn is_yes(b: &bool) -> bool { *b }
 pub fn is_path(s: &str) -> bool {
     s.starts_with('/') && !s.starts_with("//") && !s.starts_with("/\\")
 }
+/// A folder inside the app that isn't all of it, or the host's own.
+fn is_folder(s: &str) -> bool {
+    let plain = |p: &str| !p.starts_with('.') && !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~".contains(c));
+    s.strip_prefix('/').and_then(|s| s.strip_suffix('/')).is_some_and(|s| s.split('/').all(plain))
+}
 pub fn is_name(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
@@ -561,6 +571,9 @@ impl App {
                     return err(format!("{at}.cloudflare"), "it can't have Durable Objects or call a native service".into());
                 }
             }
+        }
+        if let Some(folder) = self.public.iter().find(|f| !is_folder(f)) {
+            return err("public".into(), format!("give a folder of the app, like /files/, not \"{folder}\""));
         }
         if let Some(point) = self.accepts.iter().find(|p| !is_name(p)) {
             return err("accepts".into(), format!("use letters, digits, - and _ in a point's name, not \"{point}\""));
@@ -803,6 +816,12 @@ mod tests {
             (r#"{"version":"1.2"}"#, "app.json, version:"),
             (r#"{"services":{"v":{"command":["x"],"cloudflare":{"main":"v.ts","bindings":{"K":{"worker":"api"}}}}}}"#, "app.json, services.v.cloudflare.bindings.K: there is no worker"),
             (r#"{"accepts":["a b"]}"#, "app.json, accepts:"),
+            (r#"{"public":["/files/","/"]}"#, "app.json, public: give a folder of the app, like /files/, not \"/\""),
+            (r#"{"public":["/files"]}"#, "app.json, public:"),
+            (r#"{"public":["//evil.example/"]}"#, "app.json, public:"),
+            (r#"{"public":["/.host/"]}"#, "app.json, public:"),
+            (r#"{"public":["/files/../"]}"#, "app.json, public:"),
+            (r#"{"public":["/%2e/"]}"#, "app.json, public:"),
             (r#"{"offers":{"all":"api"}}"#, "app.json, offers.all: there is no worker \"api\""),
             (r#"{"workers":{"web":{"bindings":{"X":{"extensions":"page"}}}}}"#, "app.json, workers.web.bindings.X: \"accepts\" doesn't list"),
             (r#"{"workers":{"web":{"bindings":{"X":{"offered":"all"}}}}}"#, "only an extension is offered something"),
