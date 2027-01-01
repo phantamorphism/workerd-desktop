@@ -62,6 +62,19 @@ export async function buckets(origin) {
 }
 
 /** What an app's queues do with messages, asked through test/queue. The same here and on Cloudflare. */
+/** What test/site answers. The same everywhere, and test/site/expected.json is what `wrangler dev` said. */
+export async function site(origin) {
+  const all = {};
+  for (const path of ["/", "/index.html", "/app.js", "/style.css", "/fonts/own.woff2", "/about", "/about.html", "/old", "/none", "/_headers", "/api/hidden.txt", "/api/page", "/api/none", "/docs/", "/docs/guide", "/docs/guide/", "/docs/none"]) {
+    const r = await fetch(origin + path, { redirect: "manual" }), body = Buffer.from(await r.arrayBuffer());
+    all[path] = [r.status, r.headers.get("content-type"), r.headers.get("location"), r.headers.get("x-from"), body.length, body.includes(0) ? "" : body.toString().trim().split("\n").find((l) => /title|^[^<]/.test(l)) ?? ""];
+  }
+  const tag = (await fetch(`${origin}/app.js`)).headers.get("etag");
+  all.again = (await fetch(`${origin}/app.js`, { headers: { "if-none-match": tag } })).status;
+  all.posted = (await fetch(`${origin}/app.js`, { method: "POST", body: "x" })).status;
+  return all;
+}
+
 export async function queues(get) {
   const send = (what) => get("/", { method: "POST", body: JSON.stringify(what) }).then((r) => r.json()), log = () => get("/").then((r) => r.json());
   /** Sends, and waits for so many messages to have been handled, or for the time to be up. */

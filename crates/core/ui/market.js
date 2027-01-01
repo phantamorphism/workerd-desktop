@@ -100,7 +100,7 @@ function shelf(s, does) {
     then: async () => { await invoke("remove_source", { source: s.source }); await load(); does.render(); },
   });
   return h("section", { "data-source": s.name },
-    h("header", {}, h("div", {}, h("h3", {}, s.name), h("small", {}, s.builtIn ? "Comes with Cell" : code(s.source.folder))),
+    h("header", {}, h("div", {}, h("h3", {}, s.name), h("small", {}, s.builtIn ? "Comes with Cell" : s.source.folder && code(s.source.folder))),
       !s.builtIn && button("Remove source", remove, { class: "ui-plain", "aria-label": `Remove the source ${s.name}` })),
     s.problem ? h("p", { class: "ui-bad" }, `This source can't be read. ${s.problem}`)
       : found.length ? h("div", { class: "ui-grid" }, found.map((x) => card(x, does))) : h("p", { class: "ui-soft" }, "Nothing here now."),

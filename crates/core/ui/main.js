@@ -186,6 +186,7 @@ const KINDS = {
   queue: { name: "Queue", says: "Sends messages to a queue from the Queues tab, for a worker to deal with later." },
   topic: { name: "Topic", says: "Tells everyone who follows a topic from the Queues tab that something happened." },
   secret: { name: "Secret", says: "A password or key. Type its name here, and its value under Secrets." },
+  assets: { name: "Its own files", says: "The folder of files that this worker serves, to read one of them." },
   windows: { name: "App windows", says: "Lets the worker open, close and retitle this app's windows." },
   extensions: { name: "Extensions", says: "What extensions add to this app, at a point from the Extensions tab." },
   offered: { name: "From the app it extends", says: "For an extension: something that its app lets it use, by name." },
@@ -220,6 +221,7 @@ function bindingRow(app, worker, name, b) {
     job: () => pick(`${at}/to`, b.job, Object.keys(app.jobs ?? {}), set, props),
     queue: () => pick(`${at}/to`, b.queue, Object.keys(app.queues ?? {}), set, props),
     topic: () => pick(`${at}/to`, b.topic, Object.keys(app.topics ?? {}), set, props),
+    assets: () => h("span", { class: "ui-soft" }, app.workers[worker].assets?.directory ?? "Fill in Folder of files above"),
     windows: () => h("span", { class: "ui-soft" }, "This app's own windows"),
     extensions: () => pick(`${at}/to`, b.extensions, app.accepts ?? [], set, props),
     offered: () => input(`${at}/to`, b.offered, set, props),
@@ -234,7 +236,7 @@ function bindingRow(app, worker, name, b) {
     if (!new_) return { [k]: k === "bucket" && had ? had : first[k] };
     return { [new_.gives === "bucket" ? "bucket" : "added"]: { from: k, name: had || "files" } };
   };
-  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, assets: true, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (cfg.renameKey(a.workers[worker].bindings, name, v)) open.get(current).blank.delete(b); else el.value = name; }, { mono: true, "aria-label": `Name of binding ${name}` }),
     choose(`${at}/kind`, kind, kinds, (k) => edit((a) => { a.workers[worker].bindings[name] = chosen(k); }), { label: `Kind of ${name}` }),
@@ -279,7 +281,9 @@ function workerSection(app, name, w) {
     h("header", {}, h("h3", {}, name), Object.keys(app.workers).length > 1 && removeButton(`worker ${name}`, (a) => { delete a.workers[name]; if (a.entry === name) delete a.entry; })),
     h("div", { class: "grid" },
       field("Name", input(`${name}/name`, name, (a, v, el) => { if (!cfg.renameWorker(a, name, v)) el.value = name; })),
-      field("Script", input(`${name}/main`, w.main, (a, v) => { at(a).main = v; }, { mono: true })),
+      field("Script", input(`${name}/main`, w.main, (a, v) => { at(a).main = v; }, { mono: true, placeholder: w.assets ? "None, it only serves files" : undefined })),
+      field("Folder of files", input(`${name}/assets`, w.assets?.directory, (a, v) => { at(a).assets = v ? { ...at(a).assets, directory: v } : undefined; }, { mono: true, placeholder: "None" })),
+      w.assets && field("Where there's no such file", pick(`${name}/none`, w.assets.notFoundHandling ?? "none", [["none", w.main ? "Ask the script" : "Say so"], ["single-page-application", "A page gets index.html"], ["404-page", "A page gets 404.html"]], (a, v) => { at(a).assets.notFoundHandling = v; })),
       field("Network", pick(`${name}/network`, w.network ?? "public", [["public", "Public internet"], ["all", "Internet and local network"], ["none", "None"]], (a, v) => { at(a).network = v; })),
       field("Compatibility flags", input(`${name}/flags`, (w.compatibilityFlags ?? []).join(" "), (a, v) => { at(a).compatibilityFlags = v.split(/[\s,]+/).filter(Boolean); }, { mono: true }))),
     h("h4", {}, "Bindings"),
@@ -676,24 +680,33 @@ function addDialog(way = "folder") {
   };
   const shopping = h("button", { type: "button", class: "ui-item shopping", onclick: async () => { closeDialog(); await turnTo("market"); } },
     icon("shop"), h("span", { class: "ui-item-text" }, "Marketplace", h("small", {}, "Apps and extensions from your sources")), icon("right"));
-  const done = (next) => (typeof next === "function" ? next() : added(next));
+  const done = async (next) => {
+    if (typeof next === "function") return next();
+    await added(next);
+    if (way === "new") await launch(next);
+  };
   folderForm({ title: "Add an app", top: [shopping, oneOf("How", [["folder", "From a folder"], ["new", "New app"]], way, turn)], extra: named, label: label[way], action: yes[way], appFile: () => way !== "new", then: done, run: async (dir) => {
     if (way === "new") return invoke("create", { dir, name: name.value });
     const found = await invoke("look", { dir });
-    return market.isExtension(found) && !apps.some((a) => a.id === found.id) ? () => installDialog(found) : invoke("add", { dir });
+    return apps.some((a) => a.id === found.id) ? invoke("add", { dir }) : () => installDialog(found);
   } });
   turn(way);
 }
 
-/** An extension says what it adds and what it can reach before it's in. */
+/** An app or extension says what it adds and what it can reach before it's in. It starts right after, unless it
+* needs secrets first. */
 function installDialog(x) {
-  const app = apps.find((a) => a.id === x.extends?.app);
+  const app = apps.find((a) => a.id === x.extends?.app), own = !market.isExtension(x), waits = own && x.secrets.length > 0;
   ask({
-    title: `Install ${x.name}${app ? ` in ${app.name}` : x.kinds.length ? " in Cell" : ""}?`,
-    say: app || !x.extends ? null : `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.`,
+    title: own ? `Add ${x.name}?` : `Install ${x.name}${app ? ` in ${app.name}` : x.kinds.length ? " in Cell" : ""}?`,
+    say: waits ? "It asks for secrets, so it doesn't start yet. Fill them in, then press Start." : app || !x.extends ? null : `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.`,
     more: market.reach(x, app),
-    yes: "Install",
+    yes: waits ? "Add" : own ? "Add and start" : "Install",
     then: async () => {
+      if (own) {
+        await added(await invoke("add", { dir: x.dir }));
+        return waits ? settle("secrets") : launch(x.id);
+      }
       const up = await install([x]);
       await select(up && app && current === app.id ? app.id : x.id);
     },

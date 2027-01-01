@@ -9,6 +9,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -53,6 +54,8 @@ pub(crate) struct Spec {
     pub has_objects: bool,
     pub has_buckets: bool,
     pub has_queues: bool,
+    /// The folders of files that workers serve.
+    pub assets: BTreeMap<String, PathBuf>,
     /// For what workerd calls experimental: its R2, and one worker calling another's `scheduled()`.
     pub experimental: bool,
     pub env: BTreeMap<String, String>,
@@ -286,6 +289,12 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
         let dir = spec.state.join(name);
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         cmd.arg("--directory-path").arg(format!("{name}={}", dir.display()));
+    }
+    // Their places are in the config, and it's the same wherever the app is.
+    let links = spec.state.join("assets");
+    let _ = fs::remove_dir_all(&links);
+    for (name, dir) in &spec.assets {
+        fs::create_dir_all(&links).and_then(|()| symlink(dir, links.join(name))).map_err(|e| format!("{}: {e}", links.display()))?;
     }
     if spec.experimental {
         cmd.arg("--experimental");

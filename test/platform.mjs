@@ -111,8 +111,23 @@ try {
   check("an argument with a space stays one", JSON.stringify(saved3.jobs.small.command) === '["python3","-c","pass now"]' && saved3.workers.web.bindings.WORK.job === "made", JSON.stringify(saved3.jobs.small.command));
   await p.click("css:[data-tab=storage]");
   check("Storage counts the runs and queues", await p.sees("2\u00a0runs") || await p.sees("3\u00a0runs") && await p.sees("Queues and topics"));
+
+  // A folder of files.
+  await ask("open", { dir: copy("site") });
+  await p.click("css:#side [data-app='dev.example.site']");
+  await p.until("it shows", () => p.run(() => document.querySelector("#frames iframe:not(.away)") !== null));
+  let page;
+  await p.until("its page", async () => page = await p.inside(() => p.run(() => { const el = document.querySelector("h1"); return el?.textContent === "From a module" && getComputedStyle(el).fontFamily.startsWith("Own") && performance.getEntriesByType("resource").map((r) => `${new URL(r.name).pathname} ${r.responseStatus}`).join(); })));
+  check("a page gets its script, its style and its font from there", /style.css 200/.test(page) && /parts.js 200/.test(page) && /fonts\/own.woff2 200/.test(page), page);
+  await p.tab("workers");
+  check("the folders are in the form", await p.run(() => document.querySelector("[data-key='web/assets']").value === "public" && document.querySelector("[data-key='docs/none']").innerText.includes("404.html")));
+  await p.picture("assets");
+  await p.fill("[data-key='web/assets']", "pages");
+  await p.click("Save and restart");
+  check("one that isn't there is explained", await p.sees("there is no folder pages"));
   await p.click("css:#side [data-app='dev.example.clock']");
   await ask("forget", { id: "dev.example.job" });
+  await ask("forget", { id: "dev.example.site" });
   await ask("forget", { id: "dev.example.follower" });
   await ask("forget", { id: "dev.example.queue" });
   await p.go("about:blank");
