@@ -508,13 +508,14 @@ function renderSide() {
   const list = h("nav", { "aria-label": "Apps" }, nested().map((a) => h("button", { type: "button", class: `${a.status.state}${hosted(a) ? " extension" : ""}`, "aria-current": !page && a.id === current, "aria-label": folded ? says(a) : null, "data-app": a.id, title: says(a), onclick: () => visit(a.id) },
     h("span", { class: "face" }, art.keep("side", a), h("i", { class: `dot ${a.status.state}` })),
     !folded && [h("span", { class: "name" }, a.name, view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && h("i", { class: "icon out" })), h("small", { "data-memory": a.id })])));
-  const pages = h("div", {},
+  const newer = settings.updates()?.offer;
+  const pages = h("div", { class: newer ? "newer" : null },
     folded ? glyph("shop", "Marketplace", () => turnTo("market"), { "data-page": "market", "aria-current": page === "market" })
       : h("button", { type: "button", class: "page", "data-page": "market", "aria-current": page === "market", onclick: () => turnTo("market") }, h("i", { class: "icon shop" }), "Marketplace"),
-    glyph("gear", "Settings", () => turnTo("settings"), { "data-page": "settings", "aria-current": page === "settings" }));
+    glyph("gear", newer ? `Settings. ${settings.named(newer)}` : "Settings", () => turnTo("settings"), { "data-page": "settings", "aria-current": page === "settings" }));
   $("side").className = folded ? "folded" : "";
   $("side").replaceChildren(...(folded ? [toggle, list, plus, h("footer", {}, pages)]
-    : [h("header", {}, h("h1", {}, "Apps"), plus, toggle), list, h("footer", {}, h("small", { id: "total" }), pages)]));
+    : [h("header", {}, h("h1", {}, "Apps"), plus, toggle), list, h("footer", {}, h("small", { id: "total" }), newer && page !== "settings" && h("button", { type: "button", class: "page note", onclick: () => turnTo("settings") }, newer.version ? `Cell ${newer.version} is out` : "A newer Cell is out"), pages)]));
   renderMemory();
 }
 
@@ -754,12 +755,14 @@ window.addEventListener("focus", async () => {
 
 hello = await invoke("hello");
 if (hello.name) document.title = `${hello.name} · Cell`;
+await settings.loadUpdates();
 await refresh();
 folded = await invoke("folded");
 memory = await invoke("memory");
 await view.load();
 // An app named on the command line, now or while the manager was open already.
 await listen("given", async ({ payload: id }) => { if (!id) return; await refresh(); await visit(id); });
+await listen("updates", async () => { await settings.loadUpdates(); renderSide(); });
 // Some of what happened got lost.
 await listen("again", async () => { await refresh(); await view.load(); renderStatus(); });
 await select((apps.find((a) => a.id === location.hash.slice(1)) ?? apps[0])?.id ?? null);

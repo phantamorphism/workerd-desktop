@@ -13,9 +13,10 @@ mod moved;
 pub mod serve;
 mod settings;
 mod template;
+pub mod update;
 mod web;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::net::SocketAddr;
 use std::os::unix::net::UnixStream;
@@ -36,6 +37,7 @@ use events::Events;
 use login::Login;
 use logs::Logs;
 use settings::Store;
+use update::Updates;
 
 pub type Answer<T> = Result<T, String>;
 
@@ -122,8 +124,28 @@ fn kept_in(store: &Store) -> Answer<PathBuf> {
     Ok(storage)
 }
 
+impl Hello {
+    /// What the core after this one needs to do the same.
+    fn hand_on(&self) -> HashMap<&'static str, String> {
+        let mut env = HashMap::new();
+        if let Some(at) = self.listens {
+            env.extend([("CELL_LISTEN", at.ip().to_string()), ("CELL_PORT", at.port().to_string())]);
+        }
+        if let Some(name) = &self.name {
+            env.insert("CELL_NAME", name.clone());
+        }
+        if self.kept {
+            env.insert("CELL_KEEP", "1".into());
+        }
+        env
+    }
+}
+
 pub struct Core {
     data: PathBuf,
+    /// Asked for once, since an update can take the file away while this runs.
+    program: Option<PathBuf>,
+    updates: Updates,
     name: Option<String>,
     build: String,
     registry: Registry,
@@ -166,6 +188,8 @@ impl Core {
             kept: kept.into(),
             listens: Mutex::default(),
             closed: false.into(),
+            updates: Updates::of(&data),
+            program: std::env::current_exe().ok(),
             data, name, store, logs, events, access, login, end,
         };
         core.follow();
@@ -283,7 +307,7 @@ impl Core {
         let listens = *self.listens.lock().unwrap();
         let Tools { workerd, esbuild } = Tools::from_env();
         Hello {
-            program: std::env::current_exe().ok(),
+            program: self.program.clone(),
             workerd,
             esbuild,
             pid: std::process::id(),
@@ -304,6 +328,7 @@ impl Core {
         if !self.closed.swap(true, Ordering::SeqCst) {
             self.events.tell("quit", ());
         }
+        self.updates.end();
         self.host().close();
     }
 

@@ -1,8 +1,12 @@
 // The manager's own settings. Each change is saved as it's made.
 import { $, ask, button, bytes, desktop, field, folderForm, h, invoke } from "./dom.js";
 
-let now = null, notice = null;
-export const load = async () => { now = await invoke("settings"); };
+let now = null, notice = null, cell = null;
+export const load = async () => { [now, cell] = await Promise.all([invoke("settings"), invoke("updates")]); };
+
+/** What's known of updates, for whoever shows a note about one. */
+export const updates = () => cell;
+export const loadUpdates = async () => { cell = await invoke("updates"); $("update")?.replaceWith(update()); };
 
 async function change(edit) {
   notice = null;
@@ -31,6 +35,30 @@ async function moved(aside) {
   if (aside) ask({ title: "The data was copied", say: `The new folder is on another disk. The old copy is still in ${aside}, and you can delete it once all is well.`, no: "Close" });
 }
 
+const many = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+/** What a newer version is called: by its number, or by how much there is in it. */
+export const named = (o) => o.version ? `Cell ${o.version}` : many(o.changes, "newer change");
+
+function update() {
+  const o = cell.offer, was = cell.last;
+  const breaks = `Every app then stops for a moment, and those that run now start again.${cell.jobs ? ` ${cell.jobs === 1 ? "1 job is running, and it ends" : `${cell.jobs} jobs are running, and they end`}.` : ""}`;
+  const go = (command) => tell(() => invoke(command));
+  const news = cell.doing ? `${cell.doing}. ${cell.doing === "Building" ? "Your apps go on, and this can take some minutes." : "The apps stop for a moment."}`
+    : o ? `${o.version ? `${named(o)} is out` : `There ${o.changes === 1 ? "is" : "are"} ${named(o)}`}.${o.blocked ? ` ${o.blocked} Sort that out, and then you can update.` : ""}`
+    : cell.checked ? `Nothing newer on ${new Date(cell.checked).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.` : "It hasn't looked for anything newer yet.";
+  return h("section", { id: "update" }, h("h3", {}, "This Cell"),
+    h("dl", {}, h("dt", {}, "Version"), h("dd", {}, cell.version, cell.commit && [", ", h("code", {}, cell.commit)]), cell.repo && [h("dt", {}, "From"), h("dd", {}, h("code", {}, cell.repo))]),
+    !cell.repo ? h("p", { class: "hint" }, "Cell updates itself only where it runs from a clone of its repo, with the usual data.") : [
+      h("p", { class: "about", role: "status", "data-key": "update/news" }, news),
+      cell.problem && h("p", { class: "bad", role: "alert" }, cell.problem),
+      !cell.doing && was && (!was.done || was.note) && h("p", { class: "bad" }, was.done ? "" : `${was.to} didn't work, so ${was.from} runs again: `, was.note),
+      h("div", { class: "buttons" },
+        o && !o.blocked && button("Update", () => ask({ title: "Update Cell?", say: `The new version is built first, while your apps go on. ${breaks}`, yes: "Update", then: () => go("update") }), { class: "main", disabled: !!cell.doing }),
+        button("Look now", () => go("look_for_update"), { disabled: !!cell.doing }),
+        cell.back && button(`Go back to ${cell.back}`, () => ask({ title: `Go back to ${cell.back}?`, say: `Your clone and your data stay as they are. ${breaks}`, yes: "Go back", then: () => go("go_back") }), { disabled: !!cell.doing })),
+      h("label", { class: "check" }, h("input", { type: "checkbox", "data-key": "update/on", checked: cell.on, onchange: (e) => tell(() => invoke("look_every_day", { on: e.target.checked })) }), h("span", {}, "Look for a newer one once a day"))]);
+}
+
 export function draw() {
   const s = now.settings;
   const where = h("select", { "data-key": "set/place", onchange: (e) => change({ place: e.target.value }) },
@@ -39,6 +67,7 @@ export function draw() {
   return h("div", { class: "body", id: "settings" },
     h("h2", {}, "Settings"),
     notice && h("div", { class: "problem", role: "alert" }, notice),
+    update(),
     h("section", {}, h("h3", {}, "Apps"),
       desktop && [field("Where apps open", where), h("p", { class: "hint" }, "A window that you move goes on opening where you put it.")],
       check("resume", "Start the apps that were running when Cell opens")),

@@ -93,6 +93,8 @@ fn main() -> ExitCode {
         ("start", _) => start(&apps),
         ("status", []) => status(),
         ("stop", []) => stop(),
+        // What an update leaves the last steps to.
+        ("switch", [new]) => data_folder().and_then(|data| cell_core::update::switch(&data, new)),
         ("check", []) => data_folder().and_then(|data| cell_core::check(&data)),
         _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, status, stop, or check".into()),
     };

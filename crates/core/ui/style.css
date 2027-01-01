@@ -49,6 +49,8 @@ h1, h2, h3, p { margin: 0 }
 #side nav small { font-weight: 400 }
 #side footer { padding: 10px 8px; display: grid; gap: 6px; border-top: 1px solid var(--line) }
 #total { padding: 0 8px } #total:empty { display: none } #side footer > div { display: flex; gap: 4px }
+#side footer .note { text-align: left; color: var(--accent) }
+#side.folded .newer [data-page=settings] { color: var(--accent) }
 #side .page { flex: 1; display: flex; align-items: center; gap: 9px; border: 0; background: none; text-align: left; padding: 6px 8px }
 #side .page:hover, #side [aria-current=true] { background: var(--hover) } #side .page[aria-current=true] { font-weight: 600 }
 .face { position: relative; display: grid; justify-self: center } .face .art { width: 22px; height: 22px; font-size: 12px }

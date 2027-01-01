@@ -289,6 +289,27 @@ on it, and Quit or `cell stop` ends it until the next time. On a Mac that's a la
 Login Items in System Settings, and on Linux a systemd unit of your user's. It starts what you have now, so keep
 the clone, or install Cell from npm for good and not with `npx`.
 
+## When there's a newer Cell
+
+Where Cell runs from a clone of this repo, it looks once a day for a newer version: the highest version tag at the
+clone's `origin`, or what its main branch has as long as there are no tags. The sidebar then says so, and **Settings**
+has **Update**. Nothing happens until you press it.
+
+- **Your clone decides.** With changed files, commits of your own or another branch, Settings says what's in the way, and
+  there's no button. Files that git doesn't know stay where they are.
+- **The new version is built first,** in the `versions` folder where Cell keeps its data, while your apps go on. It shares
+  the clone's `target` folder. Then Cell checks that it can start.
+- **Then every app stops for a moment.** The new version starts with the apps that ran, and with the window if it was open.
+  Your clone goes forward last, and `cell` there starts that same version for as long as you change nothing.
+- **If Cell or all of the apps don't start with it,** the version before comes back. If workerd changed, the apps' data does
+  too, as it was. One app that doesn't start is no reason to go back: it may have a fault of its own.
+- **Go back** in Settings takes the version before once more. It leaves your clone and your data as they are. An older
+  workerd can't always read what a newer one stored, and if no app starts with it, the newer version comes back.
+- **A job that's running ends.** The question before the update says how many there are.
+- **`update.log`,** next to `versions`, has what the build said.
+
+A Cell with data of its own (`--data`), in a container or from npm doesn't look.
+
 ## When an app falls over
 
 It starts again by itself after a second. If that keeps happening, each pause is twice the one before, up to five

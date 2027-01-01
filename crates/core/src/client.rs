@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::update::{repo_of, settle};
 use crate::{Answer, Event, Hello};
 
 /// The file in the data folder that says where the core answers.
@@ -61,29 +62,24 @@ impl Client {
             return Ok(running);
         }
         let folder = |p: &Path| p.parent().map(Path::to_owned).unwrap_or_default();
-        if let Some(from) = hello.program.as_deref().map(folder).filter(|f| *f != folder(program)) {
+        // What a clone built and the versions that it keeps are one Cell.
+        let home = |p: &Path| repo_of(p).unwrap_or_else(|| folder(p));
+        if let Some(from) = hello.program.as_deref().filter(|p| home(p) != home(program)).map(folder) {
             let other = format!("Cell runs already, from {}. This one is in {}.", from.display(), folder(program).display());
             if !instead(&other) {
                 return Err(format!("{other} To use this one, run `cell stop` first. To have both, give this one data of its own with --data."));
             }
         }
         // Before the one that works has to go.
-        let checked = Command::new(program).arg("check").env("CELL_DATA", data).output().map_err(|e| format!("{}: {e}", program.display()))?;
+        let mut check = Command::new(program);
+        settle(&mut check, program);
+        let checked = check.arg("check").env("CELL_DATA", data).output().map_err(|e| format!("{}: {e}", program.display()))?;
         if !checked.status.success() {
             return Err(format!("This Cell can't start, so the one that runs goes on. {}", String::from_utf8_lossy(&checked.stderr).trim()));
         }
         eprintln!("Cell has changed since its core started, so that starts again.");
         // The new one does what the old one did.
-        let mut env = HashMap::new();
-        if let Some(at) = hello.listens {
-            env.extend([("CELL_LISTEN", at.ip().to_string()), ("CELL_PORT", at.port().to_string())]);
-        }
-        if let Some(name) = hello.name {
-            env.insert("CELL_NAME", name);
-        }
-        if hello.kept {
-            env.insert("CELL_KEEP", "1".into());
-        }
+        let mut env = hello.hand_on();
         let apps = running.up()?;
         running.ask::<Value>("quit", json!({}))?;
         Self::start(data, program, &env, &apps).map_err(|problem| {
@@ -98,7 +94,7 @@ impl Client {
     }
 
     /// The folders of the apps that run, or that are about to start again.
-    fn up(&self) -> Answer<Vec<PathBuf>> {
+    pub(crate) fn up(&self) -> Answer<Vec<PathBuf>> {
         #[derive(Deserialize)]
         struct Listed {
             dir: PathBuf,
@@ -108,10 +104,11 @@ impl Client {
         Ok(self.ask::<Vec<Listed>>("apps", json!({}))?.into_iter().filter(|app| up(&app.status)).map(|app| app.dir).collect())
     }
 
-    fn start(data: &Path, program: &Path, env: &HashMap<&str, String>, apps: &[PathBuf]) -> Answer<Self> {
+    pub(crate) fn start(data: &Path, program: &Path, env: &HashMap<&str, String>, apps: &[PathBuf]) -> Answer<Self> {
         let log = fs::create_dir_all(data).and_then(|()| fs::File::create(data.join("core.log"))).map_err(|e| format!("{}: {e}", data.display()))?;
         let mut start = Command::new(program);
         start.arg("serve-apart").args(apps).envs(env).current_dir("/").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(log);
+        settle(&mut start, program);
         if std::env::var_os("CELL_DATA").is_some() {
             // It may have been named from this folder, and the core starts in another.
             start.env("CELL_DATA", data);

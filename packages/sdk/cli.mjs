@@ -81,8 +81,20 @@ function programs(build) {
   return existsSync(join(repo, "crates/manager/Cargo.toml")) ? built(build) : installed();
 }
 
+/** The version that Cell put in place when it updated itself, for as long as the clone is as it was then. */
+function kept() {
+  if (process.env.CELL_DATA) return null;
+  let current;
+  try { current = JSON.parse(readFileSync(join(dataFolder(), "versions/current.json"), "utf8")); } catch { return null; }
+  const git = (...args) => { const r = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" }); return r.status === 0 ? r.stdout.trim() : null; };
+  const same = current.repo === realpathSync(repo) && current.head === git("rev-parse", "HEAD") && git("status", "--porcelain", "--untracked-files=no") === "";
+  return same && existsSync(join(current.dir, "cell-core")) ? { bin: current.dir, env: {} } : null;
+}
+
 /** In a copy of the repo, builds them. The core alone needs no webview. */
 function built(build) {
+  const ready = kept();
+  if (ready) return ready;
   const bin = join(repo, "target/debug"), prepare = [process.execPath, "scripts/prepare.mjs"], cargo = (...what) => ["cargo", "build", ...what, "--bins"];
   const steps = { all: [prepare, cargo("--workspace")], core: [cargo("-p", "cell-core")], nothing: [] }[build === "nothing" && !existsSync(join(bin, "cell-core")) ? "core" : build];
   if (steps.length && spawnSync("cargo", ["--version"]).error) stop("Building Cell needs Rust 1.92 or later: https://rustup.rs", 1);

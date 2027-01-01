@@ -161,6 +161,14 @@ impl Core {
                 self.follow();
                 say(())
             }),
+            // --- Updates of Cell itself ---
+            "updates" => say(self.updates()),
+            "look_for_update" => say(self.look_for_update()?),
+            "look_every_day" => with!(args, |on: bool| say(store.change(|s| s.updates = on).map(drop)?)),
+            "update" => say(self.update()?),
+            "go_back" => say(self.go_back()?),
+            // Said by the program that made the switch, once it has written how that went.
+            "updated" => say(self.events.tell("updates", ())),
             "start_at_login" => with!(args, |on: bool| say(self.login.set(on)?)),
             // Whether the sidebar is folded to a strip. Apart from the other settings, since those take a while
             // to read, and the page needs this one before it draws.
