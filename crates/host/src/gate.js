@@ -47,7 +47,8 @@ export default {
       try {
         return Response.json(await env[`on/${worker}`].scheduled({ scheduledTime: new Date(+time), cron }));
       } catch (e) {
-        return new Response(String(e?.message ?? e), { status: 500 });
+        console.error(e);
+        return Response.json({ outcome: "exception" });
       }
     }
     const cookies = req.headers.get("cookie") ?? "";
