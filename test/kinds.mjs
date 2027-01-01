@@ -38,7 +38,7 @@ try {
   await p.click("css:.choose[data-key='web/b/FILES/kind']");
   const kinds = () => p.run(() => [...document.querySelectorAll(".choices:popover-open [role=option]")].map((o) => o.innerText.trim().replace(/\s*\n\s*/g, ": ")));
   const before = await kinds();
-  check("the list has Cell's own kinds at first", before.length === 11 && !before.some((k) => k.startsWith("Shared")), before.length);
+  check("the list has Cell's own kinds at first", before.length === 12 && !before.some((k) => k.startsWith("Shared")), before.length);
   x("windowactivate", await windowNamed("Cell")); await sleep(200); x("key", "Escape");
 
   await p.click("css:[data-page=market]");
@@ -65,7 +65,7 @@ try {
     return now;
   };
   const after = await share(camera);
-  check("its kind is in the list, with its own line", after.length === 12 && after.at(-1) === "Shared bucket: Files for more than one app. The same name means the same files.", after.at(-1));
+  check("its kind is in the list, with its own line", after.length === 13 && after.at(-1) === "Shared bucket: Files for more than one app. The same name means the same files.", after.at(-1));
   check("choosing it is saved", JSON.stringify(camera.bucket()) === JSON.stringify({ from, name: "photos" }), JSON.stringify(camera.bucket()));
   await share(album, "Camera");
 

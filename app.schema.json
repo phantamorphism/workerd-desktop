@@ -59,6 +59,13 @@
       "description": "Names the app's data and secrets, so it never changes once people use the app.",
       "type": "string"
     },
+    "jobs": {
+      "description": "Native programs that run once for each call, such as one that makes a transcript.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Job"
+      }
+    },
     "kinds": {
       "description": "Makes this an extension of Cell itself: kinds of binding that any app can choose while this runs.",
       "type": "object",
@@ -244,6 +251,19 @@
           ]
         },
         {
+          "description": "A job of this app, to run.",
+          "type": "object",
+          "properties": {
+            "job": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "job"
+          ]
+        },
+        {
           "description": "A queue of this app, to send to.",
           "type": "object",
           "properties": {
@@ -391,6 +411,66 @@
           "type": "string",
           "const": "fetch"
         }
+      ]
+    },
+    "Job": {
+      "description": "A native program that runs once for each call, in a folder of its own.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The program and its arguments. A run's own arguments come after them, and `{app}` stands for the app's folder.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "done": {
+          "description": "A queue of this app that gets `{ job, id, status }` when a run is over, however it ended.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "keepDays": {
+          "description": "How many days a run and its files are kept after that. 7 if left out.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "maxConcurrency": {
+          "description": "How many runs can go on at once. The others wait. 1 if left out.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "memory": {
+          "description": "How many megabytes of memory it and what it starts can have before it's ended. Any amount if left out.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "timeout": {
+          "description": "How many seconds a run has before it's ended. 3600 if left out.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "command"
       ]
     },
     "Kind": {

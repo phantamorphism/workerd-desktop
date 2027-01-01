@@ -70,6 +70,13 @@ try {
   const not = Object.keys(right).filter((k) => !isDeepStrictEqual(answers[k], right[k]));
   check("the same code gets the same from queues there", not.length === 0, not.map((k) => `${k} is ${JSON.stringify(answers[k])}`).join("\n"));
 
+  const job = make("job", "test/job");
+  check("it says that jobs don't run there", job.said.includes("create() and get() throw"));
+  const j = await dev(job, 8871, "dev-example-job.jsonc");
+  stops.push(j.stop);
+  const threw = await (await fetch(`${j.origin}/WORK/create`, { method: "POST", body: "{}" })).json();
+  check("and a worker that starts one hears why", /native programs don't run on Cloudflare/.test(threw.threw), JSON.stringify(threw));
+
   const n = await dev(notes, 8831, "dev-example-notes.jsonc");
   stops.push(n.stop);
   const post = (path, body) => fetch(n.origin + path, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json());
