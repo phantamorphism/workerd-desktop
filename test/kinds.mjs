@@ -33,7 +33,7 @@ const shows = () => p.until("the picture", yellow);
 
 try {
   await launched();
-  for (const { dir } of [camera, album]) { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); await p.sees("isn't running"); }
+  for (const { dir } of [camera, album]) { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); await p.click("Add and start"); await p.sees("1 running"); await p.tab(); await p.click("Stop"); await p.sees("Stopped"); }
   await p.tab("workers");
   await p.click("css:.choose[data-key='web/b/FILES/kind']");
   const kinds = () => p.run(() => [...document.querySelectorAll(".choices:popover-open [role=option]")].map((o) => o.innerText.trim().replace(/\s*\n\s*/g, ": ")));

@@ -33,7 +33,8 @@ writeFileSync(join(probe, "src/web.js"), `export default { async fetch(req) {
   })()</script>\`, { headers: { "content-type": "text/html" } });
 } };`);
 
-const add = async (p, dir) => { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); };
+const look = async (p, dir) => { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); };
+const add = async (p, dir) => { await look(p, dir); await p.click("Add and start"); };
 const pidOf = (root, id) => tree(root).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
 const root = () => corePid(env.CELL_DATA);
 
@@ -41,14 +42,15 @@ let p;
 try {
   p = await launch(manager, [], env);
   check("it opens with nothing in it", await p.sees("No apps yet"));
-  await add(p, join(temp, "nowhere"));
+  await look(p, join(temp, "nowhere"));
   check("a wrong folder is explained", await p.sees("nowhere: No such file"));
   await p.click("Cancel");
 
-  await add(p, chat);
-  check("an app can be added", await p.sees("isn't running"));
-  await p.click("Start");
-  check("it runs", await p.sees("1 running"));
+  await look(p, chat);
+  check("an app says what it can reach first", await p.sees("Add Chat?") && /Network\s+None/.test(await p.text()));
+  shot("add");
+  await p.click("Add and start");
+  check("then it runs", await p.sees("1 running"));
   const w = await windowNamed("Chat: lobby");
   check("its window opens", w !== null);
   const pid = pidOf(root(), "dev.example.chat");
@@ -75,9 +77,10 @@ try {
   shot("storage");
 
   // A second app, added while the first runs.
-  await add(p, notes);
-  await p.sees("Notes isn't running");
-  await p.tab("secrets");
+  await look(p, notes);
+  await p.sees("It asks for secrets");
+  await p.click("css:dialog button.main");
+  check("one that asks for secrets doesn't start before it has them", await p.sees("AUTHOR") && await p.run(() => document.querySelector("#head").innerText.includes("Stopped")));
   check("a secret starts out unset", await p.sees("Not set"));
   await p.fill("[data-key='secret/AUTHOR']", "Ada");
   await p.click("Save AUTHOR");
@@ -183,10 +186,8 @@ try {
   await p.fill("dialog .pick input", temp);
   await p.click("Create");
   check("a new app is made", await p.sees("My First App") && existsSync(join(temp, "my-first-app/src/web.js")));
-  await p.click("Start");
   check("and runs as it is", await p.sees("3 running") && (await windowNamed("My First App")) !== null);
   await add(p, probe);
-  await p.click("Start");
   await p.tab("logs");
   await p.sees("probe: done");
   const log = (await p.text()).split("\n").filter((l) => l.includes("probe:"));

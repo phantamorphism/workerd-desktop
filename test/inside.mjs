@@ -48,7 +48,7 @@ const red = app("red", "#c33", PORT), blue = app("blue", "#36c", PORT + 1);
 const pidOf = (id) => coreTree(join(temp, "data")).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
 
 let p;
-const add = async (dir) => { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); await p.sees("isn't running"); };
+const add = async (dir) => { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); await p.click("Add and start"); };
 const open = async () => { p = await launch(manager, [], env); return p; };
 let last;
 /** Where apps show, also while another tab has that room. */
@@ -69,7 +69,6 @@ const fits = async (s) => { const at = await stage(); return Math.abs(s.w - at.w
 try {
   await open();
   await add(red.dir);
-  await p.click("Start");
   await p.sees("1 running");
   check("a started app shows inside the manager", (await seen()) === RED && (await windowNamed("The red app", 300)) === null, await seen());
   check("it fills the room there", await fits(await red.state()), JSON.stringify(await red.state()));
@@ -78,7 +77,8 @@ try {
   shot("inside");
 
   await add(join(blue.dir, "app.json"));
-  check("an app can be added by its app.json", await p.sees("blue isn't running"));
+  check("an app can be added by its app.json", await p.sees("2 running"));
+  await p.tab(); await p.click("Stop"); await p.click("Back to blue"); await p.sees("blue isn't running");
   check("one that doesn't run has nothing over its page", (await seen()) !== RED);
   await p.click("Start blue");
   await p.sees("2 running");

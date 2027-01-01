@@ -15,8 +15,7 @@ const launched = async () => { p = await launch(manager, [], env); };
 let p;
 try {
   await launched();
-  await p.click("Add app"); await p.fill("dialog input", files); await p.click("Add");
-  await p.click("Start Files");
+  await p.click("Add app"); await p.fill("dialog input", files); await p.click("Add"); await p.click("Add and start");
   check("an app with a bucket runs", await p.sees("1 running"));
   await sleep(1200);
   check("its settings show the bucket, empty", await stored("Bucket\\s+0 files\\s+0 B"));

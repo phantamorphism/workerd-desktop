@@ -96,7 +96,8 @@ try {
   await p.click("Add app");
   check("there is no folder dialog that could open elsewhere", await p.run(() => ![...document.querySelectorAll("dialog button")].some((b) => b.textContent === "Browse")));
   await p.fill("dialog input", notes); await p.click("css:dialog button.main");
-  check("an app can be added", await p.sees("Notes isn't running"));
+  await p.sees("It asks for secrets"); await p.click("css:dialog button.main");
+  check("an app can be added", await p.sees("Stopped"));
   await p.tab("secrets");
   check("secrets are in a file here, and the page says so", await p.sees("a file that only Cell's user can read"));
   await p.fill("[data-key='secret/AUTHOR']", "Ada"); await p.click("Save AUTHOR");
@@ -114,8 +115,7 @@ try {
   await p.click("Back to Chat");
   check("with what it had", await p.inside(() => p.sees("from a browser")));
 
-  await p.click("Add app"); await p.fill("dialog input", sly); await p.click("css:dialog button.main");
-  await p.click("Start Sly");
+  await p.click("Add app"); await p.fill("dialog input", sly); await p.click("Add"); await p.click("Add and start");
   await p.sees("3 running");
   const said = JSON.parse(await p.inside(async () => { await p.until("said", () => p.run(() => document.getElementById("said")?.textContent)); return p.run(() => document.getElementById("said").textContent); }));
   check("an app's page gets at nothing of Cell's", said.api.startsWith("no") && said.parent.startsWith("no") && said.storage.startsWith("no") && said.token === "null" && said.headers === "", JSON.stringify(said));

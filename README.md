@@ -88,7 +88,8 @@ knock too. Native services have to be built for Linux to run there.
   they were, with their pages and connections.
 - **The sidebar folds** to a strip of app icons. Rest the mouse on one for its name. A green dot says
   that the app runs.
-- **The plus** adds an app: from the marketplace, from a folder, or a new one.
+- **The plus** adds an app: from the marketplace, from a folder, or a new one. One from a folder first says what it can
+  reach, and then starts. If it asks for secrets, it starts when you press **Start**.
 - **An app's own settings** are behind the sliders at the top right: its workers, windows, secrets,
   storage and logs, and Restart, Stop and Remove.
 - **Open in new window** moves an app's window out of the manager without loading its page again. Closing that

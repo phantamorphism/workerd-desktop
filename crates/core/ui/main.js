@@ -653,24 +653,29 @@ function addDialog(way = "folder") {
   const top = [shopping, ways];
   if (way === "new") {
     const name = h("input", { required: true, autofocus: true, "aria-label": "Name", autocomplete: "off" });
-    return folderForm({ title: "Add an app", top, label: "Make its folder in", action: "Create", extra: field("Name", name), run: (dir) => invoke("create", { dir, name: name.value }), then: added });
+    return folderForm({ title: "Add an app", top, label: "Make its folder in", action: "Create", extra: field("Name", name), run: (dir) => invoke("create", { dir, name: name.value }), then: async (id) => { await added(id); await launch(id); } });
   }
   const then = (next) => (typeof next === "function" ? next() : added(next));
   folderForm({ title: "Add an app", top, label: "The app.json of an app or extension, or its folder", action: "Add", appFile: true, then, run: async (dir) => {
     const found = await invoke("look", { dir });
-    return market.isExtension(found) && !apps.some((a) => a.id === found.id) ? () => installDialog(found) : invoke("add", { dir });
+    return apps.some((a) => a.id === found.id) ? invoke("add", { dir }) : () => installDialog(found);
   } });
 }
 
-/** An extension says what it adds and what it can reach before it's in. */
+/** An app or extension says what it adds and what it can reach before it's in. It starts right after, unless it
+* needs secrets first. */
 function installDialog(x) {
-  const app = apps.find((a) => a.id === x.extends?.app);
+  const app = apps.find((a) => a.id === x.extends?.app), own = !market.isExtension(x), waits = own && x.secrets.length > 0;
   ask({
-    title: `Install ${x.name}${app ? ` in ${app.name}` : x.kinds.length ? " in Cell" : ""}?`,
-    say: app || !x.extends ? null : `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.`,
+    title: own ? `Add ${x.name}?` : `Install ${x.name}${app ? ` in ${app.name}` : x.kinds.length ? " in Cell" : ""}?`,
+    say: waits ? "It asks for secrets, so it doesn't start yet. Fill them in, then press Start." : app || !x.extends ? null : `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.`,
     more: [market.facts(x, app)],
-    yes: "Install",
+    yes: waits ? "Add" : own ? "Add and start" : "Install",
     then: async () => {
+      if (own) {
+        await added(await invoke("add", { dir: x.dir }));
+        return waits ? settle("secrets") : launch(x.id);
+      }
       const up = await install([x]);
       await select(up && app && current === app.id ? app.id : x.id);
     },
