@@ -55,7 +55,7 @@ use clock::{Clock, Run};
 pub use clock::{Ran, Shown as Schedule};
 pub use config::App;
 use engine::Engine;
-pub use engine::{Box as ContainerShown, Built, Image as ImageShown, Shown as Containers};
+pub use engine::{Box as ContainerShown, Built, Image as ImageShown, Kept, Shown as Containers};
 use jobs::Jobs;
 pub use jobs::{Run as JobRun, Shown as JobShown, State as JobState};
 pub use supervisor::touch;
@@ -289,6 +289,7 @@ impl Held {
             return Ok(());
         }
         let inner = &self.inner;
+        let thawed = inner.engine.freeze(&self.id, false);
         // Apart from the match, which would keep the lock.
         let hold = inner.apps().get(&self.id).and_then(|a| a.hold);
         let still = match hold {
@@ -303,7 +304,7 @@ impl Held {
             app.hold = None;
         }
         inner.changed.notify_all();
-        if still { Ok(()) } else { Err(format!("{} stopped, or went on too soon", self.id)) }
+        if still { thawed } else { Err(format!("{} stopped, or went on too soon", self.id)) }
     }
 }
 
@@ -788,6 +789,8 @@ impl Inner {
                 held._lock = Some(supervisor::lock(&state).map_err(|e| format!("{id}: {e}"))?);
             }
         }
+        // One of its containers may run without it. If this fails, `held` lets go of all of it.
+        self.engine.freeze(id, true)?;
         Ok(held)
     }
 
@@ -848,9 +851,25 @@ impl Inner {
 
     fn prepare(&self, app: &App, dir: &Path, from: &Start) -> Result<Spec, String> {
         let state = self.state.join(&app.id);
-        let gate = match app.images().is_empty() {
-            true => None,
-            false => Some(self.engine.open(app, dir, from.within.as_deref())?),
+        let token = random_hex()?;
+        let asked = app.worker_secrets();
+        let mut vars = BTreeMap::new();
+        for name in app.secrets() {
+            let value = secrets::get(&app.id, &name).map_err(|e| {
+                // Which one it was is for the app's own log.
+                self.log(&app.id, "host", e);
+                "its secrets can't be read. Its log says why"
+            })?;
+            match value {
+                Some(value) => drop(vars.insert(name, value)),
+                None if asked.contains(&name) => self.log(&app.id, "host", format!("the secret {name} isn't set, so workers get null for it")),
+                // Its container says so.
+                None => {}
+            }
+        }
+        let gate = match app.has_containers() {
+            false => None,
+            true => Some(self.engine.open(app, dir, from.within.as_deref(), &vars)?),
         };
         let config = match &from.programs {
             None => build::build(app, dir, &state.join("build"), &self.tools.esbuild, from.within.as_deref(), gate.as_ref())?,
@@ -866,25 +885,14 @@ impl Inner {
                 Some(_) => dir.join(package::BUILD).join("assets").join(name),
             });
         }
-        let token = random_hex()?;
-        let mut vars = BTreeMap::new();
-        for name in app.secrets() {
-            let value = secrets::get(&app.id, &name).map_err(|e| {
-                // Which one it was is for the app's own log.
-                self.log(&app.id, "host", e);
-                "its secrets can't be read. Its log says why"
-            })?;
-            match value {
-                Some(value) => drop(vars.insert(build::secret_variable(&name), value)),
-                None => self.log(&app.id, "host", format!("the secret {name} isn't set, so workers get null for it")),
-            }
-        }
+        // A secret that only a container needs stays away from the workers.
+        let mut vars: BTreeMap<_, _> = vars.into_iter().filter(|(name, _)| asked.contains(name)).map(|(name, value)| (build::secret_variable(&name), value)).collect();
         vars.insert("HOST_TOKEN".into(), token.clone());
         self.apps().get_mut(&app.id).unwrap().token = token;
         let port = choose_port(&state, app.port)?;
         let sockets = socket_dir()?;
         let (mut services, mut servers, mut keys) = <(BTreeMap<_, _>, BTreeMap<_, _>, Vec<_>)>::default();
-        for (name, s) in &app.services {
+        for (name, s) in app.services.iter().filter(|(_, s)| s.container.is_none()) {
             let mut s = s.clone();
             if let Some(programs) = &from.programs {
                 s.command[0] = programs.join(&s.command[0]).to_string_lossy().into_owned();
@@ -909,6 +917,7 @@ impl Inner {
             cwd: dir.to_owned(),
             services,
             servers,
+            doors: gate.as_ref().map(|g| g.doors.clone()).unwrap_or_default(),
             has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
             has_buckets: !app.buckets().is_empty(),
             has_queues: app.has_queues(),
@@ -1255,6 +1264,7 @@ impl Host {
     pub fn swap(&self, id: &str, mend: impl FnOnce(&Path, &Path) -> Result<(), String>) -> Result<Option<PathBuf>, String> {
         for _ in 0..3 {
             self.stop(id);
+            self.inner.engine.stop_kept(id, None)?;
             if !self.inner.jobs.over(id) {
                 return Err(format!("a program that {id} started doesn't end"));
             }
@@ -1307,6 +1317,30 @@ impl Host {
     /// What keeps an app that runs from having its containers, in words.
     pub fn container_trouble(&self, id: &str) -> Option<String> {
         self.inner.engine.trouble(id)
+    }
+
+    /// The containers that stay up by themselves, of every app in this host's data.
+    pub fn kept(&self) -> Vec<Kept> {
+        self.inner.engine.kept(None)
+    }
+
+    /// Stops what an app keeps up while it's stopped itself. Their folders stay.
+    pub fn stop_kept(&self, id: &str) -> Result<(), String> {
+        if !matches!(self.status(id), Status::Stopped | Status::Failed { .. }) {
+            return Err(format!("{id} is running. Stop it first"));
+        }
+        self.inner.engine.stop_kept(id, None)
+    }
+
+    /// The folders that an app's containers keep: the service, the folder, and its bytes.
+    pub fn volumes(&self, id: &str) -> Vec<(String, String, u64)> {
+        engine::volumes(&self.inner.state, id)
+    }
+
+    /// Deletes all of those, once the app and its containers are stopped.
+    pub fn delete_volumes(&self, id: &str) -> Result<(), String> {
+        self.stop_kept(id)?;
+        self.inner.engine.delete_volumes(id)
     }
 
     /// Deletes what one of an app's containers was saved as.

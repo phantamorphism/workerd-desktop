@@ -62,6 +62,9 @@ pub(crate) struct Spec {
     /// The programs that were written for Cell, and the others.
     pub services: BTreeMap<String, Vec<String>>,
     pub servers: BTreeMap<String, Task>,
+    /// The sockets of services that are containers. The host answers there.
+    #[serde(default)]
+    pub doors: BTreeMap<String, PathBuf>,
     pub has_objects: bool,
     pub has_buckets: bool,
     pub has_queues: bool,
@@ -373,6 +376,9 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
     }
     for (name, task) in &spec.servers {
         cmd.arg("--external-addr").arg(format!("service/{name}={}", task.at.address()));
+    }
+    for (name, door) in &spec.doors {
+        cmd.arg("--external-addr").arg(format!("service/{name}=unix:{}", door.display()));
     }
     if let Some(host) = &spec.host {
         cmd.arg("--external-addr").arg(format!("host=unix:{}", host.display()));

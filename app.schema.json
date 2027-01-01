@@ -801,6 +801,19 @@
       },
       "additionalProperties": false
     },
+    "OfSecret": {
+      "type": "object",
+      "properties": {
+        "secret": {
+          "description": "The secret's name.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "secret"
+      ]
+    },
     "On": {
       "anyOf": [
         {
@@ -815,6 +828,13 @@
             "$ref": "#/$defs/System"
           }
         }
+      ]
+    },
+    "Protocol": {
+      "type": "string",
+      "enum": [
+        "http",
+        "tcp"
       ]
     },
     "Queue": {
@@ -912,7 +932,7 @@
       ]
     },
     "Service": {
-      "description": "A native program that runs beside workerd and answers HTTP.",
+      "description": "Something that runs beside workerd and answers its workers: a native program, or a Linux container.",
       "type": "object",
       "properties": {
         "cloudflare": {
@@ -933,6 +953,17 @@
             "type": "string"
           }
         },
+        "container": {
+          "description": "In place of a program, a container that Docker or OrbStack runs.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Standing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "env": {
           "description": "For a server that takes settings from its environment. The same can stand in these.",
           "type": "object",
@@ -941,9 +972,119 @@
           }
         }
       },
+      "additionalProperties": false
+    },
+    "Setting": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/OfSecret"
+        }
+      ]
+    },
+    "Source": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/Image"
+        }
+      ]
+    },
+    "Standing": {
+      "description": "One container that runs as long as the app, or longer.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "What's given to the image's own program, in place of what it gets usually.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cpus": {
+          "description": "How many processors it can keep busy, like 0.5 or 2. All of them if left out.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "env": {
+          "description": "Its environment: text, or one of the app's secrets.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Setting"
+          }
+        },
+        "grace": {
+          "description": "How many seconds it has to finish once it's told to stop. 10 if left out.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "image": {
+          "description": "An image by its name, with a tag or a digest, such as `postgres:17`. Or one to build, from a Dockerfile.",
+          "$ref": "#/$defs/Source"
+        },
+        "keep": {
+          "description": "Whether it stays up when the app stops and when Cell quits. The app finds it again at its next start.",
+          "type": "boolean"
+        },
+        "memory": {
+          "description": "How many megabytes of memory it can have. Any amount if left out.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "network": {
+          "description": "What it can reach. The app's other containers are always there, by the names of their services.",
+          "$ref": "#/$defs/Network"
+        },
+        "port": {
+          "description": "The port in it that a worker's binding to this service reaches.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "ports": {
+          "description": "Ports that other programs on this computer can use, and nobody else: the one here, and the one in the container.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        },
+        "protocol": {
+          "description": "What it speaks there. With `tcp` the worker calls `connect()` on the binding, and not `fetch()`.",
+          "$ref": "#/$defs/Protocol"
+        },
+        "volumes": {
+          "description": "Folders in it that stay when it goes, by a name for each. Cell keeps them with the app's data.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
       "additionalProperties": false,
       "required": [
-        "command"
+        "image"
       ]
     },
     "Start": {

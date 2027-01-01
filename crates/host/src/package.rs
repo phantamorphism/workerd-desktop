@@ -77,6 +77,9 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
     if let Some(i) = app.images().first() {
         return Err(format!("{}: a published app can't bring its containers along yet", i.at()));
     }
+    if let Some((name, _)) = app.standing().first() {
+        return Err(format!("{FILE}, services.{name}.container: a published app can't bring its containers along yet"));
+    }
     build::build(&app, dir, &out.join(BUILD), esbuild, None, None)?;
     build::copy_assets(&app, dir, |name| out.join(BUILD).join("assets").join(name))?;
     let mut programs = BTreeMap::new();
@@ -89,7 +92,7 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
             continue;
         }
         let commands = app.services.values_mut().map(|s| &mut s.command).chain(app.jobs.values_mut().map(|j| &mut j.command));
-        commands.filter(|c| c[0] == name).for_each(|c| c[0] = file.to_string_lossy().into_owned());
+        commands.filter(|c| c.first() == Some(&name)).for_each(|c| c[0] = file.to_string_lossy().into_owned());
         app.programs.remove(&name);
         let stands = format!("{{program:{name}}}");
         if app.services.values().flat_map(|s| s.command.iter().chain(s.env.values())).chain(app.jobs.values().flat_map(|j| &j.command)).any(|part| part.contains(&stands)) {

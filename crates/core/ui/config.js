@@ -36,7 +36,7 @@ export const target = (worker, object) => (object.includes(".") ? object.split(/
 /** Whether a service or a job still needs something from `programs` or `files`. */
 function needs(app, field, name) {
   const all = [...Object.values(app.services ?? {}), ...Object.values(app.jobs ?? {})];
-  return all.some((s) => (field === "programs" && s.command[0] === name) || [...s.command, ...Object.values(s.env ?? {})].some((part) => part.includes(`{${field === "files" ? "file" : "program"}:${name}}`)));
+  return all.some((s) => (field === "programs" && s.command?.[0] === name) || [...s.command ?? [], ...Object.values(s.env ?? {})].some((part) => part.includes(`{${field === "files" ? "file" : "program"}:${name}}`)));
 }
 
 /** Gives a service or a job another program. What app.json says about how to get the one it had goes along. */
@@ -161,6 +161,13 @@ export function tidy(app) {
   for (const q of Object.values(app.queues ?? {})) {
     for (const k of Object.keys(q)) drop(q, k, empty);
     drop(q, "start", (v) => v === "latest");
+  }
+  for (const { container: c } of Object.values(app.services ?? {})) {
+    if (!c) continue;
+    for (const k of ["command", "port", "ports", "volumes", "env", "memory", "cpus", "grace"]) drop(c, k, empty);
+    drop(c, "protocol", (v) => v === "http");
+    drop(c, "network", (v) => v === "public");
+    drop(c, "keep", (v) => !v);
   }
   for (const j of Object.values(app.jobs ?? {})) for (const k of Object.keys(j)) if (k !== "command") drop(j, k, empty);
   for (const t of Object.values(app.topics ?? {})) {

@@ -340,6 +340,10 @@ impl Core {
         self.stop_all(&ran);
         let moved = self.backups.while_still(|| -> Answer<_> {
             let mut host = self.hosting.write().unwrap();
+            // Their folders move too.
+            for it in host.kept() {
+                host.stop_kept(&it.app)?;
+            }
             host.close();
             let moved = settings::move_folder(&from, &to).and_then(|aside| match self.store.change(|s| s.storage = Some(to.clone())) {
                 Ok(_) => Ok(aside),

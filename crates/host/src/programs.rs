@@ -210,7 +210,7 @@ pub(crate) fn fill(app: &mut App, dir: &Path, programs: Option<&Path>) -> Result
         let stands = match kind {
             Kind::Program => {
                 let commands = app.services.values_mut().map(|s| &mut s.command).chain(app.jobs.values_mut().map(|j| &mut j.command));
-                commands.filter(|c| c[0] == name).for_each(|c| c[0].clone_from(&at));
+                commands.filter(|c| c.first() == Some(&name)).for_each(|c| c[0].clone_from(&at));
                 format!("{{program:{name}}}")
             }
             Kind::File => format!("{{file:{name}}}"),
