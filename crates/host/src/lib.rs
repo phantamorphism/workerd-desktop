@@ -21,13 +21,14 @@ mod engine;
 mod jobs;
 pub mod http;
 pub mod package;
+mod reach;
 pub mod secrets;
 pub mod sites;
 mod supervisor;
 mod swap;
 pub mod tend;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -192,6 +193,10 @@ pub struct Start {
     /// Whether it counts as started only once its first window's page has an answer that isn't an error. Until then
     /// no schedule of it runs. For a new version, which may have to give way to the old one.
     pub proves: bool,
+    /// What it may not ask of other apps, although it has a binding to it, as in that binding.
+    pub silent: BTreeSet<String>,
+    /// Addresses in the house that it uses in place of those in its bindings.
+    pub moved: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -672,6 +677,24 @@ impl Inner {
         route
     }
 
+    fn ask_app(&self, app: &App, to: &str, what: &str, path: &str) -> Route {
+        if !app.asks().contains(&(to, what)) {
+            return Route::Refuse(403, format!("{} has no binding to {to}/{what}", app.id));
+        }
+        if self.apps().get(&app.id).and_then(|a| a.from.as_ref()).is_some_and(|f| f.silent.contains(&format!("{to}/{what}"))) {
+            return Route::Refuse(403, format!("someone switched off in Cell that {} asks {to} for {what}", app.id));
+        }
+        // It may be starting with the manager.
+        self.wait(to, START, |s| *s != Status::Starting);
+        let Some(by) = self.way_to(to).and_then(|_| self.apps().get(to)?.app.clone()) else {
+            return Route::Refuse(503, format!("{to} isn't running"));
+        };
+        match by.offers.get(what).filter(|o| o.is_shared()) {
+            Some(offer) => self.pass_on(to, offer.worker(), path, &app.id),
+            None => Route::Refuse(403, format!("{to} doesn't offer {what} to other apps")),
+        }
+    }
+
     /// Waits until an app's status is one of these, and gives it back.
     fn wait(&self, id: &str, limit: Duration, done: impl Fn(&Status) -> bool) -> Option<Status> {
         let end = Instant::now() + limit;
@@ -744,7 +767,11 @@ impl Inner {
     /// With `after`, only if nobody has started or stopped it since that turn. If someone has, there's nothing to do.
     fn run(&self, from: &Start, after: Option<u64>) -> Result<String, String> {
         let dir = from.dir.canonicalize().map_err(|e| format!("{}: {e}", from.dir.display()))?;
-        let app = App::load(&dir)?;
+        let mut app = App::load(&dir)?;
+        // A published app's config is made already.
+        if from.programs.is_none() {
+            app.move_addresses(&from.moved);
+        }
         let id = app.id.clone();
         {
             let mut apps = self.apps();
@@ -816,7 +843,11 @@ impl Inner {
                 "its secrets can't be read. Its log says why"
             })?;
             match value {
-                Some(value) => drop(vars.insert(build::secret_variable(&name), value)),
+                // Another one at each start, so that nobody can write it into what the app sends.
+                Some(value) => {
+                    vars.insert(build::stand_in_variable(&name), format!("key_{name}_{}", &random_hex()?[..16]));
+                    vars.insert(build::secret_variable(&name), value);
+                }
                 None => self.log(&app.id, "host", format!("the secret {name} isn't set, so workers get null for it")),
             }
         }
@@ -835,7 +866,7 @@ impl Inner {
             has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
             has_buckets: !app.buckets().is_empty(),
             has_queues: app.has_queues(),
-            experimental: !assets.is_empty() || !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
+            experimental: app.kept().iter().any(|(_, k)| !k.seen) || !assets.is_empty() || !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
             assets,
             containers: gate.map(|g| g.session),
             env: vars,
@@ -952,9 +983,19 @@ impl calls::Calls for Inner {
                     return Route::Refuse(503, format!("{} isn't running", extends.app));
                 };
                 match to.offers.get(name) {
-                    Some(worker) => self.pass_on(&extends.app, worker, path, &app.id),
+                    Some(offer) => self.pass_on(&extends.app, offer.worker(), path, &app.id),
                     None => Route::Refuse(403, format!("{} doesn't offer {name}", extends.app)),
                 }
+            }
+            // An app asks another only what it has a binding to, and only what that one offers to every app.
+            ("app", Some(rest)) => {
+                let (what, path) = rest.split_once('/').unwrap_or((rest, ""));
+                let (to, what) = (name, what.split('?').next().unwrap_or(what));
+                let route = self.ask_app(&app, to, what, path);
+                if let Route::Refuse(_, why) = &route {
+                    self.log(&app.id, "host", why.clone());
+                }
+                route
             }
             // An app reaches only what it has a binding to, by the name in that binding.
             ("added", Some(rest)) => {
@@ -1149,6 +1190,13 @@ impl Host {
     }
 
     /// Stops an app and waits for it. The other apps go on as they were.
+    /// Switches off, or on again, what an app may ask of other apps. It counts at once.
+    pub fn silence(&self, id: &str, silent: BTreeSet<String>) {
+        if let Some(from) = self.inner.apps().get_mut(id).and_then(|a| a.from.as_mut()) {
+            from.silent = silent;
+        }
+    }
+
     pub fn stop(&self, id: &str) {
         self.inner.stop(id);
     }

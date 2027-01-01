@@ -209,6 +209,15 @@ of another site stays empty, also when a named site leads there; the window itse
 one; and someone who adds
 the app, or an update that names another site, sees which.
 
+## 23. What an app may reach
+
+A worker can be kept to a list of sites, a secret to the site that it's for, and an app can ask another app or use one address
+in the house without getting everything there.
+
+**Works when** nothing that only looks like a listed site gets through, and no redirect leads out of the list; a secret for one
+site can't be read in the worker, in the log, in an answer's headers or at any other site; an app gets only what another one
+offers to all, and a switch ends that at once; and someone who adds an app sees all of it first.
+
 ## Next
 
 - **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.

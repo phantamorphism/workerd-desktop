@@ -120,6 +120,9 @@ impl Core {
             "listed" => with!(args, |dir: PathBuf| say(self.listed(&dir)?.id)),
             // Whether a command added it and nobody has seen yet what comes with it. Only the first who asks hears so.
             "unseen" => with!(args, |id: String| say(self.unseen.lock().unwrap().remove(&id))),
+            // --- What an app may reach ---
+            "let_ask" => with!(args, |id: String, what: String, on: bool| say(self.let_ask(&id, &what, on)?)),
+            "move_address" => with!(args, |id: String, from: String, to: Option<String>| say(self.move_address(&id, &from, to.as_deref())?)),
             // --- app.json ---
             "read" => with!(args, |id: String| {
                 let file = registry.find(&id)?.dir.join(FILE);

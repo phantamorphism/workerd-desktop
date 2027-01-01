@@ -54,6 +54,16 @@ try {
   const clock = make("clock", "test/clock"), read = (f) => JSON.parse(readFileSync(join(clock.out, f)));
   check("schedules are Cron Triggers", read("dev-example-clock.jsonc").triggers.crons.join() === "* * * * *,0 0 1 1 *" && read("dev-example-clock-late.jsonc").triggers.crons.join() === "30 2 * * *" && clock.said.includes("Cron Triggers"));
   check("and pass a dry run", deploys(clock));
+  const reach = make("reach", "test/reach"), news = make("reach-news", "test/reach-news");
+  check("it says what doesn't hold there", ["gets the secret KEY itself there", "has no HERE: http://localhost:8803", "Deploy dev.example.news first", "\"network\" in app.json doesn't hold"].every((s) => reach.said.includes(s)), reach.said);
+  // Only what the other app offers to all is there, so a binding to anything else has nothing to lead to.
+  const file = join(reach.out, "dev-example-reach-keyed.jsonc"), keyed = JSON.parse(readFileSync(file));
+  writeFileSync(file, JSON.stringify({ ...keyed, services: keyed.services.filter((s) => s.binding !== "HIDDEN") }));
+  check("apps that ask each other pass a dry run", deploys(news) && deploys(reach));
+  const both = await dev({ ...reach, configs: [...reach.configs, ...news.configs.map((c) => `../reach-news/${c}`)] }, 8857, "dev-example-reach.jsonc");
+  stops.push(both.stop);
+  const asked = await (await fetch(`${both.origin}/keyed?${new URLSearchParams({ to: "NEWS", url: "http://content/items?q=1", body: "hi" })}`)).json();
+  check("one asks the other with the same code, which knows who asks", asked.text === "dev.example.reach POST /items?q=1 hi", JSON.stringify(asked));
   const boxes = make("containers"), agent = make("agent", "test/agent"), config = (p, f) => JSON.parse(readFileSync(join(p.out, f)));
   const one = config(boxes, "dev-example-boxes.jsonc"), many = config(agent, "dev-example-agent.jsonc");
   check("containers are Cloudflare's, by name or with one image", one.containers[0].images.base.dockerfile.endsWith("Dockerfile") && many.containers.find((c) => c.class_name === "Agent")?.image.endsWith("Dockerfile"), JSON.stringify([one.containers, many.containers]));

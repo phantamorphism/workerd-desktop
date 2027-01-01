@@ -112,6 +112,27 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
         add(topics.clone(), Script { config, needs: BTreeSet::new() })?;
         notes.push("There a topic is a Worker that sends each event to the queues that follow it. Nothing is kept for a queue that comes later, and events have no numbers.".into());
     }
+    for name in app.open_offers() {
+        let (to, script_name) = (app.offers[name].worker(), offer_name(&app.id, name));
+        fs::write(out.join(format!("{script_name}.js")), include_str!("../../../packages/sdk/offer.cloudflare.js")).map_err(io)?;
+        let config = json!({
+            "name": script_name, "main": format!("{script_name}.js"), "no_bundle": true, "compatibility_date": app.compatibility_date,
+            "workers_dev": false, "preview_urls": false, "secrets": { "required": [] }, "services": [{ "binding": "TO", "service": script(to) }],
+        });
+        add(script_name, Script { config, needs: BTreeSet::from([script(to)]) })?;
+        if to == app.entry() {
+            notes.push(format!("{to} answers people and other apps. There, anyone who reaches it can write x-called-by themselves, so give the offer {name} a worker of its own if that counts."));
+        }
+    }
+    let asks: BTreeSet<_> = app.asks().into_iter().map(|(id, _)| id).collect();
+    if !asks.is_empty() {
+        notes.push(format!("Deploy {} first, in the same account: this app's bindings name its Workers.", asks.into_iter().collect::<Vec<_>>().join(" and ")));
+    }
+    for (name, w) in &app.workers {
+        for (key, at) in w.bindings.iter().filter_map(|(key, b)| if let Binding::Local(at) = b { Some((key, at)) } else { None }) {
+            notes.push(format!("{}.jsonc has no {key}: {at} can't be reached from there. Workers VPC can lead to it through a tunnel. Add such a service as {key} under \"vpc_services\".", script(name)));
+        }
+    }
     if let Some((name, _)) = app.queues.iter().find(|(name, q)| q.consumer.is_none() && !app.queues.values().any(|o| o.dead_letter_queue.as_ref() == Some(name))) {
         notes.push(format!("The queue {name} has no consumer. There, messages are gone after four days."));
     }
@@ -125,6 +146,9 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
         if app.uses_windows() || !app.points().is_empty() {
             notes.push("There are no app windows or extensions: those calls answer false or nothing.".into());
         }
+    }
+    for (worker, k) in app.kept().into_iter().filter(|(_, k)| !k.seen) {
+        notes.push(format!("{worker} gets the secret {} itself there, and nothing keeps it to {}.", k.name, k.sites.join(" and ")));
     }
     if app.workers.values().any(|w| w.network != Network::Public) {
         notes.push("\"network\" in app.json doesn't hold there: every Worker can reach the internet.".into());
@@ -168,6 +192,11 @@ fn bucket_name(app: &App, bucket: &Bucket) -> String {
         Bucket::Own(name) => format!("{}-{name}", app.id.replace('.', "-")),
         Bucket::Added(a) => a.name.clone(),
     }
+}
+
+/// The Worker in front of what an app offers to others, which they name in their own config.
+fn offer_name(id: &str, offer: &str) -> String {
+    format!("{}-offer-{}", id.replace('.', "-"), offer.to_ascii_lowercase().replace('_', "-"))
 }
 
 /// Queues belong to the whole account as well.
@@ -219,6 +248,13 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
             Binding::Assets(_) => {}
             Binding::Windows(_) => service(host.to_owned(), Some("Windows")),
             Binding::Extensions(_) => service(host.to_owned(), Some("Extensions")),
+            // A Worker of another app, which has to be there first. It can't tell who calls by a header that the caller
+            // could write, so the binding says it.
+            Binding::App(to) => {
+                let (id, what) = to.split_once('/').expect("checked");
+                services.push(json!({ "binding": key, "service": offer_name(id, what), "props": { "app": app.id } }));
+            }
+            Binding::Local(_) => {}
             Binding::Offered(_) | Binding::Added(_) => unreachable!("refused before"),
             // The same name in env, so the code reads it the same way.
             Binding::Secret(_) => secrets.push(key.clone()),

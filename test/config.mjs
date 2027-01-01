@@ -60,6 +60,13 @@ const app = () => ({
   assert.ok(cfg.renameJob(a, "say", "write") && cfg.renameQueue(a, "over", "ended") && !cfg.renameJob(a, "write", ""));
   assert.deepEqual([cfg.tidy(a).jobs, a.workers.api.bindings], [{ write: { command: ["x"], done: "ended" } }, { J: { job: "write" } }]);
 }
+{
+  const a = { workers: { web: { main: "w.js", network: ["a.test"], bindings: { K: { secret: { name: "K", for: ["a.test"] } }, L: { secret: { name: "L", for: [] } }, M: { secret: "M" } } } }, offers: { x: { worker: "web", shared: true }, y: { worker: "web", shared: false }, z: "web" } };
+  assert.deepEqual(cfg.secrets(a).map((s) => s.name), ["K", "L", "M"]);
+  assert.ok(cfg.renameWorker(a, "web", "site"));
+  assert.deepEqual(cfg.tidy(a).offers, { x: { worker: "site", shared: true }, y: "site", z: "site" });
+  assert.deepEqual(a.workers.site, { main: "w.js", network: ["a.test"], bindings: { K: { secret: { name: "K", for: ["a.test"] } }, L: { secret: "L" }, M: { secret: "M" } } });
+}
 assert.deepEqual(cfg.tidy({ workers: { w: { main: "", assets: { directory: "x", notFoundHandling: "none" } }, v: { main: "v.js", assets: undefined } } }), { workers: { w: { assets: { directory: "x" } }, v: { main: "v.js" } } });
 for (const v of ["plain", "", "8080", "true", "{x", '"quoted"', "-", 8080, true, null, { a: [1, "b"] }, ["x"]]) {
   assert.deepEqual(cfg.readValue(cfg.showValue(v)), v, `the value ${JSON.stringify(v)} should survive the form`);

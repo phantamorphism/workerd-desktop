@@ -11,16 +11,16 @@ use serde::Serialize;
 pub struct Site {
     /// `http:` or `https:`.
     #[serde(rename = "s")]
-    scheme: &'static str,
+    pub(crate) scheme: &'static str,
     /// With a dot in front for everything below it.
     #[serde(rename = "h")]
-    host: String,
+    pub(crate) host: String,
     /// Empty for the usual one, which is how a browser gives it.
     #[serde(rename = "p")]
     port: String,
 }
 
-fn is_host(s: &str) -> bool {
+pub(crate) fn is_host(s: &str) -> bool {
     let label = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
     s.len() <= 253 && s.split('.').all(label)
 }
@@ -28,7 +28,7 @@ fn is_host(s: &str) -> bool {
 const SITE: &str = "Write its name in lower case with nothing after it, like api.example.com, or *.example.com for all below it";
 
 /// A scheme, a host and a port, as in an address with nothing after it.
-fn parts(text: &str) -> Result<(&'static str, &str, String), String> {
+pub(crate) fn parts(text: &str) -> Result<(&'static str, &str, String), String> {
     let (scheme, rest) = match text.split_once("://") {
         None => ("https:", text),
         Some(("https", rest)) => ("https:", rest),

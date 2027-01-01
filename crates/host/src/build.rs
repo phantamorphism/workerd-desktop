@@ -7,12 +7,18 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::config::{Access, Added, App, Assets, Binding, Bucket, Gives, Network};
+use crate::config::{Access, Added, Address, App, Assets, Binding, Bucket, Gives, Network, Worker};
 use crate::engine::{self, Gate};
+use crate::sites::Site;
 
 /// Where the environment carries a secret to workerd.
 pub fn secret_variable(name: &str) -> String {
     format!("SECRET_{name}")
+}
+
+/// Where it carries what a worker gets in place of one that it doesn't see.
+pub fn stand_in_variable(name: &str) -> String {
+    format!("STAND_IN_{name}")
 }
 
 fn quote(s: &str) -> String {
@@ -102,6 +108,8 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path, within: Option<&
         worker(app, dir, name, &out.join(format!("{name}.js")), esbuild, within)?;
     }
     fs::write(out.join(".gate.js"), include_str!("gate.js")).map_err(io)?;
+    fs::write(out.join(".out.js"), include_str!("out.js")).map_err(io)?;
+    fs::write(out.join(".asks.js"), include_str!("../../../packages/sdk/asks.js")).map_err(io)?;
     fs::write(out.join(".windows.js"), include_str!("../../../packages/sdk/windows.desktop.js")).map_err(io)?;
     fs::write(out.join(".extensions.js"), include_str!("../../../packages/sdk/extensions.desktop.js")).map_err(io)?;
     fs::write(out.join(".offered.js"), include_str!("../../../packages/sdk/offered.js")).map_err(io)?;
@@ -219,11 +227,52 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
         Binding::Offered(what) => format!("service = {}", quote(&format!("host/offered/{what}"))),
         Binding::Assets(_) => format!("service = (name = {}, entrypoint = \"AssetWorker\")", quote(&format!("assets/{worker}"))),
         Binding::Windows(_) => "service = (name = \"host/windows\", entrypoint = \"Windows\")".into(),
-        Binding::Secret(target) => format!("fromEnvironment = {}", quote(&secret_variable(target))),
+        Binding::Secret(s) => format!("fromEnvironment = {}", quote(&if s.hidden().is_some() { stand_in_variable(s.name()) } else { secret_variable(s.name()) })),
+        Binding::App(to) => format!("service = {}", quote(&format!("host/app/{to}"))),
+        Binding::Local(at) => format!("service = {}", quote(&format!("local/{at}"))),
         Binding::Value(Value::String(s)) => format!("text = {}", quote(s)),
         Binding::Value(v) => format!("json = {}", quote(&v.to_string())),
     };
     format!("(name = {}, {value})", quote(name))
+}
+
+/// What a list of sites and a worker's secrets need on the way out: a worker of Cell's own, if there is anything to do.
+fn way_out(name: &str, w: &Worker) -> Option<String> {
+    let parsed = |all: &[String]| all.iter().map(|s| Site::parse(s).expect("checked")).collect::<Vec<_>>();
+    let mut keys: std::collections::BTreeMap<&str, Vec<Site>> = Default::default();
+    for k in w.bindings.values().filter_map(|b| if let Binding::Secret(s) = b { s.hidden() } else { None }) {
+        keys.entry(&k.name).or_default().extend(parsed(&k.sites));
+    }
+    let sites = if let Network::Sites(all) = &w.network { Some(parsed(all)) } else { None };
+    if keys.is_empty() && sites.is_none() {
+        return None;
+    }
+    let net = network(w);
+    let json = |name: &str, value: Value| format!("(name = {}, json = {})", quote(name), quote(&value.to_string()));
+    let mut bindings = vec![format!("(name = \"NET\", service = \"{net}\")"), json("KEYS", keys.iter().map(|(name, sites)| json!({ "name": name, "sites": sites })).collect())];
+    bindings.extend(sites.iter().map(|s| json("SITES", json!(s))));
+    for name in keys.keys() {
+        bindings.push(format!("(name = {}, fromEnvironment = {})", quote(&format!("IS_{name}")), quote(&secret_variable(name))));
+        bindings.push(format!("(name = {}, fromEnvironment = {})", quote(&format!("STAND_{name}")), quote(&stand_in_variable(name))));
+    }
+    // What a worker opens with connect() names no site that could be looked up in a list.
+    let flags: &[&str] = if sites.is_none() { &["connect_pass_through"] } else { &[] };
+    Some(format!(
+        "    (name = {}, worker = (\n      modules = [(name = \".out.js\", esModule = embed \".out.js\")],\n      \
+         compatibilityDate = \"2026-12-01\",\n      compatibilityFlags = {},\n      bindings = {},\n      globalOutbound = \"{}\",\n    )),\n",
+        quote(&format!("host/out/{name}")),
+        list(flags.iter().map(|f| quote(f))),
+        list(bindings),
+        if sites.is_none() { net } else { "network/none" },
+    ))
+}
+
+fn network(w: &Worker) -> &'static str {
+    match w.network {
+        Network::Public | Network::Sites(_) => "internet",
+        Network::All => "network/all",
+        Network::None => "network/none",
+    }
 }
 
 /// Lets an AbortSignal go along with a call to another worker.
@@ -291,13 +340,11 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
                 .unwrap();
             }
         }
-        let network = match w.network {
-            Network::Public => "internet",
-            Network::All => "network/all",
-            Network::None => "network/none",
-        };
-        writeln!(s, "      globalOutbound = \"{network}\",").unwrap();
+        let out = way_out(name, w);
+        let to = if out.is_some() { format!("host/out/{name}") } else { network(w).to_owned() };
+        writeln!(s, "      globalOutbound = {},", quote(&to)).unwrap();
         s += "    )),\n";
+        s.extend(out);
     }
     // The host's own workers. App workers can't reach them except through the bindings above.
     let mut host = |name: &str, script: &str, flags: &[&str], bindings: Vec<String>| {
@@ -342,6 +389,18 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
     }
     for what in app.uses() {
         host(&format!("host/offered/{what}"), ".offered.js", &[], vec![service("HOST", "host"), text("NAME", what)]);
+    }
+    for (id, what) in app.asks() {
+        let to = format!("{id}/{what}");
+        host(&format!("host/app/{to}"), ".asks.js", &[], vec![service("HOST", "host"), text("TO", &to)]);
+    }
+    for text in app.addresses() {
+        let at = Address::parse(text)?;
+        // Many programs answer only to their own name, so that no site can lead a browser to them.
+        let options = format!("(injectRequestHeaders = [(name = \"Host\", value = {})])", quote(&at.to_string()));
+        let host = at.host.trim_matches(['[', ']']);
+        let how = if at.https { format!("https = (options = {options}, tlsOptions = (trustBrowserCas = true), certificateHost = {})", quote(host)) } else { format!("http = {options}") };
+        writeln!(s, "    (name = {}, external = (address = {}, {how})),", quote(&format!("local/{text}")), quote(&format!("{}:{}", at.host, at.port))).unwrap();
     }
     if app.has_queues() {
         let mut bindings: Vec<_> = app.queues.values().filter_map(|q| q.consumer.as_ref()).collect::<std::collections::BTreeSet<_>>().into_iter().map(|w| service(&format!("on/{w}"), &format!("worker/{w}"))).collect();
@@ -388,6 +447,7 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
     if !app.buckets().is_empty() {
         s += "    (name = \"buckets\", disk = (writable = true)),\n";
     }
+    s += "    (name = \"internet\", network = (allow = [\"public\"], tlsOptions = (trustBrowserCas = true))),\n";
     s += "    (name = \"network/all\", network = (allow = [\"public\", \"private\"], tlsOptions = (trustBrowserCas = true))),\n";
     s += "    (name = \"network/none\", network = (allow = [])),\n";
     if app.workers.values().any(|w| !w.objects.is_empty()) {

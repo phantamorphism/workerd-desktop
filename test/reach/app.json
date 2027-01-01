@@ -1,0 +1,37 @@
+{
+  "id": "dev.example.reach",
+  "name": "Reach",
+  "compatibilityDate": "2026-12-01",
+  "entry": "web",
+  "workers": {
+    "web": {
+      "main": "web.js",
+      "network": "none",
+      "bindings": {
+        "LISTED": { "worker": "listed" },
+        "KEYED": { "worker": "keyed" },
+        "SIGNS": { "worker": "signs" }
+      }
+    },
+    "listed": { "main": "sends.js", "network": ["http://localhost:8801", "*.sites.test"] },
+    "keyed": {
+      "main": "sends.js",
+      "bindings": {
+        "KEY": { "secret": { "name": "KEY", "for": ["http://localhost:8801"] } },
+        "UNSET": { "secret": { "name": "UNSET", "for": ["http://localhost:8801"] } },
+        "HERE": { "local": "http://localhost:8803" },
+        "NEWS": { "app": "dev.example.news/content" },
+        "HIDDEN": { "app": "dev.example.news/own" }
+      }
+    },
+    "signs": {
+      "main": "sends.js",
+      "network": ["http://localhost:8801"],
+      "bindings": {
+        "OTHER": { "secret": { "name": "OTHER", "for": ["http://localhost:8801"], "seen": true } }
+      }
+    }
+  },
+  "windows": { "main": {} },
+  "access": "local"
+}

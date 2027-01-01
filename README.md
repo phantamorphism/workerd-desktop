@@ -166,8 +166,9 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
   `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports, which can have
   [containers](#containers), and `assets` a [folder of files](#a-folder-of-files) that it serves.
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `job`, `bucket`, `queue`,
-  `topic`, `secret`, `assets`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
-  reach nothing it isn't bound to, apart from the public internet, which `"network": "none"` turns off.
+  `topic`, `secret`, `app`, `local`, `assets`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add
+  more. A worker can reach nothing it isn't bound to, apart from the public internet. `network` keeps it to a list of sites or
+  turns that off. See [What an app may reach](#what-an-app-may-reach).
 - **Secrets:** app.json holds their names. The values are in the system's keychain. Set them in the app's settings, or
   from a terminal: `cell secret <app> <name>` asks for the value without showing it, or reads it from another program,
   as in `cell secret notes KEY < key.txt`. The value is never part of the command, where the shell and other programs
@@ -187,6 +188,79 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
 - **`schedules`:** when to call a worker's `scheduled()`. See [On a schedule](#on-a-schedule).
 
 `app.schema.json` describes every field. Point `$schema` at it for completion in an editor.
+
+## What an app may reach
+
+An app's settings show all of this under **Reach**, and the dialog that adds an app shows it first. An update from Git that
+widens any of it asks again.
+
+### Only some sites
+
+`network` is `"public"` when it's left out: any site on the internet, and nothing in the house. `"all"` adds this computer and
+its network, and `"none"` is nothing. Or it's a list:
+
+```json
+"fetcher": { "main": "src/fetcher.ts", "network": ["api.example.com", "*.example.org"] }
+```
+
+- **A name is that site alone,** and one with a star everything below it. Each means https on its usual port, unless it starts
+  with `http://` or ends with a port.
+- **Each step of a redirect is looked up,** so a site in the list can't send the worker on to another.
+- **What isn't in it** gets a 403 with the header `cell-refused`, and a line in the app's log.
+- **`connect()` is refused,** because it names no site. WebSockets work.
+- **Names in the list that lead into the house** go nowhere, as with `public`.
+
+It holds for one worker, and workers can hand things to each other. So **Reach** shows the widest of them first. Native
+programs, in `services` and `jobs`, can do what you can, list or not. A list doesn't hold for a
+[container](#containers), so a worker that has one can't have a list.
+
+### A secret for one site
+
+```json
+"API_KEY": { "secret": { "name": "API_KEY", "for": ["api.example.com"] } }
+```
+
+`env.API_KEY` is then only something that stands in for the secret, and another one at each start. The worker puts it in a header, a
+name and password (`Basic`) or the address as usual, and Cell puts the secret in its place on the way to that site. Anywhere
+else the stand-in goes out as it is. So no package in the app can read the secret, log it or send it away, whatever the worker
+may reach. A body goes out as it is, and so does what `connect()` sends.
+
+Some services want each request signed with the key, and then the worker has to have it. `"seen": true` beside `for` gives it
+that, and then the worker's `network` can list nothing but those sites. If another worker of the app reaches more, or it runs
+native programs, **Reach** says that the key could be handed on.
+
+### Another app
+
+An app offers something to every other app with `shared`:
+
+```json
+"offers": { "content": { "worker": "api", "shared": true } }
+```
+
+Another one binds to it by that app's id, and `env.NEWS.fetch("http://news/items?q=cell")` gets there:
+
+```json
+"NEWS": { "app": "dev.example.news/content" }
+```
+
+- **`x-called-by`** says which app asks. Cell sets it, so nobody can claim another's id.
+- **Under Reach,** both apps show it with a switch. Switched off, it stops at once.
+- **When the other app isn't running,** the answer is a 503 that says so. While it starts, the call waits.
+- **Make two offers** of reading and changing, so that it shows which one an app has.
+
+To hear of something when it happens, follow a [topic](#queues-and-topics) instead.
+
+### One address in the house
+
+```json
+"SEARCH": { "local": "http://localhost:8080" }
+```
+
+`env.SEARCH.fetch()` goes to that program and nowhere else, whatever host is in the request, also with `"network": "none"`.
+It can be on this computer or be one device on its network, such as `http://192.168.1.20:8123` or `http://nas.local`. The
+program sees its own address as the host, since many answer to nothing else. Someone whose program is at another port can change
+the address under **Reach**, and an update leaves that alone. In a container, `localhost` is the container. Cell's own page is
+refused.
 
 ## A folder of files
 
@@ -624,7 +698,11 @@ and with the same bundled code, and prints the commands to try and deploy them. 
   that. With one `image`, `memory` and `cpus` become the smallest instance that has both, and with
   several the code says it in `start()`. `grace` and `fuse` do nothing there: Cloudflare
   gives every container 15 minutes to finish, and lets all of them mount.
-- **Secrets** are Worker secrets with the same names in `env`.
+- **Secrets** are Worker secrets with the same names in `env`. One that's only for some sites is an ordinary one there: the
+  worker sees it. Nor does a list of sites hold.
+- **Another app** is a service binding. Deploy that app first, in the same account.
+- **An address in the house** isn't reached from there. The project says what to add: a service of Workers VPC, through a
+  tunnel.
 - **Buckets** are R2 buckets, with the app's id before their name. Make them before the first deploy: the
   commands to do that are printed too.
 - **Windows and extensions** aren't there: `open()` answers `false` and `list()` is empty.
@@ -733,6 +811,8 @@ npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler 
 - workerd calls its support for Docker one for development. It needs a system with version 2 of cgroups, which all of today's
   have: without it a container doesn't start, as its walls wouldn't hold.
 - An extension and its app call each other with `fetch`. WebSockets and RPC don't cross between them.
+- A secret that's only for one site stays out of the worker, not out of what that site answers. If it repeats the key in a
+  page, the worker can read it there.
 - Anything that an extension's workers can reach themselves, such as the internet, is up to its own
   `app.json`. The manager shows it before installing.
 - A copy of the manager from npm has no examples, so its marketplace starts without a source.

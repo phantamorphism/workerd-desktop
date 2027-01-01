@@ -1,11 +1,11 @@
 //! The apps that Cell knows, and what each one says about itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use cell_host::config::{Access, Added, Extends, FILE, Gives, Network};
+use cell_host::config::{Access, Added, Extends, FILE, Gives, Kept, Network};
 use cell_host::{App, Place, Status};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -25,6 +25,12 @@ pub struct Entry {
     /// Windows that someone moved, and where to. The others go where the settings say.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "known_places")]
     pub places: BTreeMap<String, Place>,
+    /// What someone switched off of what it asks of other apps, as in its bindings: `<app>/<offer>`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub silent: BTreeSet<String>,
+    /// Addresses in the house that someone gave it in place of those in its app.json.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub moved: BTreeMap<String, String>,
     /// How someone wants it to show here.
     #[serde(default, skip_serializing_if = "Display::is_usual", deserialize_with = "Display::known")]
     pub display: Display,
@@ -136,7 +142,7 @@ impl Registry {
                     format!("{} has the same id, {}. Two apps with one id would share their data.", same.dir.display(), app.id)
                 });
             }
-            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), display: Display::default(), git, others: Map::new() });
+            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), silent: BTreeSet::new(), moved: BTreeMap::new(), display: Display::default(), git, others: Map::new() });
             Ok(app.id)
         })
     }
@@ -172,6 +178,15 @@ pub struct Links {
     /// Its topics that other apps can follow, and those of others that it follows, as `<app>/<topic>`.
     topics: Vec<String>,
     follows: Vec<String>,
+    /// What it offers to other apps, and what it asks of them, as `<app>/<offer>`.
+    open_offers: Vec<String>,
+    asks: Vec<String>,
+    /// The widest reach that any of its workers has.
+    network: Network,
+    /// Single addresses in the house that it can reach, as in app.json.
+    addresses: Vec<String>,
+    /// Other sites whose frames its windows can show.
+    frames: Vec<String>,
     /// Whether any of its Durable Objects has a container.
     containers: bool,
     /// Whether it has a picture of its own.
@@ -195,7 +210,11 @@ impl Links {
         let kinds = app.kinds.iter().map(|(id, k)| NewKind { from: format!("{}/{id}", app.id), name: k.name.clone(), about: k.about.clone(), gives: k.gives }).collect();
         let topics = app.shares().map(str::to_owned).collect();
         let follows = app.follows().into_iter().map(|(id, topic)| format!("{id}/{topic}")).collect();
-        Self { containers: !app.containers().is_empty(), topics, follows, uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
+        let asks = app.asks().into_iter().map(|(id, what)| format!("{id}/{what}")).collect();
+        let open_offers = app.open_offers().map(str::to_owned).collect();
+        let addresses = app.addresses().into_iter().map(str::to_owned).collect();
+        let network = Network::widest(app.workers.values().map(|w| &w.network));
+        Self { containers: !app.containers().is_empty(), network, asks, open_offers, addresses, topics, follows, uses, kinds, shares, icon: app.icon.is_some(), frames: app.frames, accepts: app.accepts, extends: app.extends }
     }
 }
 
@@ -238,18 +257,18 @@ pub struct Found {
     windows: bool,
     #[serde(flatten)]
     links: Links,
-    /// The widest network access that any of its workers has.
-    network: Network,
     /// Folders that answer also without being one of its windows.
     public: Vec<String>,
-    /// Other sites whose frames its windows can show.
-    frames: Vec<String>,
     services: Vec<String>,
     /// Whether its containers can mount folders, which makes their walls weaker.
     fuse: bool,
     /// Whether anything on this computer can call it.
     open: bool,
     secrets: Vec<String>,
+    /// Those that only some sites get.
+    keys: Vec<Kept>,
+    /// Those that a worker sees and could hand on to a part of the app that reaches more.
+    loose: Vec<String>,
     /// The extensions that come with it.
     pub brings: Vec<Brought>,
     /// Those of them that can't be used, and why.
@@ -302,7 +321,8 @@ pub fn look(dir: &Path) -> Answer<Found> {
 }
 
 fn found(dir: PathBuf, app: App) -> Found {
-    let has = |n| app.workers.values().any(|w| w.network == n);
+    let mut keys: Vec<Kept> = app.kept().into_iter().map(|(_, k)| k.clone()).collect();
+    keys.dedup();
     Found {
         dir,
         brings: Vec::new(),
@@ -312,9 +332,9 @@ fn found(dir: PathBuf, app: App) -> Found {
         windows: !app.windows.is_empty(),
         id: app.id.clone(),
         name: app.name.clone(),
-        network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
+        loose: app.loose().into_iter().map(str::to_owned).collect(),
+        keys,
         public: app.public.clone(),
-        frames: app.frames.clone(),
         services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
         fuse: app.containers().iter().any(|(_, _, c)| c.fuse),
         open: app.access == Access::Local,
