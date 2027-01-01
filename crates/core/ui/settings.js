@@ -47,7 +47,7 @@ function column() {
     part("Apps", null,
       desktop && field("Where apps open", where, "A window that you move goes on opening where you put it."),
       yesOrNo("resume", "Start the apps that were running when Cell opens"),
-      yesOrNo("updates", "Look once a day for new versions of apps from Git")),
+      yesOrNo("updates", "Look once a day for what's new in Git: versions of apps, and marketplaces")),
     part("Storage", "Every app's Durable Objects, as SQLite files.",
       folder("storage", now.storage, bytes(now.storageBytes),
         button("Move", () => folderForm({

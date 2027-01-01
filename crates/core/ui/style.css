@@ -95,6 +95,7 @@ section > header small { color: var(--ui-faint); font-size: var(--ui-size-small)
 .broken { margin-top: var(--ui-space-3); color: var(--ui-soft) } .broken pre { margin-top: var(--ui-space-2); white-space: pre-wrap; overflow-wrap: anywhere } #shelves > .ui-empty { margin-top: 10vh }
 
 /* ---- Apps from Git ---- */
+.ui-card .from { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .broken.old { margin: 0 0 var(--ui-space-3) }
 .count { flex: none; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--ui-accent); color: var(--ui-on-accent); font-size: 11px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums }
 [data-side=strip] #side .count { position: absolute; inset: 2px 2px auto auto; min-width: 16px; line-height: 16px } .update { flex: none }
 .row.mine { grid-template-columns: 32px minmax(0, 1fr) auto auto; gap: var(--ui-space-3); padding: 10px 0; border-bottom: 1px solid var(--ui-line) } .row.mine ui-avatar { --ui-avatar: 32px } .row.mine b, .ui-dialog .what b { font-weight: var(--ui-weight-strong) } .row.mine > div { overflow-wrap: anywhere }

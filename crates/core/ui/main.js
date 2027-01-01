@@ -150,6 +150,12 @@ const shop = {
     await start(id);
     await select(id);
   },
+  /** There is another source. It's the last one. */
+  sourced: async () => {
+    await market.load();
+    render();
+    $("shelves").lastElementChild?.scrollIntoView();
+  },
   /** Something about the apps from Git is different, such as what version one is. */
   changed: async (id) => {
     await refresh();
@@ -786,12 +792,20 @@ await listen("status", async ({ payload: [id, s] }) => {
   await refreshTab();
   render();
 });
+/** Draws at once, or when the dialog that's open has gone. */
+const whenClear = (draw) => (dialog() ? dialog().addEventListener("close", () => setTimeout(() => whenClear(draw)), { once: true }) : draw());
 /** Apps came, went or changed version, or there is a newer one. */
 await listen("apps", async () => {
   const had = new Map(apps.map((a) => [a.id, a.dir]));
   await refresh();
   for (const a of apps) if (open.has(a.id) && had.get(a.id) !== a.dir) await load(a.id);
-  if (page === "market" && !dialog()) render(); else renderStatus();
+  if (page === "market") whenClear(render); else renderStatus();
+});
+/** A list in Git was looked at again. */
+await listen("market", async () => {
+  if (page !== "market") return;
+  await market.again();
+  whenClear(render);
 });
 await listen("schedules", ({ payload: id }) => id === current && tab === "workers" && renderGoing());
 // A window opened, closed, moved or has a new title.

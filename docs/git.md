@@ -91,6 +91,35 @@ one first, and `cell restore` puts that data back.
 
 Only `https`, `ssh` and this computer's own files work. Where a repository has several apps, Cell asks which one.
 
+## A marketplace
+
+A repository can also be a list of others. Whoever adds it under **Add source** sees its apps in the marketplace, each
+with a button to install it. It needs one file at its top, `market.json`:
+
+```json
+{
+  "name": "Small things",
+  "apps": [
+    { "address": "someone/notes", "name": "Notes", "description": "Keeps notes on this computer." },
+    { "address": "https://github.com/someone/tools#:apps/clock", "name": "Clock" },
+    "#:apps/dice"
+  ]
+}
+```
+
+- **`address`** is any address from the table above. One that starts with `#` is in the same repository as the list. An
+  address alone is enough, and then the app is called what its repository or folder is called.
+- **`name` and `description`** are for finding an app. What it reaches and runs isn't in the list: Cell reads that in the
+  app's own repository, and shows it before anything is installed.
+- **Nothing of a list runs,** and adding or removing one installs and removes nothing. Cell takes only that file from the
+  repository. It can be 1 MB, and name 1000 apps.
+- **Cell looks once a day** for a new list, and keeps the last one for when there's no network. The list has versions in
+  the same way as an app: with version tags, the newest one counts, and otherwise the main branch.
+- **A path on your computer** in someone else's list is left out. So is what Cell can't read, and the marketplace says so.
+
+It's added with the same addresses, so a list can be on a branch or in a folder: `someone/apps#:lists/small`. A private one
+works with the sign-in that Git has, and so do private apps in it.
+
 ## Signing in
 
 Cell runs the Git that's on the computer, and Git signs in as it always does: with what it has in the keychain, with

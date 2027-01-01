@@ -13,6 +13,8 @@ use crate::versions::{Version, newest};
 /// How long a look at a repository can take, and getting one.
 const LOOK: Duration = Duration::from_secs(60);
 const FETCH: Duration = Duration::from_secs(30 * 60);
+/// For a file in which others are listed. Nobody waits for that.
+const LIST: Duration = Duration::from_secs(2 * 60);
 
 /// Where a repository is, and what of it someone wants.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,7 +26,7 @@ pub struct Address {
     pub folder: Option<String>,
     /// What follows `/tree/` in an address from a browser: a branch or a tag, and then a folder. Which part is
     /// which takes a look at the repository, since both can have slashes.
-    tree: Option<String>,
+    pub tree: Option<String>,
 }
 
 const HOW: &str = "Give the address of a Git repository, such as https://github.com/someone/app, git@github.com:someone/app.git or someone/app for one on GitHub";
@@ -305,6 +307,31 @@ pub fn fetch(url: &str, at: &At, to: &Path, cancel: &Cancel) -> Answer<At> {
     }
     let commit = run(&["rev-parse", "HEAD"])?.trim().to_owned();
     Ok(At { commit, ..at.clone() })
+}
+
+/// One file of a repository, from a new folder `to` that goes again. Nothing is checked out, so neither a link nor a
+/// filter in there does anything, and what's over `most` bytes stays where it is if the server can leave it out.
+/// Where there is no such file, it gives back whether there's one named `other` instead, not deep in there.
+pub fn one_file(url: &str, at: &At, to: &Path, file: &str, most: u64, other: &str, cancel: &Cancel) -> Answer<Result<String, bool>> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let run = |args: &[&str]| git(to, args, LIST, cancel, Some(url));
+    run(&["init", "--quiet", "--bare", "--template=", "."])?;
+    run(&["remote", "add", "origin", url])?;
+    let from = if at.tag { format!("refs/tags/{}", at.name) } else { format!("refs/heads/{}", at.name) };
+    run(&["fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules", &format!("--filter=blob:limit={}", most + 1), "origin", &format!("+{from}:refs/heads/list")])?;
+    let all = run(&["ls-tree", "-r", "-z", "--full-tree", "refs/heads/list"])?;
+    // A line is `mode type hash`, a tab and the path.
+    let mut files = all.split('\0').filter_map(|l| l.split_once('\t')).filter(|(what, _)| what.starts_with("100"));
+    let Some((what, _)) = files.clone().find(|(_, path)| *path == file) else {
+        return Ok(Err(files.any(|(_, path)| path.rsplit('/').next() == Some(other) && path.matches('/').count() <= 3)));
+    };
+    let hash = what.rsplit(' ').next().unwrap_or_default();
+    // Asking about one that was left out would get it after all.
+    let left_out = run(&["rev-list", "--objects", "--no-walk", "--missing=print", "refs/heads/list"])?.lines().any(|l| l.strip_prefix('?') == Some(hash));
+    if left_out || run(&["cat-file", "-s", hash])?.trim().parse::<u64>().map_or(true, |size| size > most) {
+        return Err(format!("{file} is over {} MB.", most.div_ceil(1024 * 1024)));
+    }
+    run(&["cat-file", "blob", hash]).map(Ok)
 }
 
 /// The files in a clone that aren't as they were in this commit, and those that are new and not ignored. A new folder

@@ -27,8 +27,8 @@ use crate::{Answer, Core, settings};
 /// How long one build step can take.
 const BUILD: Duration = Duration::from_secs(60 * 60);
 /// How often to look for new versions, and how soon again when that didn't work.
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-const HOUR: Duration = Duration::from_secs(60 * 60);
+pub(crate) const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const HOUR: Duration = Duration::from_secs(60 * 60);
 
 /// Where an app in the list came from.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,7 +71,7 @@ pub struct Before {
 }
 
 /// A clone that someone looks at, and may want.
-struct Stage {
+pub(crate) struct Stage {
     clone: PathBuf,
     address: String,
     follows: Follows,
@@ -146,11 +146,11 @@ pub struct Change {
     changed: Vec<String>,
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()).unwrap_or(0)
 }
 
-fn remove(folder: &Path) -> Answer<()> {
+pub(crate) fn remove(folder: &Path) -> Answer<()> {
     /// Some builds leave folders that nobody may change.
     fn open_up(folder: &Path) {
         let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
@@ -364,7 +364,7 @@ impl Clones {
     }
 
     /// Does something that takes a while and can be cancelled by this name.
-    fn work<T>(&self, name: &str, what: impl FnOnce(&Cancel, Option<Stage>) -> Answer<(T, Option<Stage>)>) -> Answer<T> {
+    pub(crate) fn work<T>(&self, name: &str, what: impl FnOnce(&Cancel, Option<Stage>) -> Answer<(T, Option<Stage>)>) -> Answer<T> {
         let (cancel, stage) = {
             let mut jobs = self.jobs.lock().unwrap();
             let cancel = Arc::new(Cancel::default());
@@ -394,8 +394,13 @@ impl Clones {
         Ok(said)
     }
 
+    /// A new folder for something that's on its way.
+    pub(crate) fn room(&self) -> PathBuf {
+        self.folder.join(".new").join(self.count.fetch_add(1, Ordering::Relaxed).to_string())
+    }
+
     fn fetch(&self, url: &str, at: &At, cancel: &Cancel) -> Answer<(PathBuf, At)> {
-        let clone = self.folder.join(".new").join(self.count.fetch_add(1, Ordering::Relaxed).to_string());
+        let clone = self.room();
         match git::fetch(url, at, &clone, cancel) {
             Ok(at) => Ok((clone, at)),
             Err(e) => {
