@@ -52,6 +52,7 @@ pub(crate) struct Spec {
     pub services: BTreeMap<String, Vec<String>>,
     pub has_objects: bool,
     pub has_buckets: bool,
+    pub has_queues: bool,
     /// For what workerd calls experimental: its R2, and one worker calling another's `scheduled()`.
     pub experimental: bool,
     pub env: BTreeMap<String, String>,
@@ -281,7 +282,7 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
     }
     cmd.arg(&spec.config).arg("--control-fd").arg(CONTROL_FD.to_string());
     cmd.arg("--socket-addr").arg(format!("main=127.0.0.1:{}", spec.port));
-    for (name, _) in [("objects", spec.has_objects), ("buckets", spec.has_buckets)].into_iter().filter(|(_, has)| *has) {
+    for (name, _) in [("objects", spec.has_objects), ("buckets", spec.has_buckets), ("queues", spec.has_queues)].into_iter().filter(|(_, has)| *has) {
         let dir = spec.state.join(name);
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         cmd.arg("--directory-path").arg(format!("{name}={}", dir.display()));

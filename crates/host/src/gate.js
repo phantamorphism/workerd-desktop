@@ -51,6 +51,11 @@ export default {
         return Response.json({ outcome: "exception" });
       }
     }
+    // The host looks after the queues.
+    if (url.pathname.startsWith("/.host/queues/")) {
+      if (!same(req.headers.get("host-session"), session)) return refuse();
+      return env.QUEUES.fetch(new Request(`http://queues${url.pathname.slice(13)}${url.search}`, { method: req.method, body: req.body }));
+    }
     const cookies = req.headers.get("cookie") ?? "";
     if (!env.OPEN && !same(/(?:^|;\s*)host-session=([^;]+)/.exec(cookies)?.[1], session)) return refuse();
     // The app never sees the session.

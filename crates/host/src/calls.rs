@@ -58,11 +58,11 @@ pub(crate) enum Route {
 }
 
 pub(crate) trait Calls: Send + Sync + 'static {
-    fn route(&self, pid: u32, head: &Head) -> Route;
+    fn route(self: &Arc<Self>, pid: u32, head: &Head) -> Route;
     fn window(&self, pid: u32, call: WindowCall) -> Result<Value, String>;
 }
 
-fn handle(s: &Stream, calls: &impl Calls) -> io::Result<()> {
+fn handle(s: &Stream, calls: &Arc<impl Calls>) -> io::Result<()> {
     s.patience(Some(Duration::from_secs(5)))?;
     let Stream::Unix(peer) = s else { return Ok(()) };
     let pid = peer_pid(peer)?;
@@ -96,7 +96,7 @@ pub(crate) fn serve(listener: UnixListener, calls: Arc<impl Calls>) {
         for s in listener.incoming().flatten() {
             let calls = calls.clone();
             thread::spawn(move || {
-                let _ = handle(&Stream::Unix(s), &*calls);
+                let _ = handle(&Stream::Unix(s), &calls);
             });
         }
     });

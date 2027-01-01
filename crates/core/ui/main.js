@@ -3,11 +3,12 @@ import { choose, opened, reopen } from "./choose.js";
 import * as cfg from "./config.js";
 import { $, ask, button, bytes, closeDialog, desktop, field, folderForm, glyph, h, invoke, listen } from "./dom.js";
 import * as market from "./market.js";
+import * as queues from "./queues.js";
 import * as settings from "./settings.js";
 import * as view from "./view.js";
 
 /** The settings of one app. */
-const TABS = { workers: "Workers", windows: "Windows", services: "Services", extensions: "Extensions", secrets: "Secrets", storage: "Storage", logs: "Logs", file: "app.json" };
+const TABS = { workers: "Workers", windows: "Windows", services: "Services", queues: "Queues", extensions: "Extensions", secrets: "Secrets", storage: "Storage", logs: "Logs", file: "app.json" };
 let apps = [], memory = {}, current = null, tab = "workers";
 /** Whether the settings of the current app show, in place of the app. */
 let setup = false;
@@ -33,7 +34,7 @@ const dirty = (doc) => doc.raw !== null ? doc.raw !== doc.base : JSON.stringify(
 
 async function load(id) {
   const old = open.get(id);
-  const doc = { base: "", app: null, raw: null, clean: "", problem: null, notice: old?.notice ?? null, logs: old?.logs ?? [], secrets: {}, typed: old?.typed ?? {}, storage: [], schedules: [] };
+  const doc = { base: "", app: null, raw: null, clean: "", problem: null, notice: old?.notice ?? null, logs: old?.logs ?? [], secrets: {}, typed: old?.typed ?? {}, storage: [], schedules: [], queues: null };
   open.set(id, doc);
   try {
     doc.base = await invoke("read", { id });
@@ -88,6 +89,7 @@ async function refreshTab() {
   try {
     if (tab === "secrets") doc.secrets = await invoke("secrets", { id: current, names: cfg.secrets(doc.app).map((s) => s.name) });
     if (tab === "workers") doc.schedules = await invoke("schedules", { id: current });
+    if (tab === "queues") doc.queues = await invoke("queues", { id: current });
     if (tab === "storage") doc.storage = await invoke("storage", { id: current });
   } catch (e) { doc.notice = String(e); }
 }
@@ -175,6 +177,8 @@ const KINDS = {
   worker: { name: "Worker", says: "Another worker of this app, to send requests to." },
   service: { name: "Service", says: "A program that runs beside the app, from the Services tab." },
   bucket: { name: "Bucket", says: "A place for files. Type a name, like photos, and Cell makes it." },
+  queue: { name: "Queue", says: "Sends messages to a queue from the Queues tab, for a worker to deal with later." },
+  topic: { name: "Topic", says: "Tells everyone who follows a topic from the Queues tab that something happened." },
   secret: { name: "Secret", says: "A password or key. Type its name here, and its value under Secrets." },
   windows: { name: "App windows", says: "Lets the worker open, close and retitle this app's windows." },
   extensions: { name: "Extensions", says: "What extensions add to this app, at a point from the Extensions tab." },
@@ -207,6 +211,8 @@ function bindingRow(app, worker, name, b) {
     worker: () => pick(`${at}/to`, b.worker, Object.keys(app.workers), set, props),
     service: () => pick(`${at}/to`, b.service, Object.keys(app.services ?? {}), set, props),
     bucket: () => input(`${at}/to`, b.bucket, set, props),
+    queue: () => pick(`${at}/to`, b.queue, Object.keys(app.queues ?? {}), set, props),
+    topic: () => pick(`${at}/to`, b.topic, Object.keys(app.topics ?? {}), set, props),
     windows: () => h("span", { class: "dim" }, "This app's own windows"),
     extensions: () => pick(`${at}/to`, b.extensions, app.accepts ?? [], set, props),
     offered: () => input(`${at}/to`, b.offered, set, props),
@@ -221,7 +227,7 @@ function bindingRow(app, worker, name, b) {
     if (!new_) return { [k]: k === "bucket" && had ? had : first[k] };
     return { [new_.gives === "bucket" ? "bucket" : "added"]: { from: k, name: had || "files" } };
   };
-  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", secret: name, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (!cfg.renameKey(a.workers[worker].bindings, name, v)) el.value = name; }, { class: "mono", "aria-label": `Name of binding ${name}` }),
     choose(`${at}/kind`, kind, kinds, (k) => edit((a) => { a.workers[worker].bindings[name] = chosen(k); }), { label: `Kind of ${name}` }),
@@ -305,6 +311,13 @@ function installed(app, id) {
     app.accepts?.length > 0 && button("Find one in the marketplace", () => turnTo("market", "extensions"), { class: "add plain" }));
 }
 
+/** What the page about queues needs of this one. */
+const about = () => ({ id: current, now: open.get(current).queues, apps, act, when, input, pick, edit, remove: removeButton });
+async function renderInside() {
+  await refreshTab();
+  for (const el of document.querySelectorAll(".inside")) el.replaceWith(queues.inside(el.dataset.kind, el.dataset.name, about()));
+}
+
 const views = {
   workers: (app) => [
     h("section", {}, h("div", { class: "grid" },
@@ -347,6 +360,8 @@ const views = {
     button("Add service", () => edit((a) => { const s = (a.services ??= {}); s[cfg.free(s, "service")] = { command: ["./program"] }; })),
     h("p", { class: "hint" }, "A service is a native program that starts with the app and answers HTTP on a Unix socket. Only workers with a binding to it can call it."),
   ],
+
+  queues: (app) => queues.draw(app, about()),
 
   extensions: (app, id) => {
     const workers = Object.keys(app.workers), e = app.extends;
@@ -679,7 +694,7 @@ await listen("status", async ({ payload: [id, s] }) => {
   app.status = s;
   if (id !== current || tab !== "storage") {
     renderStatus();
-    return id === current && tab === "workers" && renderGoing();
+    return id === current && ({ workers: renderGoing, queues: renderInside })[tab]?.();
   }
   await refreshTab();
   render();
@@ -712,6 +727,8 @@ setInterval(async () => {
   memory = await invoke("memory");
   renderMemory();
 }, 3000);
+// A queue changes all the time, so this looks rather than listens.
+setInterval(() => { if (setup && !page && tab === "queues" && running(current) && !held) renderInside(); }, 1500);
 // Someone may have edited the file elsewhere.
 window.addEventListener("focus", async () => {
   const id = current, doc = open.get(id);

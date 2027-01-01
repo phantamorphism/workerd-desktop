@@ -45,6 +45,7 @@ export function renameWorker(app, from, to) {
   }
   for (const [name, worker] of Object.entries(app.offers ?? {})) if (worker === from) app.offers[name] = to;
   for (const a of app.extends?.adds ?? []) if (a.worker === from) a.worker = to;
+  for (const q of Object.values(app.queues ?? {})) if (q.consumer === from) q.consumer = to;
   return true;
 }
 
@@ -60,6 +61,20 @@ export function renameObject(app, worker, from, to) {
 export function renameService(app, from, to) {
   if (!renameKey(app.services, from, to)) return false;
   for (const { b } of bindings(app)) if (b.service === from) b.service = to;
+  return true;
+}
+
+export function renameQueue(app, from, to) {
+  if (!renameKey(app.queues, from, to)) return false;
+  for (const { b } of bindings(app)) if (b.queue === from) b.queue = to;
+  for (const q of Object.values(app.queues)) if (q.deadLetterQueue === from) q.deadLetterQueue = to;
+  return true;
+}
+
+export function renameTopic(app, from, to) {
+  if (!renameKey(app.topics, from, to)) return false;
+  for (const { b } of bindings(app)) if (b.topic === from) b.topic = to;
+  for (const q of Object.values(app.queues ?? {})) if (q.topic === from) q.topic = to;
   return true;
 }
 
@@ -107,9 +122,17 @@ export function tidy(app) {
     drop(w, "path", (v) => v === "/");
     drop(w, "open", (v) => v === true);
   }
+  for (const q of Object.values(app.queues ?? {})) {
+    for (const k of Object.keys(q)) drop(q, k, empty);
+    drop(q, "start", (v) => v === "latest");
+  }
+  for (const t of Object.values(app.topics ?? {})) {
+    drop(t, "keepDays", empty);
+    drop(t, "shared", (v) => !v);
+  }
   if (app.extends) drop(app.extends, "adds", empty);
   for (const a of app.extends?.adds ?? []) drop(a, "info", (v) => v == null || v === "");
-  for (const k of ["services", "windows", "port", "accepts", "offers"]) drop(app, k, empty);
+  for (const k of ["services", "windows", "queues", "topics", "port", "accepts", "offers"]) drop(app, k, empty);
   drop(app, "access", (v) => v === "windows");
   return app;
 }

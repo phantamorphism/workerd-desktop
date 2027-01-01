@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::config::{Access, Added, App, Binding, Bucket, Gives, Network};
 
@@ -91,6 +91,7 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path) -> Result<PathBu
     fs::write(out.join(".extensions.js"), include_str!("../../../packages/sdk/extensions.desktop.js")).map_err(io)?;
     fs::write(out.join(".offered.js"), include_str!("../../../packages/sdk/offered.js")).map_err(io)?;
     fs::write(out.join(".added.js"), include_str!("../../../packages/sdk/added.js")).map_err(io)?;
+    fs::write(out.join(".queues.js"), include_str!("../../../packages/sdk/queues.desktop.js")).map_err(io)?;
     let file = out.join(CONFIG);
     fs::write(&file, config(app)).map_err(io)?;
     Ok(file)
@@ -107,6 +108,16 @@ pub(crate) fn bucket_call(bucket: &str) -> String {
     format!("bucket.{bucket}")
 }
 
+/// The same for a topic that an app shares.
+pub(crate) fn topic_call(topic: &str) -> String {
+    format!("topic.{topic}")
+}
+
+/// What one of the services of Cell's own is told by whoever is bound to it.
+fn with_props(service: &str, props: &Value) -> String {
+    format!("(name = {}, props = (json = {}))", quote(service), quote(&props.to_string()))
+}
+
 fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
     let value = match b {
         Binding::Object(target) => {
@@ -120,9 +131,10 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
                 Bucket::Own(name) => (name, format!("host/bucket/{name}")),
                 Bucket::Added(a) => (&a.name, format!("host/bucket/{}", at(a))),
             };
-            let props = quote(&serde_json::json!({ "bucket": name }).to_string());
-            format!("r2Bucket = (name = {}, props = (json = {props}))", quote(&r2))
+            format!("r2Bucket = {}", with_props(&r2, &json!({ "bucket": name })))
         }
+        Binding::Queue(name) => format!("queue = {}", with_props("host/queues", &json!({ "queue": name }))),
+        Binding::Topic(name) => format!("queue = {}", with_props("host/queues", &json!({ "topic": name }))),
         Binding::Added(a) => format!("service = {}", quote(&format!("host/added/{}", at(a)))),
         Binding::Extensions(point) => {
             format!("service = (name = {}, entrypoint = \"Extensions\")", quote(&format!("host/extensions/{point}")))
@@ -188,6 +200,10 @@ fn config(app: &App) -> String {
     gate.extend(app.callable().iter().map(|w| service(&format!("call/{w}"), &format!("worker/{w}"))));
     gate.extend(app.kinds.values().filter_map(|k| k.bucket.as_ref()).map(|b| service(&format!("call/{}", bucket_call(b)), &format!("host/files/{b}"))));
     gate.extend(app.handlers().iter().map(|w| service(&format!("on/{w}"), &format!("worker/{w}"))));
+    if app.has_queues() {
+        gate.push(service("QUEUES", "host/queues"));
+        gate.extend(app.shares().map(|t| format!("(name = {}, service = {})", quote(&format!("call/{}", topic_call(t))), with_props("host/queues", &json!({ "shared": t })))));
+    }
     // Only with this can one worker call another's scheduled().
     host("gate", ".gate.js", if app.handlers().is_empty() { &[] } else { &["service_binding_extra_handlers"] }, gate);
     let added = app.added();
@@ -202,6 +218,26 @@ fn config(app: &App) -> String {
     }
     for what in app.uses() {
         host(&format!("host/offered/{what}"), ".offered.js", &[], vec![service("HOST", "host"), text("NAME", what)]);
+    }
+    if app.has_queues() {
+        let mut bindings: Vec<_> = app.queues.values().filter_map(|q| q.consumer.as_ref()).collect::<std::collections::BTreeSet<_>>().into_iter().map(|w| service(&format!("on/{w}"), &format!("worker/{w}"))).collect();
+        if app.calls_host() {
+            bindings.push(service("HOST", "host"));
+        }
+        bindings.push(format!("(name = \"QUEUES\", json = {})", quote(&json!(app.queues).to_string())));
+        bindings.push(format!("(name = \"TOPICS\", json = {})", quote(&json!(app.topics).to_string())));
+        bindings.extend(["Queue", "Topic"].map(|class| format!("(name = \"{}\", durableObjectNamespace = \"{class}\")", class.to_uppercase())));
+        // The objects stay in memory: what they wait for is known only there.
+        let spaces = ["Queue", "Topic"].map(|class| format!("(className = \"{class}\", uniqueKey = \"{class}\", enableSql = true, preventEviction = true)"));
+        writeln!(
+            s,
+            "    (name = \"host/queues\", worker = (\n      modules = [(name = \".queues.js\", esModule = embed \".queues.js\")],\n      \
+             compatibilityDate = \"2026-12-01\",\n      compatibilityFlags = [\"service_binding_extra_handlers\"],\n      bindings = {},\n      \
+             durableObjectNamespaces = {},\n      durableObjectStorage = (localDisk = \"queues\"),\n    )),\n    (name = \"queues\", disk = (writable = true)),",
+            list(bindings),
+            list(spaces),
+        )
+        .unwrap();
     }
     if app.calls_host() {
         s += "    (name = \"host\", external = (http = ())),\n";

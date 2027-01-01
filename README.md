@@ -139,7 +139,7 @@ it can reach before it's in.
 
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
   `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports.
-- **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `bucket`, `secret`,
+- **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `bucket`, `queue`, `topic`, `secret`,
   `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can reach nothing it isn't bound to, apart from the public internet, which
   `"network": "none"` turns off.
 - **Secrets:** app.json holds their names. The values are in the system's keychain.
@@ -150,6 +150,8 @@ it can reach before it's in.
 - **`access`:** by default only the app's own windows can call it. `"local"` lets in anything on this
   computer, and whoever `--listen` lets in. `port` fixes the port.
 
+- **`queues` and `topics`:** messages and events that are kept until they're dealt with. See
+  [Queues and topics](#queues-and-topics).
 - **`schedules`:** when to call a worker's `scheduled()`. See [On a schedule](#on-a-schedule).
 
 `app.schema.json` describes every field. Point `$schema` at it for completion in an editor.
@@ -174,6 +176,51 @@ A worker with `schedules` has its `scheduled()` called at those times, as with C
 For one thing at one time, an object's [alarm](https://developers.cloudflare.com/durable-objects/api/alarms/) works
 here too, also when its time came while the app was off. After a computer slept, an alarm can be late by as long as
 it slept. A schedule isn't.
+
+## Queues and topics
+
+A queue takes messages from one worker and hands them to another, with the calls and the `queue()` handler of
+[Cloudflare Queues](https://developers.cloudflare.com/queues/):
+
+```json
+"workers": {
+  "web": { "main": "src/web.ts", "bindings": { "DUE": { "queue": "due" } } },
+  "fetcher": { "main": "src/fetcher.ts" }
+},
+"queues": {
+  "due": { "consumer": "fetcher", "maxConcurrency": 4, "maxRetries": 5, "retryDelay": 60, "deadLetterQueue": "given-up" },
+  "given-up": {}
+}
+```
+
+```ts
+await env.DUE.send({ url }, { delaySeconds: 30 });                 // in web
+async queue(batch, env) { for (const m of batch.messages) ... }    // in fetcher: m.ack(), m.retry(), batch.retryAll()
+```
+
+- **Messages are on disk** from when `send()` answers until the worker is done with them. After a crash, those that
+  were out come again, and that counts as a try.
+- **The settings** are Cloudflare's, and so is what they are when left out: batches of up to 10 that wait 5 seconds to
+  fill, and 3 more tries. Up to 10 batches are out at once. A call has 15 minutes.
+- **A queue without a consumer** keeps what it gets, such as the messages that another one gave up on. The app's
+  settings show under **Queues** what each one holds, with buttons to send those back or to delete them.
+- **Nothing expires here.** On Cloudflare a message is gone after four days.
+
+A topic is a list of events, and any number of queues can follow it:
+
+```json
+"topics": { "found": { "keepDays": 30, "shared": true } },
+"queues": { "index": { "topic": "found", "consumer": "indexer" } }
+```
+
+A binding `{ "topic": "found" }` has the same calls as one to a queue. Each queue that follows gets every event, and has
+its own place, so it catches up after it was off.
+
+- **Events have numbers,** one after the other. `message.id` is that number.
+- **They are kept for 7 days,** or as long as `keepDays` says. A new queue starts with what comes next, or with
+  `"start": "earliest"` at the oldest one that's still there.
+- **Another app can follow a topic** that's `shared`, by the app's id: `"topic": "dev.example.news/found"`. The
+  marketplace shows that before you install it. What's sent while either app is off comes later.
 
 ## From when you log in
 
@@ -316,6 +363,10 @@ and with the same bundled code, and prints the commands to try and deploy them. 
 
 - **Native services** don't run there. A service's `cloudflare` names a worker that takes its place,
   like `examples/notes/src/vault.cloudflare.ts`.
+- **Queues** are Cloudflare's, with the app's id before their name, also in `batch.queue`. Make them before the first
+  deploy, as with buckets.
+- **Topics** become a small Worker that sends each event to the queues that follow it. Nothing is kept there for a
+  queue that comes later, `message.id` isn't a number, and apps can't follow each other's.
 - **Schedules** are Cron Triggers. A run that's missed there stays missed.
 - **Secrets** are Worker secrets with the same names in `env`.
 - **Buckets** are R2 buckets, with the app's id before their name. Make them before the first deploy: the

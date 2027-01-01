@@ -88,7 +88,7 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0 }
 .top > div { flex: 1; min-width: 0 }
 .top h3 { font-size: 15px; line-height: 1.4 }
 .top small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.tabs { display: flex; gap: 2px; margin: 14px 0 0 -8px }
+.tabs { display: flex; flex-wrap: wrap; gap: 2px; margin: 14px 0 0 -8px }
 .tabs button { border: 0; background: none; border-radius: 0; padding: 6px 8px 9px; color: var(--dim); border-bottom: 2px solid transparent }
 .tabs button[aria-selected=true] { color: var(--text); border-color: var(--accent) }
 .body { flex: 1; overflow: auto; padding: 20px 24px 32px }
@@ -135,6 +135,8 @@ dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0 } 
 .row.head { color: var(--dim); font-size: 12px }
 .add { margin-top: 8px }
 .hint + dl { margin-top: 12px }
+.part { font-size: 15px; margin: 8px 0 0 } .part + .hint { margin: 2px 0 16px } button + .part { margin-top: 32px }
+.inside { display: flex; gap: 8px; align-items: center; min-height: 31px; margin: -6px 0 10px } .inside small { min-width: 0 }
 .hint { color: var(--dim); font-size: 12px; margin-top: 8px; max-width: 64ch }
 table { border-collapse: collapse; width: 100% }
 th { text-align: left; font-weight: 400; color: var(--dim); font-size: 12px }
