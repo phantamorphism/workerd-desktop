@@ -107,7 +107,8 @@ try {
   await p.click("Start");
   check("and run, with its native service", await p.sees("2 running", 15000) && await p.inside(() => p.css("textarea, input")) !== null);
   await p.click("css:[data-app='dev.example.chat']");
-  check("the first one is as it was", await p.inside(() => p.sees("from a browser")));
+  // For a moment the other one still shows.
+  check("the first one is as it was", await p.until("Chat", () => p.inside(async () => (await p.text()).includes("from a browser"))));
   await p.tab("workers");
   await p.click("Add binding to web");
   await p.fill("[data-key='web/b/NEW/to']", "hello");
