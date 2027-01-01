@@ -25,6 +25,7 @@ export async function load(show = "all") {
 export const called = (a) => a.info?.name ?? a.info?.title ?? a.worker;
 const list = (l) => l.join(", ");
 
+const nameOf = (id) => all().find((y) => y.id === id)?.name ?? id;
 /** What it adds and what it can reach. `app` is the one it extends, if that's known. */
 export function facts(x, app) {
   const adds = {};
@@ -35,6 +36,7 @@ export function facts(x, app) {
     x.shares.length > 0 && [h("dt", {}, "Shares"), h("dd", {}, `${list(x.shares.map((s) => s.name))}, with every app that uses the same name in ${list([...new Set(x.shares.map((s) => all().flatMap((y) => y.kinds).find((k) => k.from === s.from)?.name ?? s.from))])}`)],
     Object.entries(adds).map(([p, l]) => [h("dt", {}, `Adds ${p}`), h("dd", {}, list(l) + refused(p))]),
     x.extends && [h("dt", {}, "Can call"), h("dd", {}, x.uses.length ? `${list(x.uses)} from ${app?.name ?? x.extends.app}` : "Nothing in the app")],
+    x.follows.length > 0 && [h("dt", {}, "Follows"), h("dd", {}, list(x.follows.map((f) => { const [id, topic] = f.split("/"); return `${topic} from ${nameOf(id)}`; })) + ". It gets every event there")],
     h("dt", {}, "Network"), h("dd", {}, { public: "The public internet", all: "The internet and your local network", none: "None" }[x.network]),
     x.secrets.length > 0 && [h("dt", {}, "Asks for"), h("dd", {}, `Secrets: ${list(x.secrets)}`)],
     x.services.length > 0 && [h("dt", {}, "Runs"), h("dd", { class: "bad" }, `${list(x.services)}. A native program can do anything that you can on this computer.`)]);

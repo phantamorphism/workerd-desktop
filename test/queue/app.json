@@ -1,0 +1,31 @@
+{
+  "id": "dev.example.queue",
+  "name": "Queue",
+  "compatibilityDate": "2026-12-01",
+  "entry": "web",
+  "workers": {
+    "web": {
+      "main": "src/web.js",
+      "objects": { "Log": {} },
+      "bindings": {
+        "LOG": { "object": "Log" },
+        "MAIN": { "queue": "main" },
+        "SLOW": { "queue": "slow" },
+        "FOUND": { "topic": "found" }
+      }
+    },
+    "eater": { "main": "src/eater.js", "bindings": { "LOG": { "object": "web.Log" } } }
+  },
+  "queues": {
+    "main": { "consumer": "eater", "maxBatchSize": 3, "maxBatchTimeout": 1, "maxRetries": 2, "deadLetterQueue": "lost" },
+    "lost": { "consumer": "eater", "maxBatchTimeout": 0 },
+    "slow": { "consumer": "eater", "maxBatchSize": 1, "maxConcurrency": 2 },
+    "index": { "topic": "found", "consumer": "eater", "maxBatchTimeout": 0 },
+    "notify": { "topic": "found", "consumer": "eater", "maxBatchSize": 2, "maxBatchTimeout": 0, "maxConcurrency": 1 }
+  },
+  "topics": {
+    "found": { "shared": true }
+  },
+  "windows": { "main": {} },
+  "access": "local"
+}

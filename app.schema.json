@@ -86,10 +86,24 @@
       "maximum": 65535,
       "minimum": 0
     },
+    "queues": {
+      "description": "Messages that wait on disk until a worker has dealt with them.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Queue"
+      }
+    },
     "services": {
       "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/Service"
+      }
+    },
+    "topics": {
+      "description": "Lists of events, for any number of queues to follow.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Topic"
       }
     },
     "version": {
@@ -227,6 +241,32 @@
           "additionalProperties": false,
           "required": [
             "bucket"
+          ]
+        },
+        {
+          "description": "A queue of this app, to send to.",
+          "type": "object",
+          "properties": {
+            "queue": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "queue"
+          ]
+        },
+        {
+          "description": "A topic of this app, to send to. A worker sees the same as with a queue.",
+          "type": "object",
+          "properties": {
+            "topic": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "topic"
           ]
         },
         {
@@ -434,6 +474,83 @@
       },
       "additionalProperties": false
     },
+    "Queue": {
+      "description": "A queue. Its settings are Cloudflare's, and so is what they are when left out.",
+      "type": "object",
+      "properties": {
+        "consumer": {
+          "description": "The worker whose `queue()` gets the messages. Without one they wait here, for example those that another\nqueue gave up on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deadLetterQueue": {
+          "description": "The queue for messages that failed every time. Without one they are dropped.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "maxBatchSize": {
+          "description": "The most messages in one call of `queue()`, up to 100. 10 if left out.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "maxBatchTimeout": {
+          "description": "How many seconds a message waits for others to fill the batch, up to 60. 5 if left out.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "maxConcurrency": {
+          "description": "How many batches can be out at once, up to 250. 10 if left out.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "maxRetries": {
+          "description": "How many times a message is tried again after it failed, up to 100. 3 if left out.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "retryDelay": {
+          "description": "How many seconds to wait before that.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "start": {
+          "description": "Where in the topic it starts, the first time.",
+          "$ref": "#/$defs/Start"
+        },
+        "topic": {
+          "description": "Follows a topic: every event in it goes into this queue as well. A topic of this app by its name, or one that\nanother app shares, like `dev.example.news/found`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "Schedule": {
       "type": "object",
       "properties": {
@@ -478,6 +595,40 @@
       "required": [
         "command"
       ]
+    },
+    "Start": {
+      "oneOf": [
+        {
+          "description": "What's sent from then on.",
+          "type": "string",
+          "const": "latest"
+        },
+        {
+          "description": "Everything that the topic still has.",
+          "type": "string",
+          "const": "earliest"
+        }
+      ]
+    },
+    "Topic": {
+      "description": "A list of events on disk, each with a number.",
+      "type": "object",
+      "properties": {
+        "keepDays": {
+          "description": "How many days an event is kept, for queues that were off or are new. 7 if left out.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "shared": {
+          "description": "Lets other apps follow it.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     },
     "Window": {
       "type": "object",

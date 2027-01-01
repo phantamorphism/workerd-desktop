@@ -270,7 +270,7 @@ impl Inner {
         to.write_all(line.as_bytes()).map_err(|e| format!("the supervisor has gone: {e}"))
     }
 
-    fn listening(&self, id: &str, port: u16) {
+    fn listening(self: &Arc<Self>, id: &str, port: u16) {
         let (pid, token) = {
             let mut apps = self.apps();
             let app = apps.entry(id.to_owned()).or_default();
@@ -298,6 +298,54 @@ impl Inner {
         }
         self.set(id, Status::Running { pid, port });
         self.look();
+        self.wake_queues(id, None);
+        // Those that follow its topics may have been waiting for it.
+        self.published(id, None);
+    }
+
+    /// An app's port and session, while it runs.
+    fn way_to(&self, id: &str) -> Option<(u16, String)> {
+        match self.apps().get(id) {
+            Some(Running { status: Some(Status::Running { port, .. }), session: Some(session), .. }) => Some((*port, session.clone())),
+            _ => None,
+        }
+    }
+
+    /// Asks the part of an app that has its queues.
+    fn ask_queues(&self, id: &str, what: &str) -> Result<Value, String> {
+        let (port, session) = self.way_to(id).ok_or("start the app first")?;
+        match get(port, &format!("/.host/queues/{what}"), &session, Duration::from_secs(30)) {
+            Ok((200, said)) => serde_json::from_str(&said).map_err(|e| e.to_string()),
+            Ok((_, why)) => Err(why),
+            Err(e) => Err(format!("its queues don't answer: {e}")),
+        }
+    }
+
+    /// Has an app's queues look at what's due: all of them, or those that follow a topic of another app.
+    fn wake_queues(self: &Arc<Self>, id: &str, topic: Option<String>) {
+        if self.apps().get(id).and_then(|a| a.app.clone()).is_none_or(|app| app.queues.is_empty()) {
+            return;
+        }
+        let (inner, id) = (self.clone(), id.to_owned());
+        thread::spawn(move || {
+            let what = topic.map_or("wake".into(), |t| format!("wake?topic={}", encode(&t)));
+            // An app that stopped meanwhile looks when it starts.
+            if let Err(e) = inner.ask_queues(&id, &what)
+                && inner.way_to(&id).is_some()
+            {
+                inner.log(&id, "host", e);
+            }
+        });
+    }
+
+    /// Tells every app that follows a topic of this one that there may be something new. With no topic, any of them.
+    fn published(self: &Arc<Self>, by: &str, topic: Option<&str>) {
+        let apps: Vec<_> = self.apps().values().filter(|a| matches!(a.status, Some(Status::Running { .. }))).filter_map(|a| a.app.clone()).collect();
+        for app in apps {
+            for (_, name) in app.follows().into_iter().filter(|(id, name)| *id == by && topic.is_none_or(|t| t == *name)) {
+                self.wake_queues(&app.id, Some(format!("{by}/{name}")));
+            }
+        }
     }
 
     fn look(&self) {
@@ -307,8 +355,15 @@ impl Inner {
 
     /// Starts what the clock says, until the host closes.
     fn watch_clock(self: &Arc<Self>) {
+        let mut last = (clock::now(), Instant::now());
         while !self.closing.load(Ordering::SeqCst) {
             let now = clock::now();
+            // More time went by than this program saw: the computer slept, and timers in the apps are behind.
+            if now - last.0 > last.1.elapsed().as_millis() as i64 + 2000 {
+                let up: Vec<_> = self.apps().keys().cloned().collect();
+                up.iter().for_each(|id| self.wake_queues(id, None));
+            }
+            last = (now, Instant::now());
             let (runs, wake) = self.clock.due(now);
             for run in runs {
                 self.carry_out(run);
@@ -339,10 +394,7 @@ impl Inner {
 
     /// Why a run failed, if it did, and whether the worker lets it be tried again.
     fn scheduled(&self, run: &Run) -> (Option<String>, bool) {
-        let to = match self.apps().get(&run.app) {
-            Some(Running { status: Some(Status::Running { port, .. }), session: Some(session), .. }) => (*port, session.clone()),
-            _ => return (Some("the app isn't running".into()), true),
-        };
+        let Some(to) = self.way_to(&run.app) else { return (Some("the app isn't running".into()), true) };
         let path = format!("/.host/scheduled?worker={}&cron={}&time={}", run.worker, encode(&run.cron), run.scheduled);
         match get(to.0, &path, &to.1, RUN) {
             Ok((200, said)) => {
@@ -414,15 +466,15 @@ impl Inner {
     }
 
     fn pass_on(&self, to: &str, worker: &str, path: &str, by: &str) -> Route {
-        match self.apps().get(to) {
-            Some(Running { status: Some(Status::Running { port, .. }), session: Some(session), .. }) => Route::Forward {
-                port: *port,
-                session: session.clone(),
+        match self.way_to(to) {
+            Some((port, session)) => Route::Forward {
+                port,
+                session,
                 worker: worker.to_owned(),
                 path: if path.starts_with('/') { path.to_owned() } else { format!("/{path}") },
                 by: by.to_owned(),
             },
-            _ => Route::Refuse(503, format!("{to} isn't running")),
+            None => Route::Refuse(503, format!("{to} isn't running")),
         }
     }
 
@@ -549,7 +601,8 @@ impl Inner {
             services,
             has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
             has_buckets: !app.buckets().is_empty(),
-            experimental: !app.buckets().is_empty() || !app.handlers().is_empty() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
+            has_queues: app.has_queues(),
+            experimental: !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
             env: vars,
         })
     }
@@ -603,7 +656,7 @@ impl Inner {
 }
 
 impl calls::Calls for Inner {
-    fn route(&self, pid: u32, head: &http::Head) -> Route {
+    fn route(self: &Arc<Self>, pid: u32, head: &http::Head) -> Route {
         let Some(app) = self.caller(pid) else {
             return Route::Refuse(403, "this process isn't a running app".into());
         };
@@ -644,6 +697,26 @@ impl calls::Calls for Inner {
                 let mut parts = rest.splitn(3, '/');
                 let (kind, what, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
                 self.added(&app, &format!("{name}/{kind}"), what, path)
+            }
+            // An app follows only the topics in its own app.json, and only those that are shared.
+            ("topics", Some(rest)) => {
+                let (topic, query) = rest.split_once('?').unwrap_or((rest, ""));
+                if !app.follows().contains(&(name, topic)) {
+                    return Route::Refuse(403, format!("{} doesn't follow {name}/{topic}", app.id));
+                }
+                // It may be starting with the manager.
+                self.wait(name, START, |s| *s != Status::Starting);
+                let Some(by) = self.way_to(name).and_then(|_| self.apps().get(name)?.app.clone()) else {
+                    return Route::Refuse(503, format!("{name} isn't running"));
+                };
+                if !by.shares().any(|t| t == topic) {
+                    return Route::Refuse(403, format!("{name} doesn't share a topic called {topic}"));
+                }
+                self.pass_on(name, &build::topic_call(topic), &format!("/?{query}"), &app.id)
+            }
+            ("published", None) => {
+                self.published(&app.id, Some(name));
+                Route::Json(Value::Null)
             }
             _ => Route::Refuse(404, "no such call".into()),
         }
@@ -745,6 +818,24 @@ impl Host {
         let run = self.inner.clock.by_hand(id, worker, cron, clock::now())?;
         self.inner.carry_out(run);
         Ok(())
+    }
+
+    /// What's in each of an app's queues and topics. Nothing while it's stopped.
+    pub fn queues(&self, id: &str) -> Result<Value, String> {
+        match self.app(id) {
+            Some(app) if app.has_queues() && self.inner.way_to(id).is_some() => self.inner.ask_queues(id, "state"),
+            _ => Ok(Value::Null),
+        }
+    }
+
+    /// Gives the messages that were given up on back to the queues they came from. Says how many.
+    pub fn send_back(&self, id: &str, queue: &str) -> Result<Value, String> {
+        self.inner.ask_queues(id, &format!("back?queue={}", encode(queue)))
+    }
+
+    /// Deletes what waits in a queue. Says how many that were.
+    pub fn empty_queue(&self, id: &str, queue: &str) -> Result<Value, String> {
+        self.inner.ask_queues(id, &format!("empty?queue={}", encode(queue)))
     }
 
     pub fn status(&self, id: &str) -> Status {
