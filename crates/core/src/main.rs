@@ -272,6 +272,14 @@ fn status() -> Answer<()> {
             why.lines().for_each(|line| println!("      {}", plain(line)));
         }
     }
+    let kept: Vec<Value> = core.ask("kept", json!({})).unwrap_or_default();
+    if !kept.is_empty() {
+        println!("  Containers that stay up by themselves:");
+        for it in &kept {
+            let word = |what: &str| plain(it[what].as_str().unwrap_or_default());
+            println!("    {} of {}, from {}", word("service"), word("app"), word("image"));
+        }
+    }
     Ok(())
 }
 

@@ -224,3 +224,7 @@ what runs on it, its network or another container, and none of those can reach i
 goes through the worker, if the worker says so; the app starts without Docker, says what's missing and goes on by itself
 once it's there; nothing is left running after a stop, a quit or a crash; one that's asked to stop has the time it was
 given to finish; and a new version's images are built while the old one runs. Tested on Linux.
+
+An app or an extension also runs containers beside it, as services: a database keeps its data over a stop, a crash and a restore;
+one that's kept stays up, is found again and shows wherever it can be stopped; what each gets is shown before the app is added;
+and removing the app leaves none, and its folders only if someone wants them.

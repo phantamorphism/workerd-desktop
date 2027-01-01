@@ -22,7 +22,7 @@
     "test:docker": "node test/docker.mjs",
     "test:package": "npm run build && test/ui.sh test/package.mjs",
     "test:npm": "npm run npm && test/ui.sh test/npm.mjs",
-    "test:containers": "npm run build && node test/containers.mjs && node test/agent.mjs && node test/containers-page.mjs",
+    "test:containers": "npm run build && node test/containers.mjs && node test/agent.mjs && node test/containers-page.mjs && node test/standing.mjs && node test/standing-page.mjs",
     "test:cloudflare": "npm run build && node test/cloudflare.mjs",
     "schema": "UPDATE_SCHEMA=1 cargo test -p cell-host the_schema_file_is_current"
   },

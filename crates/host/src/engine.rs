@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, BufReader, Read, Write};
-use std::net::{Ipv4Addr, Shutdown};
+use std::net::{Ipv4Addr, Shutdown, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,10 +21,14 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::config::{App, Container, ImageOf, Network};
+use crate::config::{App, Container, ImageOf, Network, Source};
 use crate::http::Head;
 use crate::random_hex;
 use crate::tend::{Cancel, Errand};
+
+mod standing;
+use standing::Service;
+pub use standing::{Beside, Kept, volumes};
 
 /// What workerd runs beside each container, to carry its traffic. The same one as Wrangler 4.177.
 pub(crate) const SIDECAR: &str =
@@ -57,6 +61,8 @@ const AGAIN: Duration = Duration::from_secs(3);
 pub struct Gate {
     pub socket: PathBuf,
     pub session: String,
+    /// Where workerd finds each of the app's own containers that has a port.
+    pub doors: BTreeMap<String, PathBuf>,
 }
 
 fn repository(app: &str) -> String {
@@ -65,6 +71,8 @@ fn repository(app: &str) -> String {
 
 /// The name of an app's image. Classes can be in capitals, and only what's after the colon can be too.
 pub(crate) fn tag(app: &str, worker: &str, class: &str, image: Option<&str>) -> String {
+    // A service's, which has no worker. No worker is called this.
+    let worker = if worker.is_empty() { "service." } else { worker };
     format!("{}:{worker}.{}{}", repository(app), class.replace('$', "-"), image.map_or(String::new(), |i| format!(".{i}")))
 }
 
@@ -264,6 +272,8 @@ pub struct Shown {
     /// What keeps the app from having its containers, in words.
     pub trouble: Option<String>,
     pub images: Vec<Image>,
+    /// The app's own, that run beside it.
+    pub beside: Vec<Beside>,
     pub running: Vec<Box>,
     pub saved: Vec<Box>,
     /// Until when its containers can finish what they do, in milliseconds since 1970, once the app is told to stop.
@@ -300,6 +310,12 @@ struct Run {
     finishing: Mutex<Option<i64>>,
     /// Someone doesn't want to wait for that.
     hurry: AtomicBool,
+    /// The app's own containers, by the names of their services.
+    beside: BTreeMap<String, Service>,
+    /// Where calls for those come in.
+    doors: Mutex<Vec<PathBuf>>,
+    /// Who has this makes the network that they share.
+    network: Mutex<()>,
 }
 
 impl Run {
@@ -334,17 +350,19 @@ impl Engine {
         })
     }
 
-    /// Makes an app's gate, and its images in the background.
-    pub fn open(self: &Arc<Self>, app: &App, dir: &Path, within: Option<&Path>) -> Result<Gate, String> {
+    /// Makes an app's gate, and its images and its own containers in the background. `secrets` are those that the
+    /// containers need, as far as they're set.
+    pub fn open(self: &Arc<Self>, app: &App, dir: &Path, within: Option<&Path>, secrets: &BTreeMap<String, String>) -> Result<Gate, String> {
         let name = random_hex()?[..12].to_owned();
         let socket = self.sockets.join(format!("c-{name}.sock"));
         let listener = UnixListener::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
         // workerd takes up what runs under the name that it's given.
         let (session, noted) = self.orphans.lock().unwrap().remove(&app.id).unwrap_or_else(|| (format!("cell-{name}"), Vec::new()));
-        let pieces = app.images().iter().map(|i| tag(&app.id, i.worker, i.class, i.name)).chain([SIDECAR.to_owned()]).map(|t| (t, Piece::default())).collect();
+        let pieces = app.images().iter().map(|i| tag(&app.id, i.worker, i.class, i.name)).chain(standing::images(app)).chain([SIDECAR.to_owned()]).map(|t| (t, Piece::default())).collect();
         let run = Arc::new(Run {
             app: app.clone(), dir: dir.to_owned(), within: within.map(Path::to_owned), pieces,
-            gate: Gate { socket: socket.clone(), session: session.clone() },
+            gate: Gate { socket: socket.clone(), session: session.clone(), doors: BTreeMap::new() },
+            beside: app.standing().into_iter().map(|(name, s)| (name.to_owned(), Service::new(s, secrets))).collect(), network: Mutex::default(), doors: Mutex::default(),
             state: self.state.clone(), over: false.into(),
             noted: noted.into(), making: Mutex::default(), changed: Condvar::new(), told: Mutex::default(),
             finishing: Mutex::default(), hurry: false.into(),
@@ -360,9 +378,11 @@ impl Engine {
                 thread::spawn(move || engine.pass(from, &run));
             }
         });
+        let doors = self.stand_up(&run, &name)?;
+        run.doors.lock().unwrap().extend(doors.values().cloned());
         let engine = self.clone();
         thread::spawn(move || engine.make_ready(&run));
-        Ok(Gate { socket, session })
+        Ok(Gate { socket, session, doors })
     }
 
     /// Ends an app's part in this. What it left is cleared up in the background, and `close` waits for that.
@@ -399,9 +419,12 @@ impl Engine {
         run.pieces.values().for_each(|p| p.cancel.cancel());
         drop(run.making.lock().unwrap());
         run.changed.notify_all();
-        // Wakes the thread that waits for the next one.
-        let _ = UnixStream::connect(&run.gate.socket);
-        let _ = fs::remove_file(&run.gate.socket);
+        run.beside.values().for_each(|s| s.wake());
+        // Wakes the threads that wait for the next one.
+        for door in [&run.gate.socket].into_iter().chain(&*run.doors.lock().unwrap()) {
+            let _ = UnixStream::connect(door);
+            let _ = fs::remove_file(door);
+        }
         Some(run)
     }
 
@@ -452,11 +475,15 @@ impl Engine {
     /// Builds an app's images before it starts, for example while the version before it still runs. Without an engine
     /// there's nothing to do yet.
     pub fn build(&self, app: &App, dir: &Path, within: Option<&Path>, cancel: &Cancel, heard: &dyn Fn(&str)) -> Result<(), String> {
-        if app.images().is_empty() {
+        if !app.has_containers() {
             return Ok(());
         }
         match self.docker() {
-            Ok(docker) => app.images().iter().try_for_each(|i| docker.build(app, i, dir, within, cancel, heard).map(drop)),
+            Ok(docker) => {
+                app.images().iter().try_for_each(|i| docker.build(app, i, dir, within, cancel, heard).map(drop))?;
+                let named = app.standing().into_iter().filter_map(|(_, s)| match &s.image { Source::Name(name) => Some(name), Source::Build(_) => None });
+                named.filter(|name| docker.image(name).is_none()).try_for_each(|name| docker.run(&["pull", name], cancel, heard).map_err(|e| format!("The image {name} can't be fetched.\n{e}")))
+            }
             Err(why) => {
                 heard(&format!("Its images are built later. {why}"));
                 Ok(())
@@ -482,6 +509,9 @@ impl Engine {
         *known = Some(found.clone());
         drop(known);
         self.clear_up_old();
+        if self.state.join(NOTES).exists() {
+            self.clear_up_kept(&found);
+        }
         Ok(found)
     }
 
@@ -576,8 +606,9 @@ impl Engine {
             }
             None => docker.image(tag).map(Ok).unwrap_or_else(|| {
                 heard("");
-                docker.run(&["pull", "--quiet", tag], &piece.cancel, &|_| {}).map_err(|e| format!("The image that carries what containers send and get can't be fetched.\n{e}"))?;
-                docker.image(tag).ok_or_else(|| "it isn't there after it was fetched".into())
+                let called = if tag == SIDECAR { "The image that carries what containers send and get" } else { &format!("The image {tag}") };
+                docker.run(&["pull", tag], &piece.cancel, &heard).map_err(|e| format!("{called} can't be fetched.\n{e}"))?;
+                docker.image(tag).ok_or_else(|| format!("{called} isn't there after it was fetched"))
             }),
         };
         match made {
@@ -628,8 +659,9 @@ impl Engine {
         let images = images.collect();
         let finishing = run.as_ref().and_then(|r| *r.finishing.lock().unwrap());
         let trouble = docker.as_ref().err().cloned().or_else(|| failed(run.as_ref()?));
+        let beside = self.show_beside(app, run.as_deref(), docker.as_ref().ok());
         let (running, saved) = docker.as_ref().map_or_else(|_| Default::default(), |d| (boxes(d, run.as_ref().map(|r| r.gate.session.as_str())), saved(d, &app.id)));
-        Shown { engine: docker.ok().map(|d| called(&d.socket)), trouble, images, running, saved, finishing }
+        Shown { engine: docker.ok().map(|d| called(&d.socket)), trouble, images, beside, running, saved, finishing }
     }
 
     /// Deletes what one of an app's containers was saved as.
@@ -662,7 +694,7 @@ fn failed(run: &Run) -> Option<String> {
     run.pieces.values().find_map(|p| match &*p.built.lock().unwrap() {
         Some(Built::Failed { reason }) => Some(reason.clone()),
         _ => None,
-    })
+    }).or_else(|| run.beside.values().find_map(Service::failed))
 }
 
 /// An app's containers that run now.
@@ -766,7 +798,7 @@ impl Engine {
         let _ = io::copy(&mut answer, &mut back);
         drop(making);
         if let Some(name) = sidecar {
-            let _ = self.walls(run, &docker, &name);
+            let _ = self.walls(run, &docker, &name, "the worker");
         }
         let _ = back.shutdown(Shutdown::Both);
         let _ = up.join();
@@ -806,11 +838,11 @@ impl Engine {
         }
         settings["Labels"][CLASS] = format!("{worker}.{class}").into();
         limit(settings, spec);
-        self.walls(run, &self.docker()?, &format!("{name}-proxy"))
+        self.walls(run, &self.docker()?, &format!("{name}-proxy"), "the worker")
     }
 
     /// Waits until the walls around an app's container are up. Without them it doesn't start.
-    fn walls(&self, run: &Run, docker: &Docker, sidecar: &str) -> Result<(), String> {
+    fn walls(&self, run: &Run, docker: &Docker, sidecar: &str, whose: &str) -> Result<(), String> {
         let end = Instant::now() + PATIENCE;
         while Instant::now() < end && !run.is_over() {
             let said = call(&docker.socket, "GET", &format!("/containers/{sidecar}/logs?stdout=true&stderr=true"));
@@ -820,7 +852,7 @@ impl Engine {
             let now = docker.get(&format!("/containers/{sidecar}/json"))?;
             if now["State"]["Running"] != true && now["State"]["ExitCode"] == NO_WALLS {
                 let why = said.ok().and_then(|(_, text)| text.split("no walls: ").nth(1).map(|t| t.trim().to_owned())).unwrap_or_default();
-                let why = format!("Its containers could get to this computer and its network, because Docker here can't keep them in: {why}. So they don't start. To allow it, set \"network\" to \"all\" for the worker.");
+                let why = format!("Its containers could get to this computer and its network, because Docker here can't keep them in: {why}. So they don't start. To allow it, set \"network\" to \"all\" for {whose}.");
                 self.tell(run, &why);
                 return Err(why);
             }
@@ -972,11 +1004,24 @@ fn sweep(engine: &Path, session: &str) -> io::Result<()> {
         return Err(io::Error::other(body));
     }
     let all: Value = serde_json::from_str(&body)?;
+    // An app's own containers end first, since what they have may need it, and the others after them.
+    thread::scope(|scope| {
+        for c in all.as_array().into_iter().flatten() {
+            if let Some(grace) = c["Labels"][standing::GRACE].as_str().and_then(|s| s.parse().ok()) {
+                let path = format!("/containers/{}/stop?t={grace}", c["Id"].as_str().unwrap_or_default());
+                scope.spawn(move || ask(engine, "POST", &path, Some(Duration::from_secs(grace) + PATIENCE)));
+            }
+        }
+    });
     let delete = |c: &Value| matches!(call(engine, "DELETE", &format!("/containers/{}?force=1&v=1", c["Id"].as_str().unwrap_or_default())), Ok((200..=299 | 404, _)));
     let gone = thread::scope(|scope| {
         let each: Vec<_> = all.as_array().into_iter().flatten().map(|c| scope.spawn(move || delete(c))).collect();
         each.into_iter().fold(true, |all, one| one.join().unwrap_or(false) && all)
     });
+    let (_, nets) = call(engine, "GET", &format!("/networks?filters={filters}"))?;
+    for net in serde_json::from_str::<Value>(&nets)?.as_array().into_iter().flatten() {
+        let _ = call(engine, "DELETE", &format!("/networks/{}", net["Id"].as_str().unwrap_or_default()));
+    }
     if gone { Ok(()) } else { Err(io::Error::other("some are left")) }
 }
 
@@ -990,16 +1035,20 @@ fn call(socket: &Path, method: &str, path: &str) -> io::Result<(u16, String)> {
 }
 
 fn ask(socket: &Path, method: &str, path: &str, patience: Option<Duration>) -> io::Result<(u16, String)> {
+    send(socket, method, path, "", patience).map(|(status, body)| (status, String::from_utf8_lossy(&body).into_owned()))
+}
+
+fn send(socket: &Path, method: &str, path: &str, body: &str, patience: Option<Duration>) -> io::Result<(u16, Vec<u8>)> {
     let mut s = UnixStream::connect(socket)?;
     s.set_read_timeout(patience)?;
     s.set_write_timeout(patience)?;
-    write!(s, "{method} {path} HTTP/1.0\r\nHost: engine\r\nContent-Length: 0\r\n\r\n")?;
+    write!(s, "{method} {path} HTTP/1.0\r\nHost: engine\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
     // What a container says can be anything.
     let mut answer = Vec::new();
     s.read_to_end(&mut answer)?;
-    let answer = String::from_utf8_lossy(&answer);
-    let status = answer.split(' ').nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::other("not HTTP"))?;
-    Ok((status, answer.split_once("\r\n\r\n").map_or("", |(_, body)| body).to_owned()))
+    let end = answer.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| io::Error::other("not HTTP"))?;
+    let status = String::from_utf8_lossy(&answer[..end]).split(' ').nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::other("not HTTP"))?;
+    Ok((status, answer.split_off(end + 4)))
 }
 
 #[cfg(test)]
