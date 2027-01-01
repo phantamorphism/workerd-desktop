@@ -4,7 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { shot, typeInto, windowNamed, x } from "./driver.mjs";
-import { buckets, check, finish, gone, queues, sleep, temp, tree } from "./lib.mjs";
+import { buckets, check, finish, gone, queues, site, sleep, temp, tree } from "./lib.mjs";
 
 const make = (dir) => /^Made (.+)$/m.exec(execFileSync("node", ["scripts/package.mjs", dir], { stdio: ["ignore", "pipe", "ignore"] }).toString())[1];
 const made = make("examples/notes");
@@ -71,6 +71,17 @@ try {
   const origin = `http://127.0.0.1:${readFileSync(join(process.env.XDG_DATA_HOME, at), "utf8")}`, got = await queues((path, opts) => fetch(origin + path, opts)), right = JSON.parse(readFileSync("test/queue/expected.json"));
   const not = Object.keys(right).filter((k) => JSON.stringify(got[k]) !== JSON.stringify(right[k]));
   check("and they work as on Cloudflare", not.length === 0, not.join());
+
+  // And one with folders of files.
+  p.kill();
+  await p.exited;
+  execFileSync("dpkg-deb", ["-x", make("test/site"), root]);
+  p = start("site");
+  check("a published app with files of its own opens", (await windowNamed("Files", 15000)) !== null || (await windowNamed("Site", 1000)) !== null, p.log);
+  const file = readdirSync(process.env.XDG_DATA_HOME, { recursive: true }).map(String).find((f) => /dev\.example\.site\/port$/.test(f));
+  const served = await site(`http://127.0.0.1:${readFileSync(join(process.env.XDG_DATA_HOME, file), "utf8")}`), want = JSON.parse(readFileSync("test/site/expected.json"));
+  const differs = Object.keys(want).filter((k) => JSON.stringify(served[k]) !== JSON.stringify(want[k]));
+  check("and it serves them as on Cloudflare", differs.length === 0, differs.join());
 } catch (e) {
   check("the test ran to its end", false, e.stack);
 }

@@ -1,0 +1,140 @@
+{
+ "/": [
+  200,
+  "text/html; charset=utf-8",
+  null,
+  null,
+  163,
+  "<title>Files</title>"
+ ],
+ "/index.html": [
+  307,
+  null,
+  "/",
+  null,
+  0,
+  ""
+ ],
+ "/app.js": [
+  200,
+  "text/javascript; charset=utf-8",
+  null,
+  null,
+  84,
+  "import { says } from \"./parts.js\"; document.querySelector(\"h1\").textContent = says;"
+ ],
+ "/style.css": [
+  200,
+  "text/css; charset=utf-8",
+  null,
+  null,
+  90,
+  "@font-face { font-family: Own; src: url(fonts/own.woff2) } h1 { font-family: Own, serif }"
+ ],
+ "/fonts/own.woff2": [
+  200,
+  "font/woff2",
+  null,
+  "headers",
+  2048,
+  ""
+ ],
+ "/about": [
+  200,
+  "text/html; charset=utf-8",
+  null,
+  null,
+  36,
+  "<!doctype html><title>About</title>"
+ ],
+ "/about.html": [
+  307,
+  null,
+  "/about",
+  null,
+  0,
+  ""
+ ],
+ "/old": [
+  301,
+  null,
+  "/about",
+  null,
+  0,
+  ""
+ ],
+ "/none": [
+  200,
+  "text/plain;charset=UTF-8",
+  null,
+  null,
+  20,
+  "the worker has /none"
+ ],
+ "/_headers": [
+  200,
+  "text/plain;charset=UTF-8",
+  null,
+  null,
+  24,
+  "the worker has /_headers"
+ ],
+ "/api/hidden.txt": [
+  200,
+  "text/plain;charset=UTF-8",
+  null,
+  null,
+  30,
+  "the worker has /api/hidden.txt"
+ ],
+ "/api/page": [
+  200,
+  "text/plain;charset=UTF-8",
+  null,
+  null,
+  176,
+  "<title>Seen by the worker</title>"
+ ],
+ "/api/none": [
+  200,
+  "text/plain;charset=UTF-8",
+  null,
+  null,
+  3,
+  "404"
+ ],
+ "/docs/": [
+  200,
+  "text/html; charset=utf-8",
+  null,
+  null,
+  35,
+  "<!doctype html><title>Docs</title>"
+ ],
+ "/docs/guide": [
+  307,
+  null,
+  "/guide/",
+  null,
+  0,
+  ""
+ ],
+ "/docs/guide/": [
+  200,
+  "text/html; charset=utf-8",
+  null,
+  null,
+  36,
+  "<!doctype html><title>Guide</title>"
+ ],
+ "/docs/none": [
+  404,
+  "text/html; charset=utf-8",
+  null,
+  null,
+  39,
+  "<!doctype html><title>Not here</title>"
+ ],
+ "again": 304,
+ "posted": 405
+}

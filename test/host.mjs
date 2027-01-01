@@ -1,10 +1,11 @@
 // Milestones 1 and 2: the library, without windows. Real workerd, real files, real kills.
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { buckets, check, finish, gone, host, sleep, temp, tree, alive } from "./lib.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { buckets, check, finish, gone, host, site, sleep, temp, tree, alive } from "./lib.mjs";
 
 // The notes example, without the secret, so that no keychain is needed here.
 const app = (name, from, change = () => {}) => {
@@ -330,6 +331,21 @@ try {
   const whole = await w.get(F), piece = await w.get(F, { headers: { range: "bytes=2-4" } }), old = await w.get(F, { headers: { "if-none-match": whole.headers.get("etag") } });
   check("and gives it back, whole or in part", (await whole.text()) === "0123456789" && piece.status === 206 && piece.headers.get("content-range") === "bytes 2-4/10" && (await piece.text()) === "234" && old.status === 304, `${piece.status} ${piece.headers.get("content-range")} ${old.status}`);
   check("until it's deleted", (await w.get(F, { method: "DELETE" })).status === 204 && (await w.get(F)).status === 404);
+
+  // A folder of files.
+  const mine = join(temp, "site");
+  cpSync("test/site", mine, { recursive: true });
+  r = await h.start(mine);
+  check("an app with a folder of files starts", r.status?.state === "running", r.error);
+  const at11 = await at10("dev.example.site"), ours = await site(at11), theirs = JSON.parse(readFileSync("test/site/expected.json"));
+  const off = Object.keys(theirs).filter((k) => !isDeepStrictEqual(ours[k], theirs[k]));
+  check("they're served as on Cloudflare", off.length === 0, off.map((k) => `${k} is ${JSON.stringify(ours[k])}`).join("\n"));
+  writeFileSync(join(mine, "public/new.txt"), "new");
+  check("a new file is there at once", (await (await fetch(`${at11}/new.txt`)).text()) === "new");
+  await h.ask("stop dev.example.site");
+  symlinkSync("/etc/hostname", join(mine, "public/fonts/link"));
+  r = await h.start(mine);
+  check("a link that leads out of the folder is refused", /public\/fonts\/link is a link that leads out of this folder/.test(r.error), r.error);
   await h.quit();
 } catch (e) {
   check("the test ran to its end", false, e.stack);

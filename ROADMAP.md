@@ -149,6 +149,13 @@ when the app stops or is killed, the app hears of a run that ended while it was 
 each one is and can stop it.
 Jobs in containers wait for the choice of how Cell runs containers.
 
+## 16. A folder of files
+
+A worker serves a folder, so a page can have as many scripts, pictures and fonts as it likes.
+
+**Works when** a page in the manager loads its script, style and font from the folder, every path gets the same answer
+from Cell, from a published app and under `wrangler dev`, and nothing outside the folder can be read through it.
+
 ## Next
 
 - **Sources that aren't on this computer,** such as a Git repository or a list on the web. Each kind is a
