@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cell_backup::Why;
 use cell_host::config::{Access, Container, FILE, Network};
+use cell_host::sites::covered;
 use cell_host::tend::{Cancel, Errand};
 use cell_host::{App, Host, STOPPED, Start, secrets};
 use serde::{Deserialize, Serialize};
@@ -294,6 +295,10 @@ fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<Strin
     let open: Vec<_> = new.public.iter().filter(|f| !old_app.is_some_and(|o| o.public.contains(f))).cloned().collect();
     if !open.is_empty() {
         all.push(format!("Whoever reaches its address can ask for what's in {}", open.join(", ")));
+    }
+    let frames: Vec<_> = new.frames.iter().filter(|s| !old_app.is_some_and(|o| covered(s, &o.frames))).cloned().collect();
+    if !frames.is_empty() {
+        all.push(format!("It shows pages of {} in its windows", frames.join(", ")));
     }
     let had = old_app.map(App::secrets).unwrap_or_default();
     let secrets: Vec<_> = new.secrets().into_iter().filter(|s| !had.contains(s)).collect();
@@ -906,12 +911,12 @@ mod tests {
     fn only_what_is_new_needs_a_yes() {
         let here = Path::new("/nowhere");
         let old = app(r#","build":["npm ci"],"workers":{"web":{"main":"a.js","network":"none","objects":{"Room":{}},"bindings":{"K":{"secret":"KEY"}}}}"#);
-        let new = app(r#","build":["npm ci","make"],"access":"local","public":["/files/"],"services":{"v":{"command":["./v","x"]}},"workers":{"web":{"main":"a.js","objects":{"Space":{}},"bindings":{"K":{"secret":"KEY"},"L":{"loader":true},"T":{"secret":"TOKEN"}}}}"#);
+        let new = app(r#","build":["npm ci","make"],"access":"local","public":["/files/"],"frames":["a.example"],"services":{"v":{"command":["./v","x"]}},"workers":{"web":{"main":"a.js","objects":{"Space":{}},"bindings":{"K":{"secret":"KEY"},"L":{"loader":true},"T":{"secret":"TOKEN"}}}}"#);
         let said = grown(Some((&old, here)), (&new, here));
-        for (one, expected) in said.iter().zip(["ready: make", "It runs ./v x", "code that isn't in its repository", "the public internet", "Anything on this computer", "ask for what's in /files/", "secrets: TOKEN"]) {
+        for (one, expected) in said.iter().zip(["ready: make", "It runs ./v x", "code that isn't in its repository", "the public internet", "Anything on this computer", "ask for what's in /files/", "pages of a.example", "secrets: TOKEN"]) {
             assert!(one.contains(expected), "{one}");
         }
-        assert_eq!(said.len(), 7);
+        assert_eq!(said.len(), 8);
         assert!(grown(Some((&new, here)), (&old, here)).is_empty() && grown(Some((&old, here)), (&old, here)).is_empty());
         assert_eq!(grown(None, (&old, here)).len(), 2);
         assert_eq!(kept_as(&old)[0].1, "web.Room");

@@ -242,6 +242,8 @@ pub struct Found {
     network: Network,
     /// Folders that answer also without being one of its windows.
     public: Vec<String>,
+    /// Other sites whose frames its windows can show.
+    frames: Vec<String>,
     services: Vec<String>,
     /// Whether it can run code that isn't in its folder.
     loads: bool,
@@ -314,6 +316,7 @@ fn found(dir: PathBuf, app: App) -> Found {
         name: app.name.clone(),
         network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
         public: app.public.clone(),
+        frames: app.frames.clone(),
         services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
         loads: app.loads_code(),
         fuse: app.containers().iter().any(|(_, _, c)| c.fuse),
