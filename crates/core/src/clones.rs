@@ -688,12 +688,15 @@ impl Core {
         };
         let up = self.is_up(id) || self.comes_back(id);
         let showed = !up || self.host().shows(id);
-        let name = App::load(&dir).map_or(entry.name.clone(), |a| a.name);
+        let name = App::load(&dir).ok().map(|a| a.name);
         let old = was.clone().unwrap_or(Before { dir: entry.dir.clone(), at: origin.at.clone(), showed, made: origin.made.clone() });
         let made = changed(&home, &stage.at.commit).unwrap_or_default();
         let listed = (if was.is_none() { copies.drop() } else { Ok(()) }).and_then(|()| {
             self.registry.edit(id, |e| {
-                (e.dir, e.name) = (dir.clone(), name.clone());
+                e.dir.clone_from(&dir);
+                if let Some(name) = name.clone() {
+                    e.named(name);
+                }
                 if let Some(g) = &mut e.git {
                     (g.at, g.newer, g.problem, g.before, g.made) = (stage.at.clone(), None, None, Some(old.clone()), made.clone());
                 }
@@ -820,6 +823,7 @@ impl Core {
             all.retain(|e| e.id != id);
             Ok(())
         })?;
+        self.drop_icon(id);
         if entry.git.is_some() { remove(&self.clones.folder.join(id)) } else { Ok(()) }
     }
 

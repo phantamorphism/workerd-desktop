@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::clones::Origin;
+use crate::display::Display;
 use crate::{Answer, replace};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,6 +25,9 @@ pub struct Entry {
     /// Windows that someone moved, and where to. The others go where the settings say.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "known_places")]
     pub places: BTreeMap<String, Place>,
+    /// How someone wants it to show here.
+    #[serde(default, skip_serializing_if = "Display::is_usual", deserialize_with = "Display::known")]
+    pub display: Display,
     /// Where it came from, if Cell got it from Git. Then its folder is Cell's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<Origin>,
@@ -127,7 +131,7 @@ impl Registry {
                     format!("{} has the same id, {}. Two apps with one id would share their data.", same.dir.display(), app.id)
                 });
             }
-            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), git, others: Map::new() });
+            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), display: Display::default(), git, others: Map::new() });
             Ok(app.id)
         })
     }
@@ -205,10 +209,15 @@ pub struct Listed {
 }
 
 impl Listed {
-    pub fn of(entry: Entry, status: Status) -> Self {
+    pub fn of(mut entry: Entry, status: Status) -> Self {
+        let app = entry.app().ok();
+        // Someone may have edited the file since it was added.
+        if let Some(app) = &app {
+            entry.name.clone_from(&app.name);
+        }
         let (at, newer) = entry.git.as_ref().map_or((None, None), |g| (Some(g.at.label()), g.newer.as_ref().map(crate::git::At::label)));
         let large = entry.git.as_ref().is_some_and(|g| g.newer.as_ref().and_then(crate::git::At::version).zip(g.at.version()).is_some_and(|(to, from)| to.is_large(&from)));
-        Self { status, at, newer, large, links: App::load(&entry.dir).map(Links::of).unwrap_or_default(), entry }
+        Self { status, at, newer, large, links: app.map(Links::of).unwrap_or_default(), entry }
     }
 }
 

@@ -7,6 +7,7 @@ mod backup;
 pub mod client;
 mod clones;
 mod commands;
+mod display;
 mod events;
 mod git;
 mod login;
