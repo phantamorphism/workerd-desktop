@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use cell_host::App;
 use cell_host::config::FILE;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::Answer;
 use crate::apps::{Found, folder, look};
@@ -17,18 +18,23 @@ use crate::settings::Store;
 pub enum Source {
     /// A folder on this computer that holds apps, or is one. They run from where they are.
     Folder(PathBuf),
+    /// One that another version of Cell added. It stays in the list for when that one runs again.
+    #[serde(untagged)]
+    Unknown(Value),
 }
 
 impl Source {
     fn list(&self) -> Answer<Listing> {
         match self {
             Self::Folder(dir) => list_folder(dir),
+            Self::Unknown(_) => Err("Another version of Cell added it, and this one doesn't know its kind.".into()),
         }
     }
 
     fn name(&self) -> String {
         match self {
             Self::Folder(dir) => dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy().into_owned(),
+            Self::Unknown(what) => what.as_object().and_then(|w| w.keys().next().cloned()).unwrap_or_else(|| "Unknown".into()),
         }
     }
 }
