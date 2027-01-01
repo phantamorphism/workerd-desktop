@@ -1,6 +1,6 @@
 // The jobs of an app: native programs that run once for each call, and how their last runs went.
 import { free, renameJob } from "./config.js";
-import { button, field, h, invoke } from "./dom.js";
+import { button, code, field, h, invoke } from "./dom.js";
 
 const number = (v) => (/^\d+$/.test(v) ? +v : v || undefined);
 const SAYS = { preparing: "Getting its files", queued: "Waiting its turn", running: "Running", complete: "Done", errored: "Failed", terminated: "Stopped" };
@@ -11,7 +11,7 @@ export function runs(name, { id, now, act, when }) {
   const job = now?.find((j) => j.name === name), all = job?.runs.slice(0, 5) ?? [];
   return h("div", { class: "rows runs", "data-runs": name },
     all.length ? all.map((r) => h("div", { class: "row run", "data-status": r.status },
-      h("span", {}, h("span", { class: r.status === "errored" ? "bad" : "" }, SAYS[r.status]), h("br"), h("small", { class: "mono" }, r.id)),
+      h("span", {}, h("span", { class: r.status === "errored" ? "ui-bad" : null }, SAYS[r.status]), h("small", {}, code(r.id))),
       h("small", {}, r.status === "running" ? r.progress ?? `Since ${when(r.started)}` : r.error?.message ?? (r.ended ? `${when(r.ended)}${r.started ? `, after ${took(r.ended - r.started)}` : ""}` : `Since ${when(r.created)}`)),
       ["running", "queued"].includes(r.status) ? button("Stop", () => act(id, () => invoke("end_run", { id, job: name, run: r.id })), { "aria-label": `Stop the run ${r.id}` }) : h("span")))
       : h("small", {}, "No runs yet"),
@@ -29,13 +29,13 @@ export function draw(app, does) {
         h("header", {}, h("h3", {}, name), remove(`job ${name}`, (a) => { delete a.jobs[name]; })),
         h("div", { class: "grid" },
           field("Name", input(key("name"), name, (a, v, el) => { if (!renameJob(a, name, v)) el.value = name; })),
-          field("Program", input(key("program"), j.command[0], (a, v) => { at(a).command[0] = v; }, { class: "mono" })),
+          field("Program", input(key("program"), j.command[0], (a, v) => { at(a).command[0] = v; }, { mono: true })),
           // As JSON when one of them has a space in it, so that it stays one.
           field("Arguments, separated by spaces", input(key("args"), j.command.slice(1).some((x) => /\s|^$/.test(x)) ? JSON.stringify(j.command.slice(1)) : j.command.slice(1).join(" "), (a, v) => {
             let all = v.split(/\s+/).filter(Boolean);
             if (v.startsWith("[")) try { all = JSON.parse(v).map(String); } catch { /* it's text, then */ }
             at(a).command.splice(1, Infinity, ...all);
-          }, { class: "mono" })),
+          }, { mono: true })),
           limit("Time for a run, in seconds", "timeout", "3600"),
           limit("Memory, in MB", "memory", "Any amount"),
           limit("Runs at once", "maxConcurrency", "1"),
