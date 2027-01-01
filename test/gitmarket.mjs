@@ -1,8 +1,9 @@
 // A marketplace that is a Git repository: a list of other repositories, by clicking in Chrome.
-import { existsSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { browse } from "./driver.mjs";
-import { check, coreEnv, finish, serve, temp } from "./lib.mjs";
+import { check, core, coreEnv, finish, serve, temp } from "./lib.mjs";
 import { app, page, repos } from "./repos.mjs";
 
 const { env: more, git, repo, settings } = repos(), env = coreEnv("data", more);
@@ -83,6 +84,41 @@ try {
   await p.click("css:[data-page=market]");
   check("the marketplace knows that it's here", await p.until("open", () => p.run(() => document.querySelector("[data-link$='jotter.git'] footer")?.innerText.includes("Installed"))));
   await picture("market-installed");
+
+  console.log("# An app that's here from a folder");
+  const two = repo("pair"), mine = join(temp, "mine"), copy = join(temp, "copy"), entries = async () => JSON.stringify((await api("apps")).map((a) => [a.id, a.dir, a.git]));
+  two.put({ "app.json": app("dev.test.top", { name: "Top", access: "local" }), "web.js": windows("top, from Git"), "ext/side/app.json": app("dev.test.side", { name: "Side", access: "local" }), "ext/side/web.js": windows("side, from Git") });
+  git(temp, "clone", "-q", two.bare, mine);
+  writeFileSync(join(mine, "ext/side/web.js"), windows("side, from a folder"));
+  await api("add", { dir: join(mine, "ext/side") });
+  /** The page hears of what it did itself, so after a change from elsewhere it starts again. */
+  const reload = async () => { await p.go("about:blank"); await p.go(c.address); await p.click("css:[data-page=market]"); };
+  const foot = (end) => p.run((end) => document.querySelector(`[data-link$='${end}'] footer`)?.innerText.replace(/\s+/g, " ").trim(), end);
+  list.put({ "market.json": { ...listed, apps: [...listed.apps.slice(0, 2), { address: two.bare, name: "Top" }, { address: `${two.bare}#:ext/side`, name: "Side" }] } });
+  await reload();
+  await p.click("Look at Small things again");
+  check("shows as being there, and can be opened", await p.until("side", async () => (await foot("#:ext/side")) === "From a folder Open"), await foot("#:ext/side"));
+  check("another one in the same repository doesn't", (await foot("pair.git")) === "Install", await foot("pair.git"));
+  await picture("market-folder");
+  await p.click("css:[data-link$='#:ext/side'] footer button");
+  check("Open runs the one in the folder", await p.inside(() => p.sees("side, from a folder", 15000)));
+
+  // A folder that isn't a clone says nothing about where it's from, so that takes a look.
+  cpSync(join(many.work, "apps/a"), copy, { recursive: true });
+  writeFileSync(join(copy, "app.json"), JSON.stringify(app("dev.test.a", { name: "Abacus", access: "local" })));
+  await api("add", { dir: copy });
+  const before = await entries();
+  await reload();
+  await p.click("css:[data-link$='apps/a'] .ui-main");
+  check("one that can't be told from its folder says so after a look", await p.sees("Abacus is here already") && await p.sees(`You have it from the folder ${copy}. There's nothing to install, and nothing that you have to remove.`) && !await p.run(() => /touch|Remove it/.test(document.querySelector("dialog").innerText)));
+  await p.picture("market-here");
+  await p.click("Open Abacus");
+  check("and can be opened from there", await closed() && await p.inside(() => p.sees("abacus", 15000)));
+  const typed = await new Promise((done) => execFile(core, ["install", `${many.bare}#:apps/a`], { env }, (e, out, err) => done({ code: e?.code ?? 0, said: out + err })));
+  check("a terminal says the same, and asks nothing", typed.code !== 0 && typed.said.includes(`Abacus is in Cell already, from the folder ${copy}.`) && !/Install it/.test(typed.said), typed.said.trim());
+  check("none of this changed an app", (await entries()) === before && !existsSync(ran));
+  for (const id of ["dev.test.side", "dev.test.a"]) { await api("stop", { id }); await api("forget", { id }); }
+  await reload();
 
   console.log("# A list that changes");
   list.put({ "market.json": { ...listed, apps: [...listed.apps.slice(0, 2), { address: `${many.bare}#:apps/b`, name: "Builder" }] } });

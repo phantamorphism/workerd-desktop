@@ -55,7 +55,7 @@ try {
   check("in a clone in Cell's own folder", e.dir === join(data, "git/dev.test.one", secondCommit.slice(0, 12)) && git(e.dir, "describe", "--tags") === "v1.2.0" && clones(".new").length === 0, e.dir);
   check("the list says which version it is", e.at === "1.2.0" && e.newer === null && e.git.address === one.bare);
   check("it runs", (await api("start", { id: e.id })) === null && (await asks(e.id)).version === "1.2.0");
-  check("a second one with its id is refused", /in the list already/.test((await install(one.bare)).error));
+  check("a second one with its id is refused", /is in Cell already, from .*nothing that you have to remove/.test((await install(one.bare)).error));
   await asks(e.id, "/add"); await asks(e.id, "/add");
 
   console.log("# What an address can say");
