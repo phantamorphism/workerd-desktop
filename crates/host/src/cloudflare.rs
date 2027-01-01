@@ -68,7 +68,9 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     };
     for (name, w) in &app.workers {
         let script_name = script(name);
-        build::worker(&app, dir, name, &out.join(format!("{script_name}.js")), esbuild)?;
+        if !w.main.is_empty() {
+            build::worker(&app, dir, name, &out.join(format!("{script_name}.js")), esbuild)?;
+        }
         for class in w.objects.keys() {
             let key = app.storage_key(name, class);
             if key != format!("{name}.{class}") {
@@ -77,6 +79,7 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
         }
         add(script_name.clone(), config(&app, name, w, &script_name, &script, &host))?;
     }
+    build::copy_assets(&app, dir, |name| out.join("assets").join(script(name)))?;
     for (name, s) in &app.services {
         let Some(w) = &s.cloudflare else {
             return Err(format!("{FILE}, services.{name}: a native program can't run there. Add \"cloudflare\", a worker that takes its place"));
@@ -202,6 +205,7 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
                 service(format!("{}-topics", app.id.replace('.', "-")), Some(&format!("Topic{i}")));
             }
             Binding::Job(_) => service(host.to_owned(), Some("Job")),
+            Binding::Assets(_) => {}
             Binding::Windows(_) => service(host.to_owned(), Some("Windows")),
             Binding::Extensions(_) => service(host.to_owned(), Some("Extensions")),
             Binding::Offered(_) | Binding::Added(_) => unreachable!("refused before"),
@@ -212,14 +216,26 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
     }
     needs.remove(script_name);
     let mut config = json!({
-        "name": script_name, "main": format!("{script_name}.js"), "no_bundle": true, "compatibility_date": app.compatibility_date,
+        "name": script_name, "compatibility_date": app.compatibility_date,
         "workers_dev": name == app.entry(), "preview_urls": false,
     });
+    if !w.main.is_empty() {
+        config["main"] = format!("{script_name}.js").into();
+        config["no_bundle"] = true.into();
+    }
     let mut set = |key: &str, value: Value, empty: bool| {
         if !empty {
             config[key] = value;
         }
     };
+    if let Some(a) = &w.assets {
+        let mut assets = a.theirs();
+        assets["directory"] = format!("./assets/{script_name}").into();
+        if let Some((key, _)) = w.bindings.iter().find(|(_, b)| matches!(b, Binding::Assets(_))) {
+            assets["binding"] = key.as_str().into();
+        }
+        set("assets", assets, false);
+    }
     set("compatibility_flags", json!(w.compatibility_flags), w.compatibility_flags.is_empty());
     set("durable_objects", json!({ "bindings": objects }), objects.is_empty());
     let exports: BTreeMap<_, _> = w.objects.keys().map(|c| (c, json!({ "type": "durable-object", "storage": "sqlite" }))).collect();

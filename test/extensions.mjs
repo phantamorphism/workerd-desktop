@@ -13,9 +13,7 @@ const C = "dev.example.chat", T = "dev.example.chat-tools";
 let p;
 try {
   p = await launch(manager, [], ownWindows(join(temp, "data")));
-  await p.click("Add app"); await p.fill("dialog input", chat); await p.click("Add");
-  await p.sees("isn't running");
-  await p.click("Start");
+  await p.click("Add app"); await p.fill("dialog input", chat); await p.click("Add"); await p.click("Add and start");
   const w = await windowNamed("Chat: lobby"), pid = pidOf(C);
   await sleep(700);
   await typeInto(w, "/roll 3d1");
