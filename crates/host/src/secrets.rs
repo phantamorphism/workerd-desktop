@@ -31,7 +31,8 @@ type Kept = BTreeMap<String, BTreeMap<String, String>>;
 
 fn read(file: &Path) -> Result<Kept, String> {
     match fs::read(file) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display())),
+        // Where it's wrong, and not what's there, since that may be a secret.
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{}: line {} isn't {{ \"app id\": {{ \"NAME\": \"value\" }} }}", file.display(), e.line())),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Kept::new()),
         Err(e) => Err(format!("{}: {e}", file.display())),
     }
@@ -109,6 +110,8 @@ mod tests {
         let kept = read(&file).unwrap();
         assert_eq!((kept["a"]["KEY"].as_str(), kept["b"]["KEY"].as_str()), ("1", "2"));
         assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        fs::write(&file, r#"{"a":"hush"}"#).unwrap();
+        assert!(!read(&file).unwrap_err().contains("hush"));
         fs::remove_file(file).unwrap();
     }
 }

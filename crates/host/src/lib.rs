@@ -514,7 +514,12 @@ impl Host {
         let token = random_hex()?;
         let mut vars = std::collections::BTreeMap::new();
         for name in app.secrets() {
-            match secrets::get(&app.id, &name)? {
+            let value = secrets::get(&app.id, &name).map_err(|e| {
+                // Which one it was is for the app's own log.
+                self.inner.log(&app.id, "host", e);
+                "its secrets can't be read. Its log says why"
+            })?;
+            match value {
                 Some(value) => drop(vars.insert(build::secret_variable(&name), value)),
                 None => self.inner.log(&app.id, "host", format!("the secret {name} isn't set, so workers get null for it")),
             }

@@ -129,7 +129,7 @@ try {
   await p.sees("3 running");
   const said = JSON.parse(await p.inside(async () => { await p.until("said", () => p.run(() => document.getElementById("said")?.textContent)); return p.run(() => document.getElementById("said").textContent); }));
   check("an app's page gets at nothing of Cell's", said.api.startsWith("no") && said.parent.startsWith("no") && said.storage.startsWith("no") && said.token === "null" && said.headers === "", JSON.stringify(said));
-  check("nor leads it elsewhere", (await p.url()).startsWith("http://cell.localhost") && alive(a.pid));
+  check("nor leads it elsewhere", new URL(await p.url()).origin === `http://cell.localhost:${portA}` && alive(a.pid));
   await p.click("css:[data-window=second]"); await p.click("Open it");
   check("its other windows open from the strip", await p.inside(() => p.sees("the second window")));
   await p.click("Open in new tab");
@@ -186,6 +186,13 @@ try {
   r = await new Promise((done) => execFile(core, ["start"], { env: four }, (e, out, err) => done({ code: e?.code ?? 0, out: out + err })));
   check("an older Cell that's open keeps its data", r.code === 1 && r.out.includes("An older Cell is still open"), r.out.trim());
   before.close();
+
+  // With no keychain and no file in its place, an app that asks for a secret says so.
+  const five = env("five", { CELL_SECRETS: "", DBUS_SESSION_BUS_ADDRESS: "unix:path=/nowhere" });
+  r = say(five, "start", notes);
+  const text = readFileSync(join(temp, "five/logs/dev.example.notes.log"), "utf8");
+  check("without a keychain, an app's log says what to do", r.code === 1 && r.out.includes("Its log says why") && /secret AUTHOR.*CELL_SECRETS=file/.test(text), text.trim());
+  say(five, "stop");
 
   // One app by itself.
   const alone = spawn(core, ["run", hello], { env: env("alone"), stdio: ["ignore", "pipe", "pipe"] });
