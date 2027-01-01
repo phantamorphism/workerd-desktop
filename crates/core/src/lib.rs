@@ -37,7 +37,7 @@ use cell_host::{App, Host, Status, Tools};
 use serde::{Deserialize, Serialize};
 
 pub use access::Access;
-pub use apps::plain;
+pub use apps::{already, plain};
 pub use web::PAGES;
 use apps::{Entry, Registry};
 use backup::Backups;

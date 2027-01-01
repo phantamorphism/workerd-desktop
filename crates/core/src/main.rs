@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use cell_core::client::Client;
-use cell_core::{Answer, Hello, data_folder, serve};
+use cell_core::{Answer, Hello, already, data_folder, serve};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -134,6 +134,11 @@ fn install(address: &str, yes: bool) -> Answer<()> {
         let all: Vec<_> = got.apps.iter().map(|a| format!("  {}: cell install '{at}#{named}:{}'", plain(&a.name), plain(&a.folder))).collect();
         return Err(format!("There are {} there. Say which one:\n{}", many(got.apps.len(), "app"), all.join("\n")));
     };
+    let here: Vec<Value> = core.ask("apps", json!({}))?;
+    if let Some(same) = here.iter().find(|a| a["id"] == app.id.as_str()) {
+        drop_it()?;
+        return Err(already(same["name"].as_str().unwrap_or(&app.name), same["dir"].as_str().unwrap_or_default(), same["git"]["address"].as_str()));
+    }
     println!("{} {}, from {}", plain(&app.name), got.at, got.address);
     say_all("What it does and can reach:", &app.reach);
     let nothing = ["Nothing outside the app".to_owned()];
@@ -144,7 +149,6 @@ fn install(address: &str, yes: bool) -> Answer<()> {
     };
     had(app);
     // Those that are here already stay as they are.
-    let here: Vec<Value> = core.ask("apps", json!({}))?;
     let with: Vec<_> = app.with.iter().filter(|w| !here.iter().any(|a| a["id"] == w.id.as_str())).collect();
     for w in &with {
         say_all(&format!("It comes with {}, which does and can reach:", plain(&w.name)), if w.reach.is_empty() { &nothing } else { &w.reach });

@@ -113,14 +113,16 @@ function card(x, does) {
 /** An app that a list in Git names. What it can do is in its own repository, so a look at that comes first. */
 function linked(x, does) {
   const on = (a) => !x.at || [a.git.follows.branch, a.git.follows.tag].includes(x.at);
-  const here = does.apps().find((a) => a.git?.address === x.url && (!x.folder || a.git.folder === x.folder) && on(a)), look = () => git.look(x.address, does);
+  const came = does.apps().find((a) => a.git?.address === x.url && (!x.folder || a.git.folder === x.folder) && on(a));
+  // Or it runs from a folder that was cloned from there.
+  const here = came ?? does.apps().find((a) => !a.git && a.id === x.here), look = () => git.look(x.address, does);
   // There may be more apps in it than the one that's here.
-  const more = here && !x.folder && here.git.folder;
+  const more = came && !x.folder && came.git.folder;
   const from = `${git.shortly(x.url)}${x.folder ? `, ${x.folder}` : ""}`;
   return h("article", { class: "ui-card", "data-link": x.address },
     h("div", { class: "what" }, art.draw(x), h("div", {}, h("button", { type: "button", class: "ui-cover ui-title", onclick: here ? () => does.open(here.id) : look }, x.name), h("small", { class: "ui-faint from", title: x.address }, from))),
     h("p", { class: "ui-soft" }, x.description),
-    h("footer", { class: "ui-row" }, h("small", { class: "ui-grow ui-faint" }, here && [icon("check"), "Installed"]),
+    h("footer", { class: "ui-row" }, h("small", { class: "ui-grow ui-faint", title: !here || came ? null : here.dir }, here && [icon("check"), came ? "Installed" : "From a folder"]),
       more && button("Look", look, { class: "ui-plain", "aria-label": `Look at what's in ${x.name}` }),
       here ? button("Open", () => does.open(here.id), { "aria-label": `Open ${here.name}` }) : button("Install", look, { class: "ui-main", "aria-label": `Install ${x.name}` })));
 }
