@@ -11,11 +11,14 @@ const chosen = new Map();
 
 export const load = async () => { open = await invoke("windows"); };
 export const windowsOf = (id) => open[id] ?? [];
+/** What the apps are called here, which a window without a title has in its place. */
+let names = new Map();
+export const call = (apps) => { names = new Map(apps.map((a) => [a.id, a.name])); };
 export const choose = (id, name) => { chosen.set(id, name); };
 
 /** Every window that can be shown: the ones in app.json, and those that the app opened itself. */
 export function known(id, app) {
-  const all = Object.entries(app?.windows ?? {}).map(([name, w]) => ({ name, title: w.title || app.name, opens: w.open !== false }));
+  const all = Object.entries(app?.windows ?? {}).map(([name, w]) => ({ name, title: w.title || names.get(id) || app.name, opens: w.open !== false }));
   for (const w of windowsOf(id)) {
     const same = all.find((x) => x.name === w.name);
     same ? Object.assign(same, w) : all.push({ ...w });
