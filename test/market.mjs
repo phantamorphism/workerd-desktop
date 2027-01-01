@@ -37,7 +37,7 @@ try {
   await p.type("[type=search]", " zzz");
   check("and says when there's nothing", await p.sees("Nothing matches"));
   await p.click("Marketplace");
-  check("coming back starts over", await p.until("six", async () => (await cards()).length === 6));
+  check("coming back starts over", await p.until("seven", async () => (await cards()).length === 7));
 
   // An app, from its card.
   await p.click("Install Notes");
@@ -97,14 +97,14 @@ try {
   check("closing works as before", await p.quit("Cell"));
   p = await launch(manager, [], env);
   await p.click("css:[data-page=market]");
-  check("the source is still there next time", await p.until("eight", async () => (await cards()).length === 8) && JSON.parse(readFileSync(join(data, "settings.json"))).sources[0].folder === mine);
+  check("the source is still there next time", await p.until("nine", async () => (await cards()).length === 9) && JSON.parse(readFileSync(join(data, "settings.json"))).sources[0].folder === mine);
   renameSync(mine, mine + "-gone");
   await p.click("css:[data-page=market]");
-  check("a source that's gone says so, and the others work", await p.sees("This source can't be read.") && (await cards()).length === 6);
+  check("a source that's gone says so, and the others work", await p.sees("This source can't be read.") && (await cards()).length === 7);
   renameSync(mine + "-gone", mine);
   await p.click("css:[data-page=market]");
   await p.click("Remove the source my-apps"); await p.click("css:dialog .ui-main");
-  check("removing a source leaves its folder and what came from it", await p.until("six", async () => (await cards()).length === 6) && existsSync(join(mine, "clock/app.json")) && (await listed()).includes("local.clock"));
+  check("removing a source leaves its folder and what came from it", await p.until("seven", async () => (await cards()).length === 7) && existsSync(join(mine, "clock/app.json")) && (await listed()).includes("local.clock"));
   await p.click("css:[data-item='dev.example.notes'] .ui-cover");
   await p.click("Remove"); await p.click("css:dialog .ui-main");
   check("an app can be removed from its page there", await has("Install Notes") && !(await listed()).includes(N) && await p.until("stopped", async () => !running(N)));
