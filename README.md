@@ -443,6 +443,11 @@ and with the same bundled code, and prints the commands to try and deploy them. 
 
 ## Release
 
+Every merge to main gets the next version by itself: a tag such as `v0.1.4`, once the tests pass. `package.json` has the
+number, and `scripts/version.mjs` writes it everywhere else. Raise the middle number there if an app or a project that
+uses Cell may have to change something. [The same file works for other projects](.github/actions/versions/README.md), so
+the tags of an app from Git say the same as Cell's own.
+
 `npm run npm` makes the npm packages for this system in `dist/npm`: the command, and the desktop
 programs. The **npm packages** workflow does it for every system. It runs only when you start it, and
 publishes nothing. To publish, the programs go first:
