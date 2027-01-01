@@ -140,6 +140,13 @@ export function tidy(app) {
     for (const k of Object.keys(q)) drop(q, k, empty);
     drop(q, "start", (v) => v === "latest");
   }
+  for (const { container: c } of Object.values(app.services ?? {})) {
+    if (!c) continue;
+    for (const k of ["command", "port", "ports", "volumes", "env", "memory", "cpus", "grace"]) drop(c, k, empty);
+    drop(c, "protocol", (v) => v === "http");
+    drop(c, "network", (v) => v === "public");
+    drop(c, "keep", (v) => !v);
+  }
   for (const j of Object.values(app.jobs ?? {})) for (const k of Object.keys(j)) if (k !== "command") drop(j, k, empty);
   for (const t of Object.values(app.topics ?? {})) {
     drop(t, "keepDays", empty);

@@ -58,12 +58,15 @@ pub(crate) struct Spec {
     pub host: Option<PathBuf>,
     pub cwd: PathBuf,
     pub services: BTreeMap<String, Vec<String>>,
+    /// The sockets of services that are containers. The host answers there.
+    #[serde(default)]
+    pub doors: BTreeMap<String, PathBuf>,
     pub has_objects: bool,
     pub has_buckets: bool,
     pub has_queues: bool,
     /// The folders of files that workers serve.
     pub assets: BTreeMap<String, PathBuf>,
-    /// For what workerd calls experimental: its R2, and one worker calling another's `scheduled()`.
+    /// For what workerd calls experimental: its R2, loading code, and one worker calling another's `scheduled()`.
     pub experimental: bool,
     /// What this run's containers are labelled with, for an app that can have some.
     pub containers: Option<String>,
@@ -357,6 +360,9 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
     }
     for name in spec.services.keys() {
         cmd.arg("--external-addr").arg(format!("service/{name}=unix:{}", socket_path(&spec.sockets, name).display()));
+    }
+    for (name, door) in &spec.doors {
+        cmd.arg("--external-addr").arg(format!("service/{name}=unix:{}", door.display()));
     }
     if let Some(host) = &spec.host {
         cmd.arg("--external-addr").arg(format!("host=unix:{}", host.display()));

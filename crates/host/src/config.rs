@@ -266,6 +266,9 @@ pub struct Worker {
     /// The script. A worker with `assets` can do without one: then it only serves those files.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub main: String,
+    /// Whether `main` is one file that's ready to run, made by another tool such as Wrangler. Cell then leaves it as it is.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub bundled: bool,
     /// A folder of files to serve, such as pages with their scripts, pictures and fonts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<Assets>,
@@ -425,7 +428,7 @@ pub struct Container {
     pub fuse: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Image {
     /// A Dockerfile in the app's folder.
@@ -441,9 +444,10 @@ impl Container {
     }
 }
 
-/// A container image of an app, and whose it is.
+/// A container image that's built for an app, and whose it is.
 #[derive(Clone, Copy)]
 pub struct ImageOf<'a> {
+    /// Nothing for a service's, and then `class` is the service.
     pub worker: &'a str,
     pub class: &'a str,
     /// Nothing for the one that needs no name.
@@ -454,6 +458,9 @@ pub struct ImageOf<'a> {
 impl ImageOf<'_> {
     /// Where in app.json it is.
     pub fn at(&self) -> String {
+        if self.worker.is_empty() {
+            return format!("{FILE}, services.{}.container.image", self.class);
+        }
         let image = self.name.map_or("image".into(), |name| format!("images.{name}"));
         format!("{FILE}, workers.{}.objects.{}.container.{image}", self.worker, self.class)
     }
@@ -499,6 +506,8 @@ pub enum Binding {
     Windows(bool),
     /// The files in this worker's own `assets`, to `fetch()`: always `true`.
     Assets(bool),
+    /// Cloudflare's Worker Loader, to run code that the app gets while it runs: always `true`.
+    Loader(bool),
     /// A plain value. Text arrives as a string, anything else as parsed JSON.
     Value(Value),
 }
@@ -519,17 +528,143 @@ pub struct Window {
     pub open: bool,
 }
 
-/// A native program that runs beside workerd and answers HTTP on a Unix socket.
+/// Something that runs beside workerd and answers its workers: a native program, or a Linux container.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Service {
-    /// The program and its arguments. The socket's path is added at the end.
+    /// The program and its arguments. It answers HTTP on a Unix socket, whose path is added at the end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
+    /// In place of a program, a container that Docker or OrbStack runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<Standing>,
     /// The worker that takes its place on Cloudflare, where native programs don't run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloudflare: Option<Worker>,
 }
 
+/// One container that runs as long as the app, or longer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Standing {
+    /// An image by its name, with a tag or a digest, such as `postgres:17`. Or one to build, from a Dockerfile.
+    pub image: Source,
+    /// What's given to the image's own program, in place of what it gets usually.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    /// The port in it that a worker's binding to this service reaches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// What it speaks there. With `tcp` the worker calls `connect()` on the binding, and not `fetch()`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub protocol: Protocol,
+    /// Ports that other programs on this computer can use, and nobody else: the one here, and the one in the container.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(with = "BTreeMap<String, u16>")]
+    pub ports: BTreeMap<u16, u16>,
+    /// Folders in it that stay when it goes, by a name for each. Cell keeps them with the app's data.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub volumes: BTreeMap<String, String>,
+    /// Its environment: text, or one of the app's secrets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, Setting>,
+    /// What it can reach. The app's other containers are always there, by the names of their services.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub network: Network,
+    /// Whether it stays up when the app stops and when Cell quits. The app finds it again at its next start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
+    /// How many megabytes of memory it can have. Any amount if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<u32>,
+    /// How many processors it can keep busy, like 0.5 or 2. All of them if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<f64>,
+    /// How many seconds it has to finish once it's told to stop. 10 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grace: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Source {
+    Name(String),
+    Build(Image),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Protocol {
+    #[default]
+    Http,
+    Tcp,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Setting {
+    Text(String),
+    Secret(OfSecret),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OfSecret {
+    /// The secret's name.
+    pub secret: String,
+}
+
+impl Standing {
+    /// What's wrong with it, and where.
+    fn check(&self) -> Result<(), (String, String)> {
+        let no = |at: &str, why: &str| Err((at.to_owned(), why.to_owned()));
+        if let Source::Name(name) = &self.image {
+            let fits = name.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:@".contains(c)) && name.starts_with(|c: char| c.is_ascii_alphanumeric());
+            let last = name.rsplit('/').next().unwrap_or_default();
+            if !fits || !last.contains([':', '@']) || last.ends_with([':', '@']) {
+                return no(".image", "give an image with its tag or digest, like postgres:17");
+            }
+        }
+        if self.port == Some(0) || self.ports.iter().any(|(here, there)| *here == 0 || *there == 0) {
+            return no(".ports", "0 isn't a port");
+        }
+        if let Some(name) = self.volumes.keys().find(|n| !is_name(n)) {
+            return no(&format!(".volumes.{name}"), "use letters, digits, - and _ in a volume's name");
+        }
+        for (name, to) in &self.volumes {
+            let parts: Vec<_> = to.split('/').skip(1).collect();
+            if !to.starts_with('/') || parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") || to.contains(['\0', ',', ':']) {
+                return no(&format!(".volumes.{name}"), "give the whole path of a folder in the container, like /data");
+            }
+            if self.volumes.iter().any(|(other, path)| other != name && format!("{to}/").starts_with(&format!("{path}/"))) {
+                return no(&format!(".volumes.{name}"), "another volume has this folder already");
+            }
+        }
+        if let Some(name) = self.env.keys().find(|n| !is_identifier(n)) {
+            return no(&format!(".env.{name}"), "use letters, digits and _ in a variable's name");
+        }
+        if self.memory.is_some_and(|m| m < 6) {
+            return no(".memory", "give a number of megabytes, 6 or more");
+        }
+        if self.cpus.is_some_and(|n| !(0.01..=1024.0).contains(&n)) {
+            return no(".cpus", "give a number of processors, like 0.5 or 2");
+        }
+        if self.grace.is_some_and(|s| s > 60) {
+            return no(".grace", "give a number of seconds, at most 60");
+        }
+        Ok(())
+    }
+
+    /// The image as people write it.
+    pub fn image(&self) -> String {
+        match &self.image {
+            Source::Name(name) => name.clone(),
+            Source::Build(i) => i.dockerfile.clone(),
+        }
+    }
+}
+
+fn is_default<T: Default + PartialEq>(it: &T) -> bool { *it == T::default() }
 fn root() -> String { "/".into() }
 fn is_root(s: &String) -> bool { s == "/" }
 fn yes() -> bool { true }
@@ -609,6 +744,18 @@ impl App {
         self.workers.values().any(|w| w.bindings.values().any(|b| matches!(b, Binding::Windows(_))))
     }
 
+    /// Whether a worker gets Node's modules.
+    pub(crate) fn has_node(&self, w: &Worker) -> bool {
+        let says = |flag: &str| w.compatibility_flags.iter().any(|f| f == flag);
+        // workerd has them without a flag from this date on.
+        says("nodejs_compat") || says("nodejs_compat_v2") || (self.compatibility_date.as_str() >= "2026-08-04" && !says("no_nodejs_compat"))
+    }
+
+    /// Whether it can run code that isn't in its folder.
+    pub fn loads_code(&self) -> bool {
+        self.bound().any(|b| matches!(b, Binding::Loader(_)))
+    }
+
     fn bound(&self) -> impl Iterator<Item = &Binding> {
         self.workers.values().flat_map(|w| w.bindings.values())
     }
@@ -655,7 +802,7 @@ impl App {
 
     /// The commands of the native programs that it runs. Those can do anything that its user can.
     pub fn programs(&self) -> Vec<&[String]> {
-        self.services.values().map(|s| s.command.as_slice()).chain(self.jobs.values().map(|j| j.command.as_slice())).collect()
+        self.services.values().map(|s| s.command.as_slice()).filter(|c| !c.is_empty()).chain(self.jobs.values().map(|j| j.command.as_slice())).collect()
     }
 
     pub fn has_queues(&self) -> bool {
@@ -695,8 +842,24 @@ impl App {
         self.workers.iter().flat_map(|(worker, w)| w.objects.iter().filter_map(move |(class, o)| Some((worker.as_str(), class.as_str(), o.container.as_ref()?)))).collect()
     }
 
+    /// The services that are containers.
+    pub fn standing(&self) -> Vec<(&str, &Standing)> {
+        self.services.iter().filter_map(|(name, s)| Some((name.as_str(), s.container.as_ref()?))).collect()
+    }
+
+    /// Whether it needs Docker for anything.
+    pub fn has_containers(&self) -> bool {
+        !self.containers().is_empty() || !self.standing().is_empty()
+    }
+
+    /// Every image that's built for it.
     pub fn images(&self) -> Vec<ImageOf<'_>> {
-        self.containers().into_iter().flat_map(|(worker, class, c)| c.all().map(move |(name, image)| ImageOf { worker, class, name, image })).collect()
+        let own = self.containers().into_iter().flat_map(|(worker, class, c)| c.all().map(move |(name, image)| ImageOf { worker, class, name, image }));
+        let services = self.standing().into_iter().filter_map(|(class, s)| match &s.image {
+            Source::Build(image) => Some(ImageOf { worker: "", class, name: None, image }),
+            Source::Name(_) => None,
+        });
+        own.chain(services).collect()
     }
 
     /// The workers that the host calls by a handler of theirs other than `fetch()`.
@@ -705,16 +868,21 @@ impl App {
         self.workers.iter().filter(|(name, w)| !w.schedules.is_empty() || consumes(name)).map(|(name, _)| name.as_str()).collect()
     }
 
-    /// The names of every secret that a worker asks for.
+    /// The names of the secrets that its workers ask for.
+    pub fn worker_secrets(&self) -> Vec<String> {
+        let all = self.workers.values().flat_map(|w| w.bindings.values());
+        all.filter_map(|b| match b { Binding::Secret(name) => Some(name.clone()), _ => None }).collect()
+    }
+
+    /// The names of every secret that a worker or a container asks for.
     pub fn secrets(&self) -> Vec<String> {
         let mut names: Vec<_> = self
-            .workers
-            .values()
-            .flat_map(|w| w.bindings.values())
-            .filter_map(|b| match b {
-                Binding::Secret(name) => Some(name.clone()),
-                _ => None,
-            })
+            .worker_secrets()
+            .into_iter()
+            .chain(self.standing().into_iter().flat_map(|(_, s)| s.env.values()).filter_map(|v| match v {
+                Setting::Secret(s) => Some(s.secret.clone()),
+                Setting::Text(_) => None,
+            }))
             .collect();
         names.sort();
         names.dedup();
@@ -784,8 +952,19 @@ impl App {
             if !is_name(name) {
                 return err(at, "use letters, digits, - and _ in a service's name".into());
             }
-            if s.command.first().is_none_or(String::is_empty) {
-                return err(format!("{at}.command"), "name the program to start".into());
+            match &s.container {
+                None if s.command.first().is_none_or(String::is_empty) => {
+                    return err(format!("{at}.command"), "name the program to start, or give it a container".into());
+                }
+                Some(_) if !s.command.is_empty() => {
+                    return err(at, "it's a program or a container. Leave out \"command\" or \"container\"".into());
+                }
+                Some(c) => {
+                    if let Err((part, why)) = c.check() {
+                        return err(format!("{at}.container{part}"), why);
+                    }
+                }
+                None => {}
             }
             if let Some(w) = &s.cloudflare {
                 self.check_worker(name, w, &format!("{at}.cloudflare"))?;
@@ -958,7 +1137,7 @@ impl App {
             }
         }
         if w.main.is_empty() {
-            let uses = [("objects", w.objects.is_empty()), ("bindings", w.bindings.is_empty()), ("schedules", w.schedules.is_empty())];
+            let uses = [("bundled", !w.bundled), ("objects", w.objects.is_empty()), ("bindings", w.bindings.is_empty()), ("schedules", w.schedules.is_empty())];
             if w.assets.is_none() {
                 return err(format!("{at}.main"), "name the worker's script".into());
             }
@@ -1018,6 +1197,9 @@ impl App {
                 Binding::Service(t) if !self.services.contains_key(t) => {
                     return err(at, format!("there is no service \"{t}\""));
                 }
+                Binding::Service(t) if self.services[t].container.as_ref().is_some_and(|c| c.port.is_none()) => {
+                    return err(at, format!("the container of \"{t}\" has no \"port\" to call"));
+                }
                 Binding::Job(t) if !self.jobs.contains_key(t) => return err(at, format!("there is no job \"{t}\"")),
                 Binding::Queue(t) if !self.queues.contains_key(t) => {
                     return err(at, format!("there is no queue \"{t}\". Add it to \"queues\""));
@@ -1050,7 +1232,7 @@ impl App {
                 Binding::Offered(t) if !is_name(t) => return err(at, "name what the other app offers".into()),
                 Binding::Assets(false) => return err(at, "use true, or take the binding out".into()),
                 Binding::Assets(_) if w.assets.is_none() => return err(at, "this worker has no \"assets\"".into()),
-                Binding::Windows(false) => return err(at, "use true, or take the binding out".into()),
+                Binding::Windows(false) | Binding::Loader(false) => return err(at, "use true, or take the binding out".into()),
                 Binding::Secret(t) if !is_identifier(t) => {
                     return err(at, "use letters, digits and _ in a secret's name".into());
                 }
@@ -1105,6 +1287,7 @@ mod tests {
             (r#"{"workers":{"web":{"network":"some"}}}"#, "app.json, workers.web.network: unknown variant"),
             (r#"{"workers":{"web":{"assets":{"directory":"../other"}}}}"#, "app.json, workers.web.assets.directory: name a folder in the app's own folder"),
             (r#"{"workers":{"web":{"bindings":{"F":{"assets":true}}}}}"#, "app.json, workers.web.bindings.F: this worker has no \"assets\""),
+            (r#"{"workers":{"web":{"bindings":{"L":{"loader":false}}}}}"#, "app.json, workers.web.bindings.L: use true, or take the binding out"),
             (r#"{"workers":{"web":{"main":"","assets":{"directory":"x","runWorkerFirst":true}}}}"#, "app.json, workers.web.assets.runWorkerFirst: this worker has no script"),
             (r#"{"workers":{"web":{"main":"","assets":{"directory":"x"}}}}"#, "app.json, workers.web.objects: this is for a worker with a script"),
             (r#"{"workers":{"web":{"main":""}}}"#, "app.json, workers.web.main: name the worker's script"),
@@ -1112,6 +1295,18 @@ mod tests {
             (r#"{"workers":{"web":{"schedules":[{"cron":"0 * * * *"},{"cron":"0 * * * *"}]}}}"#, "app.json, workers.web.schedules[1].cron: this worker has the same"),
             (r#"{"workers":{"web":{"bindings":{"Q":{"queue":"due"}}}}}"#, "app.json, workers.web.bindings.Q: there is no queue \"due\""),
             (r#"{"workers":{"web":{"bindings":{"J":{"job":"make"}}}}}"#, "app.json, workers.web.bindings.J: there is no job \"make\""),
+            (r#"{"services":{"db":{}}}"#, "app.json, services.db.command: name the program to start, or give it a container"),
+            (r#"{"services":{"db":{"command":["x"],"container":{"image":"a:1"}}}}"#, "app.json, services.db: it's a program or a container"),
+            (r#"{"services":{"db":{"container":{"image":"postgres"}}}}"#, "app.json, services.db.container.image: give an image with its tag or digest"),
+            (r#"{"services":{"db":{"container":{"image":"--privileged:1"}}}}"#, "app.json, services.db.container.image: give an image"),
+            (r#"{"services":{"db":{"container":{"image":"localhost:5000/postgres"}}}}"#, "app.json, services.db.container.image: give an image"),
+            (r#"{"services":{"db":{"container":{"image":"a:1","volumes":{"../x":"/data"}}}}}"#, "app.json, services.db.container.volumes.../x: use letters"),
+            (r#"{"services":{"db":{"container":{"image":"a:1","volumes":{"x":"/"}}}}}"#, "app.json, services.db.container.volumes.x: give the whole path"),
+            (r#"{"services":{"db":{"container":{"image":"a:1","volumes":{"x":"/a/../b"}}}}}"#, "app.json, services.db.container.volumes.x: give the whole path"),
+            (r#"{"services":{"db":{"container":{"image":"a:1","volumes":{"x":"/a","y":"/a/b"}}}}}"#, "app.json, services.db.container.volumes.y: another volume"),
+            (r#"{"services":{"db":{"container":{"image":"a:1","grace":61}}}}"#, "app.json, services.db.container.grace: give a number of seconds, at most 60"),
+            (r#"{"services":{"db":{"container":{"image":"a:1","privileged":true}}}}"#, "app.json, services.db.container.privileged: unknown field"),
+            (r#"{"services":{"db":{"container":{"image":"a:1"}}},"workers":{"web":{"bindings":{"D":{"service":"db"}}}}}"#, "app.json, workers.web.bindings.D: the container of \"db\" has no \"port\""),
             (r#"{"jobs":{"make":{"command":[]}}}"#, "app.json, jobs.make.command: name the program"),
             (r#"{"jobs":{"make":{"command":["x"],"timeout":0}}}"#, "app.json, jobs.make.timeout: give a number from 1"),
             (r#"{"jobs":{"make":{"command":["x"],"done":"due"}}}"#, "app.json, jobs.make.done: there is no queue \"due\""),

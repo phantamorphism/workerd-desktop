@@ -147,7 +147,7 @@ A worker starts a native program for one piece of work, gives it files and gets 
 much memory is ended with everything it started, no more run at once than `app.json` says, nothing is left running
 when the app stops or is killed, the app hears of a run that ended while it was off, and the manager shows how far
 each one is and can stop it.
-A job in a container is an object that starts one, and hears when it ended. See 20.
+A job in a container is an object that starts one, and hears when it ended. See 25.
 
 ## 16. A folder of files
 
@@ -219,6 +219,14 @@ name, address or header in a call leads to Cell itself or another app; ending a 
 and no tunnel is left after `cell stop`, a crash, or a kill of any of the programs. Tested with stand-ins for the two
 tunnels' programs. It hasn't been tried with a real one.
 
+## 24. Code that an app loads while it runs
+
+An app runs code that it got or made itself, with the calls of Cloudflare's Worker Loader.
+
+**Works when** the same app gets the same from it on the desktop, in a published app and under `wrangler dev`; loaded code
+that is given nothing reaches nothing, this computer included; code for which nothing is said reaches no more than the
+worker that loads it; none finds Cell's own parts or another app; and whoever installs or updates the app is told before.
+
 ## Next
 
 - **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.
@@ -234,7 +242,7 @@ tunnels' programs. It hasn't been tried with a real one.
 - A hardened sandbox for apps you don't trust
 - Windows, the operating system
 
-## 20. Containers
+## 25. Containers
 
 A Durable Object has a Linux container of its own, with the code that it would have on Cloudflare. Docker or OrbStack
 runs it.
@@ -244,3 +252,7 @@ what runs on it, its network or another container, and none of those can reach i
 goes through the worker, if the worker says so; the app starts without Docker, says what's missing and goes on by itself
 once it's there; nothing is left running after a stop, a quit or a crash; one that's asked to stop has the time it was
 given to finish; and a new version's images are built while the old one runs. Tested on Linux.
+
+An app or an extension also runs containers beside it, as services: a database keeps its data over a stop, a crash and a restore;
+one that's kept stays up, is found again and shows wherever it can be stopped; what each gets is shown before the app is added;
+and removing the app leaves none, and its folders only if someone wants them.

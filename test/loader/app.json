@@ -1,0 +1,24 @@
+{
+  "id": "dev.example.loader",
+  "name": "Loader",
+  "compatibilityDate": "2026-12-01",
+  "entry": "web",
+  "workers": {
+    "web": {
+      "main": "src/web.js",
+      "compatibilityFlags": ["nodejs_compat"],
+      "objects": { "Box": {} },
+      "bindings": {
+        "BOX": { "object": "Box" },
+        "LOADER": { "loader": true },
+        "OWN": { "value": "something of the app's" },
+        "QUIET": { "worker": "quiet" },
+        "WIDE": { "worker": "wide" }
+      }
+    },
+    "quiet": { "main": "src/web.js", "compatibilityFlags": ["nodejs_compat"], "bindings": { "LOADER": { "loader": true } }, "network": "none" },
+    "wide": { "main": "src/web.js", "compatibilityFlags": ["nodejs_compat"], "bindings": { "LOADER": { "loader": true } }, "network": "all" }
+  },
+  "windows": { "main": {} },
+  "access": "local"
+}

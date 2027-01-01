@@ -233,16 +233,18 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
 ```
 
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
-  `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports, which can have
+  `import page from "./page.html"` work. Packages get Node's modules, as `events` or as `node:events`, with the flag
+  `nodejs_compat` or a `compatibilityDate` from 2026-08-04 on. If another tool has made one file of it already, such as
+  `wrangler deploy --dry-run --outdir dist`, `"bundled": true` runs that as it is. `objects` lists the Durable Object classes a worker exports, which can have
   [containers](#containers), and `assets` a [folder of files](#a-folder-of-files) that it serves.
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `job`, `bucket`, `queue`,
-  `topic`, `secret`, `assets`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
+  `topic`, `secret`, `assets`, `loader`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
   reach nothing it isn't bound to, apart from the public internet, which `"network": "none"` turns off.
 - **Secrets:** app.json holds their names. The values are in the system's keychain. Set them in the app's settings, or
   from a terminal: `cell secret <app> <name>` asks for the value without showing it, or reads it from another program,
   as in `cell secret notes KEY < key.txt`. The value is never part of the command, where the shell and other programs
   could see it. `<app>` can be a folder too, for an app that only runs by itself.
-- **`services`:** native programs that start with the app, such as a vault in Rust. Each answers HTTP
+- **`services`:** programs that start with the app, such as a vault in Rust, or [containers](#a-container-beside-an-app). A program answers HTTP
   on a Unix socket: it prints `ready` once it listens, then reads one line from stdin, the only
   process id it should answer. See `examples/notes/vault`.
 - **`jobs`:** native programs that run once for each call, such as one that transcribes a recording. See
@@ -426,6 +428,77 @@ const answer = await this.ctx.container.getTcpPort(8080).fetch("http://box/");
 
 The app's settings show all of it under **Containers**. `examples/containers` is an app to try it with.
 
+### A container beside an app
+
+An app or an extension can also run a container that isn't a Durable Object's, such as a database or a storage server. It's
+one of its `services`, with a `container` in place of a `command`:
+
+```json
+"services": {
+  "db": {
+    "container": {
+      "image": "postgres:17-alpine",
+      "port": 5432, "protocol": "tcp",
+      "volumes": { "data": "/var/lib/postgresql/data" },
+      "env": { "POSTGRES_DB": "notes", "POSTGRES_PASSWORD": { "secret": "DB_PASSWORD" } },
+      "network": "none"
+    }
+  }
+},
+"workers": { "web": { "main": "web.js", "bindings": { "DB": { "service": "db" } } } }
+```
+
+- **`image`** needs its tag or its digest. Cell fetches it once and then keeps to it, and the settings show its digest. It can
+  also be `{ "dockerfile": "db/Dockerfile" }`. `command` takes the place of the image's own arguments.
+- **A worker calls it** through the binding: `env.DB.fetch()`, or with `"protocol": "tcp"` `env.DB.connect("db:5432")`. A call waits
+  while the container starts, up to a minute.
+- **`volumes`** are folders that stay when the container goes. Cell keeps them in the app's own data, in `services/<service>`, so
+  they're in [backups](#backups), and the container is held still while one is made. No other folder can be mounted. On Linux
+  some images keep files for another user. A backup names those, since it can't read them.
+- **`env`** is text, or one of the app's secrets. A secret isn't in `app.json` or on a command line. Whoever can use Docker on
+  this computer can see it, though.
+- **`network`** is what it reaches: the internet, or nothing with `"none"`, and only with `"all"` this computer and your own
+  network. The app's containers always reach each other, by the names of their services.
+- **`ports`** lets other programs on this computer in, such as `{ "15432": 5432 }`: the port here, and the one in the container.
+  Nobody on your network gets in.
+- **`keep`** decides what happens when the app stops. Without it the container gets `grace` seconds to finish, 10 if left out,
+  and goes, also when Cell quits or crashes. With `"keep": true` it stays up, and the app finds it again at its next start. Cell shows
+  each one that stays up, beside the app, in its own settings and in `cell status`, with a button to stop it. Docker doesn't
+  start one again by itself after a restart of the computer.
+- **If it ends by itself,** its last lines are in the app's log, and it starts again after a pause that grows.
+- **`memory`** and **`cpus`** are limits, as above. It gets no privileges, and never Docker itself.
+- **Before the app is added,** Cell shows what each container gets, and an update that asks for more needs another yes. Removing
+  the app stops them all, and asks whether to delete what they keep. An image that was fetched stays in Docker.
+
+## Code that comes while it runs
+
+A binding `{ "loader": true }` lets a worker run code that isn't in the app, such as a plugin that someone adds or a tool
+that a model wrote. It's Cloudflare's [Worker Loader](https://developers.cloudflare.com/dynamic-workers/), with the same calls:
+
+```json
+"web": { "main": "src/web.ts", "bindings": { "LOADER": { "loader": true } } }
+```
+
+```ts
+const tool = env.LOADER.get(hash, () => ({          // a WorkerLoader. load() takes the same, and keeps nothing for next time
+  compatibilityDate: "2026-12-01",
+  mainModule: "tool.js",
+  modules: { "tool.js": source },
+  globalOutbound: null,                             // it reaches nothing
+}));
+const answer = await tool.getEntrypoint().fetch(req);
+```
+
+- **It starts with nothing.** It finds in its `env` what you give it there, and none of the app's bindings or secrets.
+- **What it can reach is yours to say.** With `globalOutbound: null` that's nothing, also not this computer. With an
+  entrypoint of your own, such as `ctx.exports.Out()`, every request goes through that. **Left out, it reaches what the worker
+  that loads it does,** and never more: with `"network": "all"` in `app.json` that's your whole network too.
+- **There's no limit on its time here.** `limits.cpuMs` counts on Cloudflare, but workerd on a computer doesn't keep it. Code
+  that loops for ever holds up its whole app until you stop that.
+- **It can have an object of its own,** with `getDurableObjectClass()` and `ctx.facets`. What that saves is in the app's data.
+- **Whoever installs the app is told once,** before it's added or when an update brings this, that it can run code that
+  isn't in its repository. Cell doesn't ask about each thing that it loads.
+
 ## From when you log in
 
 **Start when I log in**, in Cell's settings under **In the background**, is off until you turn it on. Cell then
@@ -473,8 +546,8 @@ another server that speaks S3, add `--endpoint https://...`.
 In a container, run these with `docker exec`, and the key with `-e`. A folder has to be a volume of its own, since what
 isn't on one goes with the container.
 
-What's in a backup is everything that the app keeps with Cell: its Durable Objects, buckets, queues, topics, jobs, and
-when its schedules ran. What isn't:
+What's in a backup is everything that the app keeps with Cell: its Durable Objects, buckets, queues, topics, jobs, what
+its containers keep in `volumes`, and when its schedules ran. What isn't:
 
 - **Secrets.** A backup has only their names, and `restore` says which ones you have to set. What an app saves itself
   is in it, also if that's a token.
@@ -694,8 +767,9 @@ and with the same bundled code, and prints the commands to try and deploy them. 
 - **Folders of files** are static assets, copied into the project.
 - **Containers** are Cloudflare's, from the same Dockerfiles. Wrangler builds them, for `linux/amd64`, and needs Docker for
   that. With one `image`, `memory` and `cpus` become the smallest instance that has both, and with
-  several the code says it in `start()`. `grace` and `fuse` do nothing there: Cloudflare
+  several the code says it in `start()`. One beside the app doesn't run there, and needs a worker in its place, as a native service does. `grace` and `fuse` do nothing there: Cloudflare
   gives every container 15 minutes to finish, and lets all of them mount.
+- **Code that comes while it runs** works the same there. It needs a paid Workers plan, and its limits are kept.
 - **Secrets** are Worker secrets with the same names in `env`.
 - **Buckets** are R2 buckets, with the app's id before their name. Make them before the first deploy: the
   commands to do that are printed too.
@@ -798,6 +872,7 @@ npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler 
 ## Known limits
 
 - workerd isn't a hardened sandbox, and neither is this. Run only apps you trust.
+- Loading code is experimental in workerd. A loop in code that an app loads holds up that app, and no other.
 - workerd marks its on-disk storage as experimental, so its version is pinned in `package.json`.
 - Buckets use workerd's own R2, which is experimental as well. A file's name can't have `.` or `..`
   between slashes there, and one part of an upload in parts can be 64 MB at most.

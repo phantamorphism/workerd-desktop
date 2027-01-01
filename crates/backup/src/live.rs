@@ -176,6 +176,10 @@ fn walk(folder: &Path, under: &str, all: &mut BTreeMap<String, Found>, left_out:
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::PermissionDenied && is_container_s(under) => {
+            left_out.push(format!("{}: {ANOTHER_S}", under.trim_end_matches('/')));
+            return Ok(());
+        }
         Err(e) => return Err(at(folder)(e)),
     };
     let before = all.len();
@@ -199,6 +203,8 @@ fn walk(folder: &Path, under: &str, all: &mut BTreeMap<String, Found>, left_out:
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 Err(e) => return Err(at(&entry.path())(e)),
             }
+        } else if about.is_file() && is_container_s(&path) && fs::File::open(entry.path()).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied) {
+            left_out.push(format!("{path}: {ANOTHER_S}"));
         } else if about.is_file() {
             let kind = if is_database(&path) { Kind::Database } else { Kind::File };
             let (mode, mark) = (about.permissions().mode() & 0o777, Mark::of(&path, &about));
@@ -212,6 +218,13 @@ fn walk(folder: &Path, under: &str, all: &mut BTreeMap<String, Found>, left_out:
     }
     Ok(())
 }
+
+/// A folder that a container has. On Linux what's in there can belong to another user.
+fn is_container_s(path: &str) -> bool {
+    path.starts_with("services/")
+}
+
+const ANOTHER_S: &str = "its container made it for another user of this computer, so Cell can't read it";
 
 /// What's only there for a moment, or only for whoever has the files open now.
 fn is_passing(path: &str) -> bool {
