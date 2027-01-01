@@ -383,9 +383,13 @@ impl Engine {
             "HostConfig": { "NetworkMode": net, "PortBindings": ports, "CapAdd": ["NET_ADMIN"], "Init": true },
             "NetworkingConfig": { "EndpointsConfig": { &net: { "Aliases": [name] } } },
         });
-        if spec.network == Network::Public {
+        match spec.network {
             // Docker's usual ones are often on this computer's own network, where it can't go.
-            pod["HostConfig"]["Dns"] = json!(["1.1.1.1", "8.8.8.8"]);
+            Network::Public => pod["HostConfig"]["Dns"] = json!(["1.1.1.1", "8.8.8.8"]),
+            // Docker itself would ask for the names that it doesn't know, and that alone can carry something out. Nobody
+            // has this address, and the walls are in front of it.
+            Network::None | Network::Sites(_) => pod["HostConfig"]["Dns"] = json!(["192.0.2.1"]),
+            Network::All => {}
         }
 
         let mounts = spec.volumes.iter().map(|(volume_, to)| Ok(json!({ "Type": "bind", "Source": volume(state, &app.id, name, volume_)?, "Target": to }))).collect::<Result<Vec<_>, String>>()?;
@@ -417,7 +421,7 @@ impl Engine {
             it.to_string()
         };
         // This computer's own addresses come and go, and only matter to a new one.
-        let made = code(&format!("{}{}{:?}{:?}", about(&it), env.keys().cloned().collect::<Vec<_>>().join(","), (&spec.port, &spec.ports, &spec.network), POD));
+        let made = code(&format!("{}{}{:?}{:?}", about(&it), env.keys().cloned().collect::<Vec<_>>().join(","), (&spec.port, &spec.ports, &spec.network, &pod["HostConfig"]["Dns"]), POD));
         for what in [&mut pod, &mut it] {
             what["Labels"][MADE] = made.clone().into();
         }

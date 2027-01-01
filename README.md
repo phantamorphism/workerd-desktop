@@ -282,8 +282,11 @@ its network, and `"none"` is nothing. Or it's a list:
 - **What isn't in it** gets a 403 with the header `cell-refused`, and a line in the app's log.
 - **`connect()` is refused,** because it names no site. WebSockets work.
 - **Names in the list that lead into the house** go nowhere, as with `public`.
+- **No other name is looked up,** since that alone could carry something out. With `"none"` none is. A star lets the worker make up
+  names below that site, and whoever has the site sees them.
 
-It holds for one worker, and workers can hand things to each other. So **Reach** shows the widest of them first. Native
+It holds for workers, and not for the app's pages: those load from any site, as in a browser. And it holds for one worker, while
+workers can hand things to each other. So **Reach** shows the widest of them first. Native
 programs, in `services` and `jobs`, can do what you can, list or not. A list doesn't hold for a
 [container](#containers), so a worker that has one can't have a list. One [beside the app](#a-container-beside-an-app) can't
 have one either. Give it `"none"` and let a worker fetch for it, or **Reach** counts all that it reaches.
@@ -300,7 +303,7 @@ else the stand-in goes out as it is. So no package in the app can read the secre
 may reach. A body goes out as it is, and so does what `connect()` sends.
 
 Some services want each request signed with the key, and then the worker has to have it. `"seen": true` beside `for` gives it
-that, and then the worker's `network` can list nothing but those sites. If another worker of the app reaches more, or it runs
+that, and then the worker's `network` can list nothing but those sites. If the app has pages, another worker of it reaches more, or it runs
 native programs or a container that reaches the internet, **Reach** says that the key could be handed on. A secret that is for
 some sites can't go to a container.
 
@@ -532,7 +535,7 @@ one of its `services`, with a `container` in place of a `command`:
   some images keep files for another user. A backup names those, since it can't read them.
 - **`env`** is text, or one of the app's secrets. A secret isn't in `app.json` or on a command line. Whoever can use Docker on
   this computer can see it, though.
-- **`network`** is what it reaches: the internet, or nothing with `"none"`, and only with `"all"` this computer and your own
+- **`network`** is what it reaches: the internet, or with `"none"` nothing, not even a name server, and only with `"all"` this computer and your own
   network. The app's containers always reach each other, by the names of their services.
 - **`ports`** lets other programs on this computer in, such as `{ "15432": 5432 }`: the port here, and the one in the container.
   Nobody on your network gets in.

@@ -64,7 +64,8 @@ export function reach(x, app) {
     ...Object.entries(adds).map(([p, l]) => [`Adds ${p}`, list(l) + refused(p)]),
     x.extends && ["Can call", x.uses.length ? `${list(x.uses)} from ${app?.name ?? x.extends.app}` : "Nothing in the app"],
     x.follows.length > 0 && ["Follows", `${list(x.follows.map((f) => { const [id, topic] = f.split("/"); return `${topic} from ${nameOf(id)}`; }))}. It gets every event there`],
-    ["Sites", sites(x.network)],
+    // What its workers fetch is all that Cell can hold to it. A page loads what it likes, as in any browser.
+    ["Sites", x.windows && (Array.isArray(x.network) || x.network === "none") ? `${sites(x.network)}. That holds for its workers, and its pages can load from any site, as in a browser` : sites(x.network)],
     x.asks.length > 0 && ["Asks", asked(x)],
     x.addresses.length > 0 && ["Reaches", list(x.addresses.map((a) => `${a}, ${placeOf(a)}`))],
     x.loads && ["Loads code", "It can run code that isn't in its repository, such as a plugin that it gets later. You aren't asked each time. That code can reach no more than the app can."],

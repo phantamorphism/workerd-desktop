@@ -169,7 +169,7 @@ try {
   await p.sees("Add Reach?"); await p.picture("reach-add");
   check("adding it says who gets its secrets, whom it asks and where it goes", await p.sees("Add Reach?") && await p.run(() => {
     const t = document.querySelector("dialog").innerText;
-    return [/KEY: only http:\/\/localhost:8801 gets it/, /OTHER: its code can read it/, /News, for content and own/, /http:\/\/localhost:8803, on this computer/].every((r) => r.test(t)) || t;
+    return [/KEY: only http:\/\/localhost:8801 gets it/, /OTHER: its code can read it.*could be handed it/,  /News, for content and own/, /http:\/\/localhost:8803, on this computer/].every((r) => r.test(t)) || t;
   }) === true, await p.run(() => document.querySelector("dialog").innerText));
   await p.picture("reach-add");
   await p.click("css:dialog footer .ui-main");

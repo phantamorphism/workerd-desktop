@@ -1,0 +1,12 @@
+{
+  "id": "dev.example.names",
+  "name": "Names",
+  "compatibilityDate": "2026-12-01",
+  "entry": "open",
+  "workers": {
+    "open": { "main": "web.js", "bindings": { "LOADER": { "loader": true }, "NONE": { "worker": "none" }, "LIST": { "worker": "list" } } },
+    "list": { "main": "web.js", "bindings": { "LOADER": { "loader": true } }, "network": ["http://http.own.test", "http://*.below.test"] },
+    "none": { "main": "web.js", "bindings": { "LOADER": { "loader": true } }, "network": "none" }
+  },
+  "windows": { "main": {} }
+}

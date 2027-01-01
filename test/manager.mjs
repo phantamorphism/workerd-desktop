@@ -48,7 +48,7 @@ try {
   await p.click("Cancel");
 
   await look(p, chat);
-  check("an app says what it can reach first", await p.sees("Add Chat?") && /Sites\s+None/.test(await p.text()));
+  check("an app says what it can reach first", await p.sees("Add Chat?") && /Sites\s+None\. That holds for its workers, and its pages can load from any site/.test(await p.text()));
   shot("add");
   await p.click("Add and start");
   check("then it runs", await p.sees("1 running"));

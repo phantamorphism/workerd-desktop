@@ -922,10 +922,11 @@ impl App {
         self.workers.iter().flat_map(|(name, w)| w.bindings.values().filter_map(move |b| if let Binding::Secret(Secret::Kept(k)) = b { Some((name.as_str(), k)) } else { None })).collect()
     }
 
-    /// The secrets that a worker sees and could hand on to something else in this app that isn't held to their sites.
+    /// The secrets that a worker sees and could hand on to something else in this app that isn't held to their sites, as
+    /// its pages aren't.
     pub fn loose(&self) -> Vec<&str> {
         let wide = |n: &Network| matches!(n, Network::Public | Network::All);
-        let free = |but: &str| !self.programs().is_empty() || self.standing().iter().any(|(_, s)| wide(&s.network)) || self.workers.iter().any(|(name, w)| name != but && wide(&w.network));
+        let free = |but: &str| !self.windows.is_empty() || !self.programs().is_empty() || self.standing().iter().any(|(_, s)| wide(&s.network)) || self.workers.iter().any(|(name, w)| name != but && wide(&w.network));
         let mut all: Vec<_> = self.kept().into_iter().filter(|(worker, k)| k.seen && free(worker)).map(|(_, k)| k.name.as_str()).collect();
         all.sort_unstable();
         all.dedup();
