@@ -60,6 +60,7 @@ const app = () => ({
   assert.ok(cfg.renameJob(a, "say", "write") && cfg.renameQueue(a, "over", "ended") && !cfg.renameJob(a, "write", ""));
   assert.deepEqual([cfg.tidy(a).jobs, a.workers.api.bindings], [{ write: { command: ["x"], done: "ended" } }, { J: { job: "write" } }]);
 }
+assert.deepEqual(cfg.tidy({ workers: { w: { main: "", assets: { directory: "x", notFoundHandling: "none" } }, v: { main: "v.js", assets: undefined } } }), { workers: { w: { assets: { directory: "x" } }, v: { main: "v.js" } } });
 for (const v of ["plain", "", "8080", "true", "{x", '"quoted"', "-", 8080, true, null, { a: [1, "b"] }, ["x"]]) {
   assert.deepEqual(cfg.readValue(cfg.showValue(v)), v, `the value ${JSON.stringify(v)} should survive the form`);
 }

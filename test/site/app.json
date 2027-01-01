@@ -1,0 +1,27 @@
+{
+  "id": "dev.example.site",
+  "name": "Site",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "src/web.js",
+      "assets": {
+        "directory": "public",
+        "runWorkerFirst": ["/api/*"]
+      },
+      "bindings": {
+        "FILES": { "assets": true },
+        "DOCS": { "worker": "docs" }
+      }
+    },
+    "docs": {
+      "assets": {
+        "directory": "docs",
+        "notFoundHandling": "404-page"
+      }
+    }
+  },
+  "entry": "web",
+  "windows": { "main": {} },
+  "access": "local"
+}

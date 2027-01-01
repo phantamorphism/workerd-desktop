@@ -1,7 +1,7 @@
 //! `app.json`: what an app is made of.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -240,7 +240,12 @@ pub enum Access {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Worker {
+    /// The script. A worker with `assets` can do without one: then it only serves those files.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub main: String,
+    /// A folder of files to serve, such as pages with their scripts, pictures and fonts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assets: Option<Assets>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compatibility_flags: Vec<String>,
     /// Durable Object classes that this worker exports. Each has its own SQLite storage.
@@ -253,6 +258,84 @@ pub struct Worker {
     /// When to call this worker's `scheduled()`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schedules: Vec<Schedule>,
+}
+
+/// What Cloudflare calls a Worker's static assets. A request for one of the files gets it, and the worker gets the rest.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Assets {
+    /// The folder, in the app's own.
+    pub directory: String,
+    /// What a page gets for a path that isn't a file. Without this the worker answers, or a 404 if there's no script.
+    #[serde(default, skip_serializing_if = "NotFound::is_none")]
+    pub not_found_handling: NotFound,
+    /// Which addresses a page has: by default `/about` for `about.html`, and `/docs/` for `docs/index.html`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html_handling: Option<HtmlHandling>,
+    /// Has the worker answer first, also where there is a file: for everything, or for paths such as `/api/*`.
+    #[serde(default, skip_serializing_if = "WorkerFirst::is_no")]
+    pub run_worker_first: WorkerFirst,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub enum NotFound {
+    #[default]
+    #[serde(rename = "none")]
+    None,
+    /// `index.html`, for a page that reads its own address.
+    #[serde(rename = "single-page-application")]
+    Page,
+    /// The nearest `404.html`.
+    #[serde(rename = "404-page")]
+    Missing,
+}
+
+impl NotFound {
+    fn is_none(&self) -> bool {
+        *self == Self::None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum HtmlHandling {
+    AutoTrailingSlash,
+    ForceTrailingSlash,
+    DropTrailingSlash,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum WorkerFirst {
+    Always(bool),
+    For(Vec<String>),
+}
+
+impl Default for WorkerFirst {
+    fn default() -> Self {
+        Self::Always(false)
+    }
+}
+
+impl WorkerFirst {
+    fn is_no(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Assets {
+    /// The same in the words of Cloudflare's own config.
+    pub(crate) fn theirs(&self) -> Value {
+        let mut all = serde_json::json!({ "not_found_handling": self.not_found_handling });
+        if let Some(h) = self.html_handling {
+            all["html_handling"] = serde_json::json!(h);
+        }
+        if !self.run_worker_first.is_no() {
+            all["run_worker_first"] = serde_json::json!(self.run_worker_first);
+        }
+        all
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -329,6 +412,8 @@ pub enum Binding {
     Offered(String),
     /// This app's own windows, to open and control: always `true`.
     Windows(bool),
+    /// The files in this worker's own `assets`, to `fetch()`: always `true`.
+    Assets(bool),
     /// A plain value. Text arrives as a string, anything else as parsed JSON.
     Value(Value),
 }
@@ -588,6 +673,9 @@ impl App {
                 if !w.objects.is_empty() || w.bindings.values().any(|b| matches!(b, Binding::Service(_))) {
                     return err(format!("{at}.cloudflare"), "it can't have Durable Objects or call a native service".into());
                 }
+                if w.assets.is_some() {
+                    return err(format!("{at}.cloudflare.assets"), "this is for the app's own workers".into());
+                }
             }
         }
         if let Some(point) = self.accepts.iter().find(|p| !is_name(p)) {
@@ -717,8 +805,26 @@ impl App {
 
     fn check_worker(&self, name: &str, w: &Worker, at: &str) -> Result<(), (String, String)> {
         let err = |at: String, why: String| Err((at, why));
+        if let Some(a) = &w.assets {
+            // The worker can hand out what's in there, so it has to be the app's own.
+            if a.directory.is_empty() || Path::new(&a.directory).components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
+                return err(format!("{at}.assets.directory"), "name a folder in the app's own folder, like public".into());
+            }
+            if w.main.is_empty() && !a.run_worker_first.is_no() {
+                return err(format!("{at}.assets.runWorkerFirst"), "this worker has no script to run".into());
+            }
+        }
         if w.main.is_empty() {
-            return err(format!("{at}.main"), "name the worker's script".into());
+            let uses = [("objects", w.objects.is_empty()), ("bindings", w.bindings.is_empty()), ("schedules", w.schedules.is_empty())];
+            if w.assets.is_none() {
+                return err(format!("{at}.main"), "name the worker's script".into());
+            }
+            if let Some((what, _)) = uses.iter().find(|(_, none)| !none) {
+                return err(format!("{at}.{what}"), "this is for a worker with a script. Add \"main\"".into());
+            }
+            if let Some((q, _)) = self.queues.iter().find(|(_, q)| q.consumer.as_deref() == Some(name)) {
+                return err(format!("queues.{q}.consumer"), format!("{name} has no script to take messages with"));
+            }
         }
         if let Some(class) = w.objects.keys().find(|c| !is_identifier(c)) {
             return err(format!("{at}.objects.{class}"), "this isn't a class name".into());
@@ -777,6 +883,8 @@ impl App {
                     return err(at, "only an extension is offered something. Add \"extends\" to say what this extends".into());
                 }
                 Binding::Offered(t) if !is_name(t) => return err(at, "name what the other app offers".into()),
+                Binding::Assets(false) => return err(at, "use true, or take the binding out".into()),
+                Binding::Assets(_) if w.assets.is_none() => return err(at, "this worker has no \"assets\"".into()),
                 Binding::Windows(false) => return err(at, "use true, or take the binding out".into()),
                 Binding::Secret(t) if !is_identifier(t) => {
                     return err(at, "use letters, digits and _ in a secret's name".into());
@@ -830,6 +938,11 @@ mod tests {
             (r#"{"workers":{"web":{"bindings":{"N":{"worker":"api"}}}}}"#, "there is no worker \"api\""),
             (r#"{"workers":{"api":{"main":"b.js"}}}"#, "app.json, entry:"),
             (r#"{"workers":{"web":{"network":"some"}}}"#, "app.json, workers.web.network: unknown variant"),
+            (r#"{"workers":{"web":{"assets":{"directory":"../other"}}}}"#, "app.json, workers.web.assets.directory: name a folder in the app's own folder"),
+            (r#"{"workers":{"web":{"bindings":{"F":{"assets":true}}}}}"#, "app.json, workers.web.bindings.F: this worker has no \"assets\""),
+            (r#"{"workers":{"web":{"main":"","assets":{"directory":"x","runWorkerFirst":true}}}}"#, "app.json, workers.web.assets.runWorkerFirst: this worker has no script"),
+            (r#"{"workers":{"web":{"main":"","assets":{"directory":"x"}}}}"#, "app.json, workers.web.objects: this is for a worker with a script"),
+            (r#"{"workers":{"web":{"main":""}}}"#, "app.json, workers.web.main: name the worker's script"),
             (r#"{"workers":{"web":{"schedules":[{"cron":"61 * * * *"}]}}}"#, "app.json, workers.web.schedules[0].cron: 61 isn't a minute"),
             (r#"{"workers":{"web":{"schedules":[{"cron":"0 * * * *"},{"cron":"0 * * * *"}]}}}"#, "app.json, workers.web.schedules[1].cron: this worker has the same"),
             (r#"{"workers":{"web":{"bindings":{"Q":{"queue":"due"}}}}}"#, "app.json, workers.web.bindings.Q: there is no queue \"due\""),
