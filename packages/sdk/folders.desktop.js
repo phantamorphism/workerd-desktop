@@ -29,14 +29,12 @@ class Folder {
   async write(path, body) {
     const end = crypto.randomUUID(), from = new Response(body ?? "").body?.getReader(), { readable, writable } = new IdentityTransformStream(), to = writable.getWriter();
     let broke = null;
+    const next = () => from.read().catch((e) => { broke = e; throw e; });
     (async () => {
-      try {
-        for (let part; from && !(part = await from.read()).done;) await to.write(part.value);
-      } catch (e) { broke = e; }
-      if (broke) return to.abort(broke);
+      for (let part; from && !(part = await next()).done;) await to.write(part.value);
       await to.write(new TextEncoder().encode(end));
       await to.close();
-    })().catch(() => {});
+    })().catch((e) => to.abort(e)).catch(() => {});
     try {
       return await asked(this.#host.fetch(this.#at("file", { path }), { method: "PUT", body: readable, headers: { "cell-end": end } }));
     } catch (e) { throw broke ?? e; } finally { from?.cancel().catch(() => {}); }

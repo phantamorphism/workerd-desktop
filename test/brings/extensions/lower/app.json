@@ -1,0 +1,16 @@
+{
+  "id": "dev.example.brings-lower",
+  "name": "Lower",
+  "description": "Writes a word in lower case.",
+  "compatibilityDate": "2026-12-01",
+  "extends": {
+    "app": "dev.example.brings",
+    "adds": [{ "to": "way", "worker": "way", "info": { "name": "lower" } }]
+  },
+  "workers": {
+    "way": {
+      "main": "way.js",
+      "network": "none"
+    }
+  }
+}

@@ -20,6 +20,8 @@ Apps in the manager go on when its window closes.
 
   cell status                  says what runs, and its address for a browser
   cell stop                    stops all of it
+  cell restart <app>           starts an app again with the code it has now, and the extensions
+                               of it that run
   cell start [folder]          starts it in the background, with no window
 
   cell install <address>       adds an app from a Git repository, and runs it
@@ -140,8 +142,8 @@ for (const [option, variable] of [["port", "CELL_PORT"], ["listen", "CELL_LISTEN
 if (values.data) process.env.CELL_DATA = resolve(values.data);
 
 // A folder with one of these names still opens as ./start
-const command = ["start", "status", "stop", "install", "update", "secret", "backup", "copies", "restore"].includes(positionals[0]) ? positionals.shift() : null;
-const [least, most, wrong] = { status: [0, 0, "cell status takes no app."], stop: [0, 0, "cell stop takes no app."], install: [1, 1, "Give the address of a Git repository, for example: cell install https://github.com/someone/app"], secret: [1, 2, "Name the app, or the app and the secret: cell secret notes API_KEY. The value isn't part of the command, where the shell would keep it: Cell asks for it."], copies: [1, 1, "Name the app, for example: cell copies notes"], restore: [2, 2, "Name the app and the backup. `cell copies <app>` lists them."] }[command] ?? [0, 1, "Name one app at a time."];
+const command = ["start", "status", "stop", "restart", "install", "update", "secret", "backup", "copies", "restore"].includes(positionals[0]) ? positionals.shift() : null;
+const [least, most, wrong] = { status: [0, 0, "cell status takes no app."], stop: [0, 0, "cell stop takes no app."], restart: [1, 1, "Name the app, for example: cell restart notes"], install: [1, 1, "Give the address of a Git repository, for example: cell install https://github.com/someone/app"], secret: [1, 2, "Name the app, or the app and the secret: cell secret notes API_KEY. The value isn't part of the command, where the shell would keep it: Cell asks for it."], copies: [1, 1, "Name the app, for example: cell copies notes"], restore: [2, 2, "Name the app and the backup. `cell copies <app>` lists them."] }[command] ?? [0, 1, "Name one app at a time."];
 if (positionals.length < least || positionals.length > most) stop(wrong);
 const about = ["to", "endpoint", "region", "every", "days"].filter((o) => values[o] !== undefined), git = ["install", "update"].includes(command);
 if (about.length && command !== "backup") stop(`--${about[0]} goes with cell backup.`);
@@ -151,7 +153,7 @@ if (command && (values.standalone || values.headless)) stop(`cell ${command} is 
 if (values.standalone && !positionals.length) stop("Name the app to run, for example: cell examples/notes --standalone");
 
 // These name an app in Cell's list, by its id or its name, or an address.
-const named = git || ["secret", "backup", "copies", "restore"].includes(command);
+const named = git || ["restart", "secret", "backup", "copies", "restore"].includes(command);
 const app = named ? [...positionals, ...about.flatMap((o) => [`--${o}`, values[o]]), ...(values.yes ? ["--yes"] : []), ...(values.delete ? ["--delete"] : [])] : positionals.map(appFolder);
 const screen = process.platform === "darwin" || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 const headless = values.headless || !screen;

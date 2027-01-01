@@ -164,7 +164,7 @@ fn begin(apps: Vec<PathBuf>, apart: bool, kept: bool) -> Answer<()> {
         closing.close();
         let _ = end.send(());
     });
-    let given: Vec<_> = apps.iter().filter_map(|dir| core.registry.listed(dir).inspect_err(|e| eprintln!("{e}")).ok()).collect();
+    let given: Vec<_> = apps.iter().filter_map(|dir| core.listed(dir).inspect_err(|e| eprintln!("{e}")).ok()).collect();
     let resume = core.store.get().resume;
     core.run_all(core.registry.all().into_iter().filter(|e| (resume && e.on) || given.iter().any(|g| g.id == e.id)).collect());
     let copying = core.clone();

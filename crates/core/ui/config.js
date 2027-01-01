@@ -150,7 +150,7 @@ export function tidy(app) {
   for (const f of Object.values(app.folders ?? {})) drop(f, "write", (v) => !v);
   if (app.extends) drop(app.extends, "adds", empty);
   for (const a of app.extends?.adds ?? []) drop(a, "info", (v) => v == null || v === "");
-  for (const k of ["services", "windows", "jobs", "queues", "topics", "folders", "port", "public", "accepts", "offers"]) drop(app, k, empty);
+  for (const k of ["services", "windows", "jobs", "queues", "topics", "folders", "port", "public", "accepts", "offers", "brings"]) drop(app, k, empty);
   drop(app, "access", (v) => v === "windows");
   return app;
 }

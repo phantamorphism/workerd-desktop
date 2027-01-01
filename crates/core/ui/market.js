@@ -1,6 +1,6 @@
 // The marketplace: every source and what it has, or one app with all that it says about itself.
 import * as art from "./art.js";
-import { $, ask, bar, button, code, crumb, dialog, empty, facts, folderForm, h, icon, invoke, oneOf, problem, title } from "./dom.js";
+import { $, ask, bar, button, check, code, crumb, dialog, empty, facts, folderForm, h, icon, invoke, oneOf, problem, title } from "./dom.js";
 import * as folders from "./folders.js";
 import * as git from "./git.js";
 
@@ -72,23 +72,35 @@ const along = (x, does) => {
   return all().find((y) => missing.includes(y.id));
 };
 
-async function install(x, does) {
+async function install(x, does, more = []) {
   const other = along(x, does);
   [busy, notice] = [x.dir, null];
   does.render();
-  try { await does.install(other ? [other, x] : [x]); } catch (e) { notice = String(e); }
+  try { await does.install([other, x, ...more].filter(Boolean), x); } catch (e) { notice = String(e); }
   busy = null;
   does.render();
 }
 
+/** The extensions that come with an app and aren't here yet, each with a box to leave it out. `chosen` says which are in. */
+export function bringing(x, brings, does, more = () => null) {
+  const left = new Set(), mine = brings.filter((b) => !does.apps().some((a) => a.id === b.id));
+  return {
+    chosen: () => mine.filter((b) => !left.has(b)),
+    draw: () => [mine.length > 0 && h("h3", { class: "ui-title" }, "Comes with"),
+      ...mine.map((b) => h("div", { class: "ui-stack brought", "data-brings": b.id },
+        check(`brings/${b.id}`, b.name, true, (on) => { if (on) left.delete(b); else left.add(b); }, { hint: b.description }), reach(b, x), more(b))),
+      x.brings_broken.length > 0 && h("details", { class: "ui-bad" }, h("summary", {}, "Some of what comes with it can't be used"), x.brings_broken.map((b) => h("pre", { class: "ui-code" }, b)))],
+  };
+}
+
 function askFirst(x, does) {
-  const other = along(x, does), app = host(x, does);
+  const other = along(x, does), app = host(x, does), with_ = bringing(x, x.brings, does);
   ask({
     title: `Install ${x.name}${app ? ` in ${app.name}` : x.kinds.length ? " in Cell" : ""}?`,
     say: other ? `${other.name} isn't installed yet, so you get both.` : x.extends && !app ? `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.` : null,
-    more: [reach(x, app), other && [h("h3", { class: "ui-title" }, other.name), reach(other)]],
+    more: [reach(x, app), other && [h("h3", { class: "ui-title" }, other.name), reach(other)], with_.draw()],
     yes: other ? "Install both" : "Install",
-    then: () => install(x, does),
+    then: () => install(x, does, with_.chosen()),
   });
 }
 
@@ -193,7 +205,7 @@ function drawOne(x, does) {
   return page([crumb("Marketplace", () => { [at, notice] = [null, null]; does.render(); }), title(x.name)],
     h("header", { class: "top hero" }, art.draw(x),
       h("div", {}, h("h1", { class: "ui-head" }, x.name), h("small", { class: "ui-faint" }, what(x, does))),
-      h("div", { class: "ui-row" }, here && button("Remove", () => does.remove(here), { class: "ui-plain" }), action(x, does, () => install(x, does)))),
+      h("div", { class: "ui-row" }, here && button("Remove", () => does.remove(here), { class: "ui-plain" }), action(x, does, () => (x.brings.length ? askFirst(x, does) : install(x, does))))),
     problem(notice),
     x.description && h("p", { class: "says" }, x.description),
     other && !here && h("p", { class: "ui-soft" }, `${other.name} isn't installed yet, so you get both.`),

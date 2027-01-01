@@ -71,6 +71,10 @@ pub struct App {
     /// What extensions of this app can call: a name for each, and the worker that answers.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub offers: BTreeMap<String, String>,
+    /// Extensions that come with this app: folders in the app's own, each with an app.json. They're offered when the app
+    /// is added, and each is still an extension of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub brings: Vec<String>,
     /// Makes this an extension of another app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extends: Option<Extends>,
@@ -752,6 +756,18 @@ impl App {
                 }
             }
         }
+        if self.brings.len() > 50 {
+            return err("brings".into(), "50 extensions is the most".into());
+        }
+        for (i, folder) in self.brings.iter().enumerate() {
+            let at = format!("brings[{i}]");
+            if folder.is_empty() || Path::new(folder).components().any(|c| !matches!(c, Component::Normal(_))) {
+                return err(at, "name a folder in the app's own folder, like extensions/clock".into());
+            }
+            if self.brings[..i].contains(folder) {
+                return err(at, format!("{folder} is there already"));
+            }
+        }
         for (name, j) in &self.jobs {
             let at = |field: &str| format!("jobs.{name}{field}");
             if !is_name(name) {
@@ -1032,6 +1048,8 @@ mod tests {
             (r#"{"build":["npm ci\nrm x"]}"#, "app.json, build[0]: give one command"),
             (r#"{"services":{"v":{"command":["x"],"cloudflare":{"main":"v.ts","bindings":{"K":{"worker":"api"}}}}}}"#, "app.json, services.v.cloudflare.bindings.K: there is no worker"),
             (r#"{"accepts":["a b"]}"#, "app.json, accepts:"),
+            (r#"{"brings":["../other"]}"#, "app.json, brings[0]: name a folder in the app's own folder"),
+            (r#"{"brings":["x","x"]}"#, "app.json, brings[1]: x is there already"),
             (r#"{"public":["/files/","/"]}"#, "app.json, public: give a folder of the app, like /files/, not \"/\""),
             (r#"{"public":["/files"]}"#, "app.json, public:"),
             (r#"{"public":["//evil.example/"]}"#, "app.json, public:"),
