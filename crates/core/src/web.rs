@@ -32,7 +32,7 @@ macro_rules! page {
     ($($name:literal),+) => { &[$(($name, include_bytes!(concat!("../ui/", $name)))),+] };
 }
 const PAGE: Files = page!(
-    "index.html", "style.css", "main.js", "art.js", "backups.js", "choose.js", "config.js", "containers.js", "desktop.js", "display.js", "dom.js", "git.js", "internet.js", "jobs.js", "market.js", "queues.js", "settings.js", "view.js", "web.js"
+    "index.html", "style.css", "main.js", "art.js", "backups.js", "choose.js", "config.js", "containers.js", "desktop.js", "display.js", "dom.js", "git.js", "internet.js", "jobs.js", "market.js", "queues.js", "settings.js", "view.js", "waiting.js", "web.js"
 );
 
 /// Cell's page, and the library that it's made with. The desktop window shows the same files.
@@ -181,11 +181,12 @@ fn command(s: &Stream, head: &Head, from: BufReader<&Stream>, core: &Arc<Core>, 
     }
     let body = head.body(from, LONGEST)?;
     let args = if body.is_empty() { Ok(json!({})) } else { serde_json::from_slice(&body).map_err(|e| e.to_string()) };
+    let mut quits = false;
     let reply = args.and_then(|args| match name {
-        "quit" => {
-            core.close();
-            Ok(Reply::Json(Value::Null))
-        }
+        "quit" => core.quit(args["now"] == true).map(|()| {
+            quits = true;
+            Reply::Json(Value::Null)
+        }),
         // Which port is open, and for how long, is for this computer's user to say.
         "listen" | "keep" if local => local_command(name, args, core),
         _ => core.call(name, args),
@@ -197,7 +198,7 @@ fn command(s: &Stream, head: &Head, from: BufReader<&Stream>, core: &Arc<Core>, 
         Ok(Reply::Bytes(bytes)) => answer(s, 200, &headers("application/octet-stream"), &bytes),
         Err(e) => answer(s, 400, &headers("application/json"), json!(e).to_string().as_bytes()),
     };
-    if name == "quit" {
+    if quits {
         s.end();
         let _ = core.end.send(());
     }

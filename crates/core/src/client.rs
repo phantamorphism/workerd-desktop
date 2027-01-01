@@ -85,7 +85,7 @@ impl Client {
             env.insert("CELL_KEEP", "1".into());
         }
         let apps = running.up()?;
-        running.ask::<Value>("quit", json!({}))?;
+        crate::patience::during(&running, false, false, || running.ask::<Value>("quit", json!({})))?;
         Self::start(data, program, &env, &apps).map_err(|problem| {
             // The old one is still there only when the new one is somewhere else.
             let Some(old) = hello.program.filter(|p| build_of(p).is_ok_and(|build| build == hello.build)) else { return problem };

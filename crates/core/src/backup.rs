@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use cell_backup::{About, At, Bucket, Copies, Copy, Folder, Keys, Manifest, Place, Saved, Seen, Taken, Why, Work, count_on, surplus, take};
-use cell_host::{App, Host, Tools, secrets};
+use cell_host::{App, Host, StopsFor, Tools, secrets};
 use serde::{Deserialize, Serialize};
 
 use crate::apps::Entry;
@@ -526,6 +526,7 @@ impl Core {
             copies.fill(copy, manifest, &part, work)?;
             fs::rename(&part, &ready).map_err(|e| format!("{}: {e}", ready.display()))?;
             let ran = self.is_up(&entry.id) || self.comes_back(&entry.id);
+            let _ready = self.settle(std::slice::from_ref(entry), StopsFor::Restore)?;
             match host.swap(&entry.id, count_on) {
                 Ok(old) => Ok((ran, old)),
                 Err(e) => {

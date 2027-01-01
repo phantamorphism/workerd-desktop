@@ -28,6 +28,7 @@ mod supervisor;
 mod swap;
 pub mod tend;
 pub mod versions;
+mod waits;
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
@@ -60,6 +61,8 @@ pub use jobs::{Run as JobRun, Shown as JobShown, State as JobState};
 pub use supervisor::touch;
 pub use swap::{Replaced, STAYS};
 use supervisor::{Order, Report, Spec};
+use waits::Wait;
+pub use waits::{KEPT, Ready, StopsFor, Waiting, Work};
 
 const SUPERVISE: &str = "--cell-host-supervise";
 /// What starting an app says when someone told it to stop meanwhile.
@@ -189,6 +192,8 @@ pub enum Event {
     Schedules { id: String },
     /// Something about this app's containers is different, such as an image that's ready.
     Containers { id: String },
+    /// An app that's about to stop is in the middle of something, or no longer. See `Host::waiting`.
+    Waiting,
 }
 
 /// What to start, and on what terms.
@@ -226,6 +231,7 @@ struct Running {
     falls: u32,
     /// Whether someone holds it: how far that is while it runs, or that it can't start while it's stopped.
     hold: Option<Hold>,
+    wait: Wait,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -773,6 +779,7 @@ impl Inner {
             }
             running.status = Some(Status::Starting);
             running.turn += 1;
+            running.wait.anew();
             running.from = Some(Start { dir: dir.clone(), ..from.clone() });
             running.refused = None;
             running.app = Some(Arc::new(app.clone()));
@@ -1100,7 +1107,11 @@ impl Host {
                 &state,
                 &sockets,
                 move |app, text| if let Some(inner) = notes.upgrade() { text.lines().for_each(|line| inner.log(app, "host", line.to_owned())) },
-                move |app| if let Some(inner) = news.upgrade() { (inner.on_event)(Event::Containers { id: app.to_owned() }) },
+                // They may be about to finish, or done with that.
+                move |app| if let Some(inner) = news.upgrade() {
+                    (inner.on_event)(Event::Containers { id: app.to_owned() });
+                    (inner.on_event)(Event::Waiting);
+                },
             ),
             look: (Mutex::new(false), Condvar::new()),
             closing: AtomicBool::new(false),
@@ -1166,6 +1177,33 @@ impl Host {
     /// Starts a published app: what `package::write` made, with its native programs in `programs`.
     pub fn start_published(&self, dir: &Path, programs: &Path) -> Result<String, String> {
         self.inner.start(&Start { dir: dir.to_owned(), programs: Some(programs.to_owned()), ..Start::default() })
+    }
+
+    /// Waits until none of these apps is in the middle of something, as they say themselves, and has them begin nothing
+    /// new until what this gives back goes. Stop them before that. It's for whoever is about to stop an app for someone:
+    /// `stop` and `close` themselves wait for nothing. An error says that someone chose to let them go on.
+    pub fn settle(&self, ids: &[String], stops_for: StopsFor) -> Result<Ready, String> {
+        self.inner.settle(ids, stops_for)
+    }
+
+    /// The apps that stop once they're done with something, and what that is.
+    pub fn waiting(&self) -> Vec<Waiting> {
+        self.inner.waiting()
+    }
+
+    /// Stops waiting for an app, or for all of them: it stops right away.
+    pub fn stop_now(&self, id: Option<&str>) {
+        self.inner.end_wait(id, true);
+    }
+
+    /// Lets an app that's waited for go on, or all of them.
+    pub fn keep(&self, id: Option<&str>) {
+        self.inner.end_wait(id, false);
+    }
+
+    /// Has every app's containers finish what they do, for as long as app.json gives them. `close` waits only a moment.
+    pub fn finish(&self) {
+        self.inner.engine.finish_all(true);
     }
 
     /// Stops an app and waits for it. The other apps go on as they were.
@@ -1357,7 +1395,7 @@ impl Host {
         self.inner.look();
         self.inner.changed.notify_all();
         self.inner.jobs.close();
-        self.inner.engine.finish_all();
+        self.inner.engine.finish_all(false);
         drop(self.inner.orders.lock().unwrap().take());
         let _ = self.supervisor.lock().unwrap().wait();
         self.inner.engine.close();

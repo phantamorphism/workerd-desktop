@@ -11,4 +11,5 @@ tauri-build.workspace = true
 cell-desktop.workspace = true
 cell-host.workspace = true
 cell-palette.workspace = true
+tauri-plugin-dialog = "2"
 tauri.workspace = true
