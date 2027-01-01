@@ -14,6 +14,11 @@
 //!   cell-core backup [app] [--to <folder>|<bucket>|off] [--endpoint <address>] [--region <name>] [--every <hours>] [--days <number>]
 //!   cell-core copies <app>            the copies of an app's data
 //!   cell-core restore <app> <copy>    puts its data back to how it was then
+//!   cell-core tunnel [tailscale | cloudflare <tunnel>]   what brings calls from the internet
+//!   cell-core share [app [port or name]]                 puts an app on the internet, or says which ones are
+//!   cell-core unshare <app>
+//!   cell-core pass <app> [who [days]]                    makes a pass, or lists them
+//!   cell-core end-pass <app> <who>
 //!
 //! The environment has the rest: CELL_DATA, CELL_PORT, CELL_LISTEN, CELL_NAME, CELL_TOKEN, CELL_SECRETS.
 
@@ -332,7 +337,112 @@ fn status() -> Answer<()> {
             why.lines().for_each(|line| println!("      {}", plain(line)));
         }
     }
+    if !hello.shared.is_empty() {
+        println!("  On the internet, for whoever has a pass:");
+        for (id, address) in hello.shared {
+            println!("    {id}: {address}");
+        }
+    }
     Ok(())
+}
+
+/// The core that runs. There is nothing to share without one.
+fn running() -> Answer<Client> {
+    Client::find(&data_folder()?).ok_or_else(|| "Cell isn't running. Start it with `cell` or `cell start`".into())
+}
+
+/// An app by its id, its name, or its folder.
+fn named(core: &Client, app: &str) -> Answer<String> {
+    let all: Vec<Value> = core.ask("apps", json!({}))?;
+    let dir = std::path::Path::new(app).canonicalize().ok();
+    let is = |a: &&Value| a["id"] == app || a["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(app)) || dir.as_ref().is_some_and(|d| a["dir"].as_str() == d.to_str());
+    let found: Vec<_> = all.iter().filter(is).collect();
+    match &found[..] {
+        [one] => Ok(one["id"].as_str().unwrap_or_default().to_owned()),
+        [] => Err(format!("{app} isn't in the list of apps")),
+        _ => Err(format!("there are several apps called {app}. Use the id: {}", found.iter().filter_map(|a| a["id"].as_str()).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+fn day(ms: &Value) -> String {
+    let at = ms.as_i64().and_then(|ms| time::OffsetDateTime::from_unix_timestamp(ms / 1000).ok());
+    at.map_or_else(|| "never".into(), |t| t.date().to_string())
+}
+
+fn shared(core: &Client) -> Answer<()> {
+    let said: Value = core.ask("outside", json!({}))?;
+    let apps: Vec<_> = said["apps"].as_array().into_iter().flatten().filter(|a| a["on"] == true).collect();
+    if apps.is_empty() {
+        println!("Nothing is shared.");
+    }
+    for a in apps {
+        let t = &a["tunnel"];
+        let state = match t["state"].as_str() {
+            Some("up") => "up".to_owned(),
+            Some("asks") => format!("waiting for you. {} {}", t["text"].as_str().unwrap_or(""), t["link"].as_str().unwrap_or("")),
+            Some("failed") => format!("not up. {}", t["reason"].as_str().unwrap_or("")),
+            _ => "starting".to_owned(),
+        };
+        println!("{}: {}\n  The tunnel is {state}", a["name"].as_str().unwrap_or(""), a["address"].as_str().unwrap_or("no address yet"));
+    }
+    Ok(())
+}
+
+/// Waits until a tunnel is up, or says why it isn't.
+fn share(app: &str, at: Option<&str>) -> Answer<()> {
+    let core = running()?;
+    let id = named(&core, app)?;
+    let port = at.and_then(|a| a.parse::<u16>().ok());
+    core.ask::<Value>("share", json!({ "id": id, "port": port, "host": at.filter(|_| port.is_none()) }))?;
+    for _ in 0..150 {
+        let said: Value = core.ask("outside", json!({}))?;
+        let state = said["apps"].as_array().into_iter().flatten().find(|a| a["id"] == *id).map(|a| a["tunnel"]["state"].clone());
+        if state.is_none_or(|s| s != "starting") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    shared(&core)?;
+    println!("Whoever calls needs a pass: cell pass {app} <who>");
+    Ok(())
+}
+
+fn pass(app: &str, who: Option<&str>, days: Option<&str>) -> Answer<()> {
+    let core = running()?;
+    let id = named(&core, app)?;
+    let Some(who) = who else {
+        let said: Value = core.ask("outside", json!({}))?;
+        let passes = said["apps"].as_array().into_iter().flatten().find(|a| a["id"] == *id).and_then(|a| a["passes"].as_array().cloned()).unwrap_or_default();
+        if passes.is_empty() {
+            println!("There are no passes for {app}.");
+        }
+        for p in passes {
+            println!("{}: until {}, last used {}, {} calls", p["name"].as_str().unwrap_or(""), day(&p["until"]), day(&p["used"]), p["calls"]);
+        }
+        return Ok(());
+    };
+    let days = days.map(|d| d.parse::<u32>().map_err(|_| format!("{d} isn't a number of days"))).transpose()?;
+    let made: Value = core.ask("make_pass", json!({ "id": id, "name": who, "days": days }))?;
+    // On its own line on stdout, for a script. It isn't shown again.
+    println!("{}", made["pass"].as_str().unwrap_or(""));
+    eprintln!("This is the only time that it's shown. It's good until {}, and `cell end-pass {app} \"{who}\"` ends it.", day(&made["until"]));
+    Ok(())
+}
+
+fn tunnel(way: Option<&str>, tunnel: Option<&str>) -> Answer<()> {
+    let core = running()?;
+    if let Some(way) = way {
+        if !["tailscale", "cloudflare"].contains(&way) {
+            return Err("choose tailscale or cloudflare".into());
+        }
+        core.ask::<Value>("choose_tunnel", json!({ "way": way, "tunnel": tunnel }))?;
+    }
+    let said: Value = core.ask("outside", json!({}))?;
+    match said["tunnel"].as_str().filter(|_| said["way"] == "cloudflare") {
+        Some(name) => println!("Cloudflare, with the tunnel {name}."),
+        None => println!("Tailscale."),
+    }
+    shared(&core)
 }
 
 fn stop() -> Answer<()> {
@@ -588,6 +698,7 @@ fn main() -> ExitCode {
     let git = ["install", "update", "get"].iter().any(|c| command == *c);
     let apps: Vec<PathBuf> = args.into_iter().filter(|a| !git && !(asks && a == "--yes")).map(|a| std::path::absolute(&a).unwrap_or_else(|_| a.into())).collect();
     let serves = git || ["serve", "serve-apart", "serve-login", "open", "run"].iter().any(|c| command == *c);
+    let word = |n: usize| words.get(n).map(String::as_str);
     if serves {
         serve::hold_signals();
     }
@@ -616,6 +727,12 @@ fn main() -> ExitCode {
         ("restart", [_]) => restart(&words[0]),
         ("status", []) => status(),
         ("stop", []) => stop(),
+        ("tunnel", [] | [_] | [_, _]) => tunnel(word(0), word(1)),
+        ("share", []) => running().and_then(|core| shared(&core)),
+        ("share", [_] | [_, _]) => share(&words[0], word(1)),
+        ("unshare", [_]) => running().and_then(|core| core.ask::<Value>("unshare", json!({ "id": named(&core, &words[0])? })).map(drop)),
+        ("pass", [_] | [_, _] | [_, _, _]) => pass(&words[0], word(1), word(2)),
+        ("end-pass", [_, _]) => running().and_then(|core| core.ask::<Value>("end_pass", json!({ "id": named(&core, &words[0])?, "pass": words[1] })).map(drop)),
         ("check", []) => data_folder().and_then(|data| cell_core::check(&data)),
         ("backup", _) => backup(&words),
         ("copies", [_]) => copies(&words[0]),

@@ -276,6 +276,9 @@ fn within(app: &App, dir: &Path, clone: &Path) -> Option<PathBuf> {
     (app.build_steps(dir).is_empty() && app.commands().is_empty()).then(|| clone.to_owned())
 }
 
+/// What loading code comes to for whoever agrees to an app once, and not to each thing that it runs.
+const LOADS: &str = "It can run code that isn't in its repository, such as a plugin that it gets later. You aren't asked each time";
+
 /// What `new` can do that `old` can't. Without an old one, that's all that it can do.
 fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<String> {
     let old_app = old.map(|(app, _)| app);
@@ -289,6 +292,9 @@ fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<Strin
     let commands: Vec<_> = new.commands().into_iter().filter(|p| !old_app.is_some_and(|o| o.commands().contains(p))).map(|p| p.join(" ")).collect();
     if !commands.is_empty() {
         all.push(format!("It runs {}. A native program can do anything that you can on this computer", commands.join(", ")));
+    }
+    if new.loads_code() && !old_app.is_some_and(App::loads_code) {
+        all.push(LOADS.into());
     }
     let has = |app: &App, what: fn(&Container) -> bool| app.containers().iter().any(|(_, _, c)| what(c));
     if has(new, |_| true) && !old_app.is_some_and(|o| has(o, |_| true)) {
@@ -662,7 +668,7 @@ impl Core {
         let has_data = |at: &Path| fs::read_dir(state.join(at)).is_ok_and(|mut d| d.next().is_some());
         let lost = old.iter().flat_map(kept_as).filter(|k| !names.contains(k) && has_data(&k.0)).map(|(_, name)| name).collect();
         let grown = match &old {
-            Some(old) => grown(Some((old, &entry.dir)), (&new, &new_dir)),
+            Some(old) => grown(Some((old, &entry.dir)), (&new, &new_dir)).into_iter().chain(self.more_outside(&entry.id, old, &new)).collect(),
             None => vec![format!("The {FILE} here can't be read, so what's new in it isn't known")],
         };
         Ok(Change { from: origin.at.label(), to: stage.at.label(), app, grown, lost, changed: self.own_work(&entry.id, origin) })
@@ -840,10 +846,11 @@ impl Core {
     }
 
     /// Takes an app out of the list. Its data stays, and so does its folder, unless that's a clone of Cell's own.
-    pub fn forget(&self, id: &str) -> Answer<()> {
+    pub fn forget(self: &Arc<Self>, id: &str) -> Answer<()> {
         let entry = self.registry.find(id)?;
         let busy = format!("{} is being updated. Try again when that's done.", entry.name);
         let _holds = (self.clones.hold(format!("app {id}"), &busy)?, self.clones.hold(format!("start {id}"), &busy)?);
+        self.forget_outside(id)?;
         self.host().stop(id);
         if App::load(&entry.dir).is_ok_and(|a| !a.containers().is_empty()) {
             self.host().delete_images(id);
@@ -941,12 +948,12 @@ mod tests {
     fn only_what_is_new_needs_a_yes() {
         let here = Path::new("/nowhere");
         let old = app(r#","build":["npm ci"],"workers":{"web":{"main":"a.js","network":"none","objects":{"Room":{}},"bindings":{"K":{"secret":"KEY"}}}}"#);
-        let new = app(r#","build":["npm ci","make"],"access":"local","public":["/files/"],"frames":["a.example"],"services":{"v":{"command":["./v","x"]}},"workers":{"web":{"main":"a.js","objects":{"Space":{}},"bindings":{"K":{"secret":"KEY"},"T":{"secret":"TOKEN"}}}}"#);
+        let new = app(r#","build":["npm ci","make"],"access":"local","public":["/files/"],"frames":["a.example"],"services":{"v":{"command":["./v","x"]}},"workers":{"web":{"main":"a.js","objects":{"Space":{}},"bindings":{"K":{"secret":"KEY"},"L":{"loader":true},"T":{"secret":"TOKEN"}}}}"#);
         let said = grown(Some((&old, here)), (&new, here));
-        for (one, expected) in said.iter().zip(["ready: make", "It runs ./v x", "the public internet", "Anything on this computer", "ask for what's in /files/", "pages of a.example", "secrets: TOKEN"]) {
+        for (one, expected) in said.iter().zip(["ready: make", "It runs ./v x", "code that isn't in its repository", "the public internet", "Anything on this computer", "ask for what's in /files/", "pages of a.example", "secrets: TOKEN"]) {
             assert!(one.contains(expected), "{one}");
         }
-        assert_eq!(said.len(), 7);
+        assert_eq!(said.len(), 8);
         assert!(grown(Some((&new, here)), (&old, here)).is_empty() && grown(Some((&old, here)), (&old, here)).is_empty());
         assert_eq!(grown(None, (&old, here)).len(), 2);
         assert_eq!(kept_as(&old)[0].1, "web.Room");

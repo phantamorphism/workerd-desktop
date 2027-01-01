@@ -88,6 +88,76 @@ Here two worktrees of one app run side by side, each with its own code and data.
 goes with the container unless you give it a volume. Keep `127.0.0.1:` in `-p`, or others on your network can
 knock too. Native services have to be built for Linux to run there.
 
+## On the internet
+
+An app can be reached from anywhere, for example by an agent in the cloud, through a tunnel of yours at Tailscale or
+Cloudflare. Nothing is until you share it, and then it's that app alone. It has to be
+[made for that](#what-an-app-can-do-about-it).
+
+```sh
+cell share artifacts              # prints its address, such as https://mac.tail1234.ts.net/
+cell pass artifacts Claude        # makes a pass, good for 90 days, and shows it once
+```
+
+An app's own settings have the same under **Internet**. Give the agent the address and the pass, for example:
+
+```sh
+claude mcp add --transport http artifacts https://mac.tail1234.ts.net/mcp --header "Authorization: Bearer cell_..."
+```
+
+- **Every call needs a pass** for that app, in `Authorization: Bearer`, or in `cell-pass` when the app wants the first for
+  itself. Ending a pass closes what it had open. Cell keeps only a hash of it, so a lost one can't be looked up.
+- **In a browser** the door asks for the pass, or takes it from the link that Cell gives with a new one. It then stays in a
+  cookie that no page can read. Apps shared through Tailscale have one name and differ by port, so they get each other's own
+  cookies, as browsers have it. An app shouldn't keep a secret in one.
+- **Only that app is there.** Each has a door of its own, on a port that only your computer can open. Cell's own page, its
+  commands and your other apps aren't behind it, whatever a call says about where it goes or comes from.
+- **It's there while Cell runs** and your computer is awake. Stopping Cell ends the tunnel, and starting it again brings
+  it back. `cell unshare artifacts` ends it for good, and `cell status` says what's shared.
+- **Who called** is in `outside.log` among the logs: whose pass, which path, and from where the tunnel says.
+
+### With Tailscale
+
+Install [Tailscale](https://tailscale.com) and sign in, and that's all. Cell runs `tailscale funnel` for as long as you share.
+The first time, Tailscale asks you to allow Funnel and HTTPS, and Cell shows you where. It changes none of your own
+settings there, and takes no port that you use. In a container, Tailscale has to run in there too.
+
+- **Three apps at once,** on ports 443, 8443 and 10000. The first gets 443, the only one that a connector at claude.ai reaches.
+- **Your computer's name gets known.** Its certificate is in a public list, so strangers will knock. They get a 401.
+
+### With Cloudflare
+
+It needs a domain there. Make a tunnel and a name for each app once, with
+[cloudflared](https://developers.cloudflare.com/tunnel/):
+
+```sh
+cloudflared tunnel login
+cloudflared tunnel create cell
+cloudflared tunnel route dns cell notes.example.com
+cell tunnel cloudflare cell
+cell share notes notes.example.com
+```
+
+- **Any number of apps,** each with a name of its own.
+- **Don't change the tunnel in Cloudflare's dashboard.** That would let your account there say what it leads to on your
+  computer. Cell stops the tunnel when it sees that.
+- **In a container,** give cloudflared the tunnel's file with `TUNNEL_CRED_FILE`, and use the tunnel's id for its name.
+
+`CELL_TAILSCALE` and `CELL_CLOUDFLARED` name the programs, when they aren't where Cell looks.
+
+### What an app can do about it
+
+```json
+"outside": ["/mcp", "/v1"]
+```
+
+- **`outside`** lists what's for others: paths, each with all that's below it, and `/` for everything. An app without it
+  can't be shared.
+- **`cell-caller`** is a header that says who calls: `{ "pass": "<id>", "name": "Claude", "in": "program" }`, or `"browser"`. A
+  request without it is from the app's own window. Nobody else can set it.
+- **Look first at what the app trusts.** One that lets in whoever reaches it, because only its own windows could, does that
+  for everyone with a pass.
+
 ## The manager
 
 - **Apps run inside it.** Pick one in the sidebar, and it has the rest of the window. The others go on as
@@ -167,7 +237,7 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
   `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports, which can have
   [containers](#containers), and `assets` a [folder of files](#a-folder-of-files) that it serves.
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `key`, `job`, `bucket`, `queue`,
-  `topic`, `secret`, `assets`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
+  `topic`, `secret`, `assets`, `loader`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
   reach nothing it isn't bound to, apart from the public internet, which `"network": "none"` turns off.
 - **Secrets:** app.json holds their names. The values are in the system's keychain. Set them in the app's settings, or
   from a terminal: `cell secret <app> <name>` asks for the value without showing it, or reads it from another program,
@@ -186,6 +256,7 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
   [Pictures in a sandboxed frame](#pictures-in-a-sandboxed-frame).
 - **`queues` and `topics`:** messages and events that are kept until they're dealt with. See
   [Queues and topics](#queues-and-topics).
+- **`outside`:** what others can reach when you share the app. See [On the internet](#on-the-internet).
 - **`schedules`:** when to call a worker's `scheduled()`. See [On a schedule](#on-a-schedule).
 
 `app.schema.json` describes every field. Point `$schema` at it for completion in an editor.
@@ -355,6 +426,35 @@ const answer = await this.ctx.container.getTcpPort(8080).fetch("http://box/");
   If only its workerd process falls over, they go on and the app finds them again.
 
 The app's settings show all of it under **Containers**. `examples/containers` is an app to try it with.
+
+## Code that comes while it runs
+
+A binding `{ "loader": true }` lets a worker run code that isn't in the app, such as a plugin that someone adds or a tool
+that a model wrote. It's Cloudflare's [Worker Loader](https://developers.cloudflare.com/dynamic-workers/), with the same calls:
+
+```json
+"web": { "main": "src/web.ts", "bindings": { "LOADER": { "loader": true } } }
+```
+
+```ts
+const tool = env.LOADER.get(hash, () => ({          // a WorkerLoader. load() takes the same, and keeps nothing for next time
+  compatibilityDate: "2026-12-01",
+  mainModule: "tool.js",
+  modules: { "tool.js": source },
+  globalOutbound: null,                             // it reaches nothing
+}));
+const answer = await tool.getEntrypoint().fetch(req);
+```
+
+- **It starts with nothing.** It finds in its `env` what you give it there, and none of the app's bindings or secrets.
+- **What it can reach is yours to say.** With `globalOutbound: null` that's nothing, also not this computer. With an
+  entrypoint of your own, such as `ctx.exports.Out()`, every request goes through that. **Left out, it reaches what the worker
+  that loads it does,** and never more: with `"network": "all"` in `app.json` that's your whole network too.
+- **There's no limit on its time here.** `limits.cpuMs` counts on Cloudflare, but workerd on a computer doesn't keep it. Code
+  that loops for ever holds up its whole app until you stop that.
+- **It can have an object of its own,** with `getDurableObjectClass()` and `ctx.facets`. What that saves is in the app's data.
+- **Whoever installs the app is told once,** before it's added or when an update brings this, that it can run code that
+  isn't in its repository. Cell doesn't ask about each thing that it loads.
 
 ## From when you log in
 
@@ -706,6 +806,7 @@ and with the same bundled code, and prints the commands to try and deploy them. 
   that. With one `image`, `memory` and `cpus` become the smallest instance that has both, and with
   several the code says it in `start()`. `grace` and `fuse` do nothing there: Cloudflare
   gives every container 15 minutes to finish, and lets all of them mount.
+- **Code that comes while it runs** works the same there. It needs a paid Workers plan, and its limits are kept.
 - **Secrets** are Worker secrets with the same names in `env`.
 - **Buckets** are R2 buckets, with the app's id before their name. Make them before the first deploy: the
   commands to do that are printed too.
@@ -797,6 +898,7 @@ window of yours, as `crates/manager` does.
 npm test                 # the library, against real workerd processes
 npm run test:ui          # the manager and the shell in real windows. Linux only, see test/ui.sh
 npm run test:web         # the manager in Chrome, apps from Git, several cores, and who gets in. No screen and no webview
+npm run test:internet    # who gets in from the internet, with stand-ins for both tunnels
 npm run test:docker      # two worktrees in two containers, in Chrome
 npm run test:containers  # containers, what they can reach and what's left of them. Needs Docker and Chrome
 npm run test:package     # a published app, away from this repo. Linux only
@@ -808,6 +910,7 @@ npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler 
 ## Known limits
 
 - workerd isn't a hardened sandbox, and neither is this. Run only apps you trust.
+- Loading code is experimental in workerd. A loop in code that an app loads holds up that app, and no other.
 - workerd marks its on-disk storage as experimental, so its version is pinned in `package.json`.
 - Buckets use workerd's own R2, which is experimental as well. A file's name can't have `.` or `..`
   between slashes there, and one part of an upload in parts can be 64 MB at most.
