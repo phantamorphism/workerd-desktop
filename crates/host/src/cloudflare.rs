@@ -115,7 +115,7 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     if let Some((name, _)) = app.queues.iter().find(|(name, q)| q.consumer.is_none() && !app.queues.values().any(|o| o.dead_letter_queue.as_ref() == Some(name))) {
         notes.push(format!("The queue {name} has no consumer. There, messages are gone after four days."));
     }
-    if app.uses_windows() || !app.points().is_empty() || !app.jobs.is_empty() {
+    if app.uses_windows() || app.says_busy() || !app.points().is_empty() || !app.jobs.is_empty() {
         fs::write(out.join(format!("{host}.js")), include_str!("../../../packages/sdk/cloudflare.js")).map_err(io)?;
         let config = json!({
             "name": host, "main": format!("{host}.js"), "no_bundle": true, "compatibility_date": app.compatibility_date,
@@ -221,6 +221,7 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
             Binding::Job(_) => service(host.to_owned(), Some("Job")),
             Binding::Assets(_) => {}
             Binding::Loader(_) => loaders.push(json!({ "binding": key })),
+            Binding::Busy(_) => service(host.to_owned(), Some("Busy")),
             Binding::Windows(_) => service(host.to_owned(), Some("Windows")),
             Binding::Extensions(_) => service(host.to_owned(), Some("Extensions")),
             Binding::Offered(_) | Binding::Added(_) => unreachable!("refused before"),

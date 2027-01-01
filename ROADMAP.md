@@ -237,7 +237,16 @@ that a disk would mix up; the server listens on no port, and is gone when Cell i
 was told is saved is there after the server was killed; and a backup made while an app writes goes back whole. Tested with
 VersityGW 1.12.0 on Linux, and without a window on a Mac with either chip.
 
-## 26. The programs and files that an app needs
+## 26. An app that's busy
+
+An app says what it's in the middle of, and Cell waits for that before it stops the app, for whatever reason it does.
+
+**Works when** an app that says nothing stops as fast as before; whoever stops one sees what it waits for, in the window and in a
+terminal, and can go ahead or let it go on; what goes on can begin new work again; one that hangs, lies or crashes holds
+Cell up for no longer than it said it would; and a signal, a shutdown and a crash of Cell wait for nothing and leave
+nothing behind. On a Mac, Quit from the menu and the Dock hasn't been tried yet.
+
+## 27. The programs and files that an app needs
 
 An app says how to get a program that it doesn't keep in its folder, and data for it: a download, a file or a command, for
 each system. Cell shows that with its size, and does it after a yes.

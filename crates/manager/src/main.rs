@@ -6,7 +6,7 @@
 mod kept;
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -14,9 +14,11 @@ use std::thread;
 use std::time::Duration;
 
 use cell_core::client::Client;
-use cell_core::{Event, Hello, data_folder};
+use cell_core::{Event, Hello, data_folder, patience};
 use cell_desktop::{Apps, Home, Margins, Opened, Place, Windows};
-use cell_host::{App, Status, WindowCall};
+#[cfg(target_os = "macos")]
+use cell_host::KEPT;
+use cell_host::{App, Status, Waiting, WindowCall};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -101,6 +103,8 @@ impl Home for Inside {
 
 /// Whether the core goes on, or has been told to end already, when this program ends.
 struct Leaves(AtomicBool);
+/// Whether someone chose Quit here, and the core waits for what its apps are in the middle of.
+struct Quits(AtomicBool);
 
 // --- What the page can ask. Everything but windows and this computer's own dialogs is for the core ---
 
@@ -109,25 +113,32 @@ fn core(command: String, args: Value, core: State<Core>) -> Answer<Response> {
     core.say(&command, &args)
 }
 
+/// Waits until these apps can stop. Their windows stay meanwhile, since an app may go on after all.
+fn settle(core: &Core, ids: &[String], stops_for: &str) -> Answer<()> {
+    core.ask::<Value>("settle", json!({ "ids": ids, "for": stops_for })).map(drop)
+}
+
 /// Stops an app. Its windows go first, since an open page would keep it waiting.
 #[tauri::command(async)]
-fn stop(id: String, windows: State<Arc<Windows>>, core: State<Core>) -> Answer<Response> {
+fn stop(id: String, r#for: Option<String>, windows: State<Arc<Windows>>, core: State<Core>) -> Answer<Response> {
+    settle(&core, std::slice::from_ref(&id), r#for.as_deref().unwrap_or("stop"))?;
     windows.close_all(&id);
-    core.say("stop", &json!({ "id": id }))
+    core.say("stop", &json!({ "id": id, "for": r#for }))
 }
 
 #[tauri::command(async)]
-fn forget(id: String, windows: State<Arc<Windows>>, core: State<Core>) -> Answer<Response> {
+fn forget(id: String, volumes: Option<bool>, windows: State<Arc<Windows>>, core: State<Core>) -> Answer<Response> {
+    settle(&core, std::slice::from_ref(&id), "remove")?;
     windows.close_all(&id);
-    core.say("forget", &json!({ "id": id }))
+    core.say("forget", &json!({ "id": id, "volumes": volumes }))
 }
 
 #[tauri::command(async)]
 fn move_storage(dir: Option<PathBuf>, windows: State<Arc<Windows>>, core: State<Core>) -> Answer<Response> {
+    let ids: Vec<_> = core.running().into_keys().collect();
+    settle(&core, &ids, "move")?;
     // What their webviews keep moves too.
-    for id in core.running().keys() {
-        windows.close_all(id);
-    }
+    ids.iter().for_each(|id| windows.close_all(id));
     core.say("move_storage", &json!({ "dir": dir }))
 }
 
@@ -264,6 +275,13 @@ fn happened(handle: &AppHandle, windows: &Arc<Windows>, core: &Core, event: &str
             }
             tell(handle, event, payload);
         }
+        // Someone chose Quit, and something isn't done yet. The page says what, and this window may be out of sight.
+        "waiting" => {
+            if handle.state::<Quits>().0.load(Ordering::SeqCst) && core.ask::<Vec<Waiting>>("waiting", json!({})).is_ok_and(|all| !all.is_empty()) {
+                come_to_front(handle);
+            }
+            tell(handle, event, payload);
+        }
         "quit" => {
             if !handle.state::<Leaves>().0.swap(true, Ordering::SeqCst) {
                 handle.exit(0);
@@ -314,7 +332,15 @@ fn setup(handle: &AppHandle) -> Setup<()> {
             eprintln!("{}", found.err().unwrap_or_default());
             std::process::exit(1);
         }
-        let found = data_folder().and_then(|data| Client::find_or_start(&data, &program, |_| true));
+        let found = data_folder().and_then(|data| {
+            let over = AtomicBool::new(false);
+            thread::scope(|scope| {
+                scope.spawn(|| offer_to_hurry(&handle, &data, &over));
+                let found = Client::find_or_start(&data, &program, |_| true);
+                over.store(true, Ordering::SeqCst);
+                found
+            })
+        });
         let on_main = handle.clone();
         let _ = handle.run_on_main_thread(move || {
             if let Err(e) = found.map_err(Into::into).and_then(|client| open(&on_main, client)) {
@@ -323,6 +349,26 @@ fn setup(handle: &AppHandle) -> Setup<()> {
         });
     });
     Ok(())
+}
+
+/// The other copy of Cell waits for what its apps are in the middle of, before it makes room. Someone can choose not to.
+fn offer_to_hurry(handle: &AppHandle, data: &Path, over: &AtomicBool) {
+    let Some(other) = Client::find(data) else { return };
+    while !over.load(Ordering::SeqCst) {
+        let all: Vec<Waiting> = other.ask("waiting", json!({})).unwrap_or_default();
+        if !all.is_empty() {
+            let what: Vec<_> = all.iter().map(patience::line).collect();
+            let other = other.clone();
+            // This one may still show when the wait is over. Then neither answer does anything.
+            handle.dialog().message(what.join("\n")).title("Cell waits until this is done").buttons(MessageDialogButtons::OkCancelCustom("Stop now".into(), "Wait".into())).show(move |now| {
+                if now {
+                    let _ = other.ask::<Value>("stop_now", json!({}));
+                }
+            });
+            return;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
 }
 
 /// Says why there's no window, and ends.
@@ -356,6 +402,12 @@ fn open(app: &AppHandle, client: Client) -> Setup<()> {
     app.manage(core.clone());
     app.manage(windows.clone());
     app.manage(Leaves(false.into()));
+    app.manage(Quits(false.into()));
+    #[cfg(target_os = "macos")]
+    {
+        let handle = handle.clone();
+        cell_desktop::quit::ask_before(move || quit(&handle));
+    }
 
     let listed = |dir: &PathBuf| core.ask::<String>("listed", json!({ "dir": dir }));
     let id = given.as_ref().and_then(|dir| listed(dir).inspect_err(|e| explain(&handle, e)).ok());
@@ -414,6 +466,32 @@ fn close(handle: &AppHandle) -> bool {
     true
 }
 
+/// Someone chose Quit. Gives back whether this program can end at once. Otherwise it ends once the core has, which waits
+/// for what the apps are in the middle of, and it goes on when someone chooses that.
+#[cfg(target_os = "macos")]
+fn quit(handle: &AppHandle) -> bool {
+    if handle.state::<Leaves>().0.load(Ordering::SeqCst) {
+        return true;
+    }
+    if handle.state::<Quits>().0.swap(true, Ordering::SeqCst) {
+        come_to_front(handle);
+        return false;
+    }
+    let handle = handle.clone();
+    thread::spawn(move || {
+        let done = handle.state::<Core>().ask::<Value>("quit", json!({}));
+        handle.state::<Quits>().0.store(false, Ordering::SeqCst);
+        // Otherwise `RunEvent::Exit` has the core stop now.
+        if done.is_ok() {
+            handle.state::<Leaves>().0.store(true, Ordering::SeqCst);
+        }
+        if !done.is_err_and(|e| e == KEPT) {
+            handle.exit(0);
+        }
+    });
+    false
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -429,10 +507,11 @@ fn main() {
         .build(tauri::generate_context!(assets = cell_desktop::Page(cell_core::PAGES)))
         .expect("start Tauri");
     app.run(|app, event| match event {
-        // Quit stops everything, unlike closing the window.
+        // Quit stops everything, unlike closing the window. By now it's too late to wait: on a Mac that came before, and
+        // here the computer shuts down.
         RunEvent::Exit => {
             if app.try_state::<Leaves>().is_some_and(|leaves| !leaves.0.swap(true, Ordering::SeqCst)) {
-                let _ = app.state::<Core>().ask::<Value>("quit", json!({}));
+                let _ = app.state::<Core>().ask::<Value>("quit", json!({ "now": true }));
             }
         }
         #[cfg(target_os = "macos")]
