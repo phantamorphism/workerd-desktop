@@ -41,11 +41,12 @@ struct Shown {
 
 #[derive(Serialize)]
 struct Stored {
-    /// A Durable Object class or a bucket.
+    /// A Durable Object class, a bucket, a job, or all the queues and topics.
     name: String,
-    /// The worker that has the class. A bucket belongs to the whole app.
+    kind: &'static str,
+    /// The worker that has the class. The others belong to the whole app.
     worker: Option<String>,
-    /// How many Durable Objects or files.
+    /// How many Durable Objects, files, runs, or queues and topics.
     count: usize,
     bytes: u64,
     folder: PathBuf,
@@ -130,6 +131,11 @@ impl Core {
                 say(app.map(|a| host.schedules(&a)).unwrap_or_default())
             }),
             "run_schedule" => with!(args, |id: String, worker: String, cron: String| say(self.host().run_schedule(&id, &worker, &cron)?)),
+            "jobs" => with!(args, |id: String| say(App::load(&registry.find(&id)?.dir).map(|a| self.host().jobs(&a)).unwrap_or_default())),
+            "end_run" => with!(args, |id: String, job: String, run: String| say(self.host().end_run(&id, &job, &run)?)),
+            "queues" => with!(args, |id: String| say(self.host().queues(&id)?)),
+            "send_back" => with!(args, |id: String, queue: String| say(self.host().send_back(&id, &queue)?)),
+            "empty_queue" => with!(args, |id: String, queue: String| say(self.host().empty_queue(&id, &queue)?)),
             // The workerd config that the app last started with.
             "generated" => with!(args, |id: String| {
                 registry.find(&id)?;
@@ -236,14 +242,23 @@ impl Core {
                     bytes += file.metadata().map_or(0, |m| m.len());
                     count += usize::from(name.ends_with(".sqlite") && name != "metadata.sqlite");
                 }
-                all.push(Stored { name: class.clone(), worker: Some(worker.clone()), count, bytes, folder });
+                all.push(Stored { name: class.clone(), kind: "object", worker: Some(worker.clone()), count, bytes, folder });
             }
         }
         for bucket in app.buckets() {
             // workerd keeps one small file about each object, and what's in it apart.
             let folder = state.join("buckets").join(bucket);
             let count = fs::read_dir(folder.join("objects")).into_iter().flatten().count();
-            all.push(Stored { name: bucket.to_owned(), worker: None, count, bytes: settings::size(&folder.join("blobs")), folder });
+            all.push(Stored { name: bucket.to_owned(), kind: "file", worker: None, count, bytes: settings::size(&folder.join("blobs")), folder });
+        }
+        if app.has_queues() {
+            let folder = state.join("queues");
+            all.push(Stored { name: "Queues and topics".into(), kind: "list", worker: None, count: app.queues.len() + app.topics.len(), bytes: settings::size(&folder), folder });
+        }
+        for job in app.jobs.keys() {
+            let folder = state.join("jobs").join(job);
+            let count = fs::read_dir(&folder).into_iter().flatten().count();
+            all.push(Stored { name: job.clone(), kind: "run", worker: None, count, bytes: settings::size(&folder), folder });
         }
         Ok(all)
     }

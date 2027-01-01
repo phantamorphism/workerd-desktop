@@ -37,6 +37,15 @@ pub struct App {
     pub windows: BTreeMap<String, Window>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub services: BTreeMap<String, Service>,
+    /// Native programs that run once for each call, such as one that makes a transcript.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub jobs: BTreeMap<String, Job>,
+    /// Messages that wait on disk until a worker has dealt with them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub queues: BTreeMap<String, Queue>,
+    /// Lists of events, for any number of queues to follow.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub topics: BTreeMap<String, Topic>,
     /// A fixed port. Without one, the app gets a free port and keeps it between runs if it can.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
@@ -54,6 +63,92 @@ pub struct App {
     /// Makes this an extension of Cell itself: kinds of binding that any app can choose while this runs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub kinds: BTreeMap<String, Kind>,
+}
+
+/// A native program that runs once for each call, in a folder of its own.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Job {
+    /// The program and its arguments. A run's own arguments come after them, and `{app}` stands for the app's folder.
+    pub command: Vec<String>,
+    /// How many seconds a run has before it's ended. 3600 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<u32>,
+    /// How many megabytes of memory it and what it starts can have before it's ended. Any amount if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<u32>,
+    /// How many runs can go on at once. The others wait. 1 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrency: Option<u32>,
+    /// A queue of this app that gets `{ job, id, status }` when a run is over, however it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<String>,
+    /// How many days a run and its files are kept after that. 7 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_days: Option<u32>,
+}
+
+/// A queue. Its settings are Cloudflare's, and so is what they are when left out.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Queue {
+    /// The worker whose `queue()` gets the messages. Without one they wait here, for example those that another
+    /// queue gave up on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumer: Option<String>,
+    /// Follows a topic: every event in it goes into this queue as well. A topic of this app by its name, or one that
+    /// another app shares, like `dev.example.news/found`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    /// Where in the topic it starts, the first time.
+    #[serde(default, skip_serializing_if = "Start::is_latest")]
+    pub start: Start,
+    /// The most messages in one call of `queue()`, up to 100. 10 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_size: Option<u32>,
+    /// How many seconds a message waits for others to fill the batch, up to 60. 5 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_timeout: Option<u32>,
+    /// How many batches can be out at once, up to 250. 10 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrency: Option<u32>,
+    /// How many times a message is tried again after it failed, up to 100. 3 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u32>,
+    /// How many seconds to wait before that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_delay: Option<u32>,
+    /// The queue for messages that failed every time. Without one they are dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead_letter_queue: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Start {
+    /// What's sent from then on.
+    #[default]
+    Latest,
+    /// Everything that the topic still has.
+    Earliest,
+}
+
+impl Start {
+    fn is_latest(&self) -> bool {
+        *self == Self::Latest
+    }
+}
+
+/// A list of events on disk, each with a number.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Topic {
+    /// How many days an event is kept, for queues that were off or are new. 7 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_days: Option<u32>,
+    /// Lets other apps follow it.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub shared: bool,
 }
 
 /// A kind of binding that an extension adds to Cell. Every app that gives the same name gets the same thing.
@@ -218,6 +313,12 @@ pub enum Binding {
     Service(String),
     /// A bucket for files. A worker sees what an R2 binding gives it.
     Bucket(Bucket),
+    /// A job of this app, to run.
+    Job(String),
+    /// A queue of this app, to send to.
+    Queue(String),
+    /// A topic of this app, to send to. A worker sees the same as with a queue.
+    Topic(String),
     /// Something else that an extension of Cell adds, to `fetch()`.
     Added(Added),
     /// A secret, by the name it is stored under.
@@ -262,6 +363,7 @@ pub struct Service {
 fn root() -> String { "/".into() }
 fn is_root(s: &String) -> bool { s == "/" }
 fn yes() -> bool { true }
+fn is_no(b: &bool) -> bool { !*b }
 fn is_yes(b: &bool) -> bool { *b }
 
 /// A path inside the app, and not another site's address.
@@ -364,9 +466,26 @@ impl App {
         all
     }
 
-    /// Whether any worker calls the host.
+    pub fn has_queues(&self) -> bool {
+        !self.queues.is_empty() || !self.topics.is_empty()
+    }
+
+    /// The topics of other apps that its queues follow, each as the app's id and the topic's name.
+    pub fn follows(&self) -> Vec<(&str, &str)> {
+        let mut all: Vec<_> = self.queues.values().filter_map(|q| q.topic.as_ref()?.split_once('/')).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// Its topics that other apps can follow.
+    pub fn shares(&self) -> impl Iterator<Item = &str> {
+        self.topics.iter().filter(|(_, t)| t.shared).map(|(name, _)| name.as_str())
+    }
+
+    /// Whether any worker, or what Cell adds to the app, calls the host.
     pub fn calls_host(&self) -> bool {
-        self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty() || !self.added().is_empty()
+        !self.jobs.is_empty() || !self.follows().is_empty() || self.shares().next().is_some() || self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty() || !self.added().is_empty()
     }
 
     /// The workers that other apps can reach, through the host.
@@ -381,7 +500,8 @@ impl App {
 
     /// The workers that the host calls by a handler of theirs other than `fetch()`.
     pub fn handlers(&self) -> Vec<&str> {
-        self.workers.iter().filter(|(_, w)| !w.schedules.is_empty()).map(|(name, _)| name.as_str()).collect()
+        let consumes = |name: &String| self.queues.values().any(|q| q.consumer.as_ref() == Some(name));
+        self.workers.iter().filter(|(name, w)| !w.schedules.is_empty() || consumes(name)).map(|(name, _)| name.as_str()).collect()
     }
 
     /// The names of every secret that a worker asks for.
@@ -495,6 +615,34 @@ impl App {
                 }
             }
         }
+        for (name, j) in &self.jobs {
+            let at = |field: &str| format!("jobs.{name}{field}");
+            if !is_name(name) {
+                return err(at(""), "use letters, digits, - and _ in a job's name".into());
+            }
+            if j.command.first().is_none_or(String::is_empty) {
+                return err(at(".command"), "name the program to start".into());
+            }
+            for (field, value, most) in [(".timeout", j.timeout, 7 * 86_400), (".memory", j.memory, 1024 * 1024), (".maxConcurrency", j.max_concurrency, 100), (".keepDays", j.keep_days, 3650)] {
+                if value.is_some_and(|v| !(1..=most).contains(&v)) {
+                    return err(at(field), format!("give a number from 1 to {most}"));
+                }
+            }
+            if let Some(q) = j.done.as_ref().filter(|q| !self.queues.contains_key(*q)) {
+                return err(at(".done"), format!("there is no queue \"{q}\". Add it to \"queues\""));
+            }
+        }
+        for (name, t) in &self.topics {
+            if !is_name(name) {
+                return err(format!("topics.{name}"), "use letters, digits, - and _ in a topic's name".into());
+            }
+            if t.keep_days.is_some_and(|d| !(1..=3650).contains(&d)) {
+                return err(format!("topics.{name}.keepDays"), "give a number of days from 1 to 3650".into());
+            }
+        }
+        for (name, q) in &self.queues {
+            self.check_queue(name, q)?;
+        }
         for (id, k) in &self.kinds {
             let at = format!("kinds.{id}");
             if !is_name(id) {
@@ -522,6 +670,49 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    fn check_queue(&self, name: &str, q: &Queue) -> Result<(), (String, String)> {
+        let err = |field: &str, why: String| Err((format!("queues.{name}{field}"), why));
+        // What a queue is called on Cloudflare.
+        if !is_bucket(name) {
+            return err("", "use lower-case letters, digits and dashes in a queue's name, at most 63".into());
+        }
+        if let Some(w) = q.consumer.as_ref().filter(|w| !self.workers.contains_key(*w)) {
+            return err(".consumer", format!("there is no worker \"{w}\""));
+        }
+        if let Some(to) = &q.dead_letter_queue {
+            if to == name {
+                return err(".deadLetterQueue", "name another queue".into());
+            }
+            if !self.queues.contains_key(to) {
+                return err(".deadLetterQueue", format!("there is no queue \"{to}\". Add it to \"queues\", as \"{to}\": {{}}"));
+            }
+        }
+        let limits = [
+            (".maxBatchSize", q.max_batch_size, 1, 100), (".maxBatchTimeout", q.max_batch_timeout, 0, 60), (".maxConcurrency", q.max_concurrency, 1, 250),
+            (".maxRetries", q.max_retries, 0, 100), (".retryDelay", q.retry_delay, 0, 86_400),
+        ];
+        for (field, value, least, most) in limits {
+            if value.is_some_and(|v| !(least..=most).contains(&v)) {
+                return err(field, format!("give a number from {least} to {most}"));
+            }
+            if value.is_some() && q.consumer.is_none() {
+                return err(field, "this is for a queue with a consumer".into());
+            }
+        }
+        let Some(topic) = &q.topic else {
+            return if q.start == Start::Latest { Ok(()) } else { err(".start", "this is for a queue that follows a topic".into()) };
+        };
+        if q.consumer.is_none() {
+            return err(".consumer", "name the worker that gets the events".into());
+        }
+        match topic.split_once('/') {
+            None if !self.topics.contains_key(topic) => err(".topic", format!("there is no topic \"{topic}\" in this app. One that another app shares has that app's id before it, like dev.example.news/found")),
+            Some((id, _)) if id == self.id => err(".topic", "leave out this app's own id".into()),
+            Some((id, name)) if !is_id(id) || !is_name(name) => err(".topic", "give the other app's id and its topic, like dev.example.news/found".into()),
+            _ => Ok(()),
+        }
     }
 
     fn check_worker(&self, name: &str, w: &Worker, at: &str) -> Result<(), (String, String)> {
@@ -555,6 +746,13 @@ impl App {
                 }
                 Binding::Service(t) if !self.services.contains_key(t) => {
                     return err(at, format!("there is no service \"{t}\""));
+                }
+                Binding::Job(t) if !self.jobs.contains_key(t) => return err(at, format!("there is no job \"{t}\"")),
+                Binding::Queue(t) if !self.queues.contains_key(t) => {
+                    return err(at, format!("there is no queue \"{t}\". Add it to \"queues\""));
+                }
+                Binding::Topic(t) if !self.topics.contains_key(t) => {
+                    return err(at, format!("there is no topic \"{t}\". Add it to \"topics\""));
                 }
                 Binding::Bucket(Bucket::Own(t)) if !is_bucket(t) => return err(at, BUCKET.into()),
                 Binding::Bucket(Bucket::Added(a)) | Binding::Added(a) => {
@@ -634,6 +832,21 @@ mod tests {
             (r#"{"workers":{"web":{"network":"some"}}}"#, "app.json, workers.web.network: unknown variant"),
             (r#"{"workers":{"web":{"schedules":[{"cron":"61 * * * *"}]}}}"#, "app.json, workers.web.schedules[0].cron: 61 isn't a minute"),
             (r#"{"workers":{"web":{"schedules":[{"cron":"0 * * * *"},{"cron":"0 * * * *"}]}}}"#, "app.json, workers.web.schedules[1].cron: this worker has the same"),
+            (r#"{"workers":{"web":{"bindings":{"Q":{"queue":"due"}}}}}"#, "app.json, workers.web.bindings.Q: there is no queue \"due\""),
+            (r#"{"workers":{"web":{"bindings":{"J":{"job":"make"}}}}}"#, "app.json, workers.web.bindings.J: there is no job \"make\""),
+            (r#"{"jobs":{"make":{"command":[]}}}"#, "app.json, jobs.make.command: name the program"),
+            (r#"{"jobs":{"make":{"command":["x"],"timeout":0}}}"#, "app.json, jobs.make.timeout: give a number from 1"),
+            (r#"{"jobs":{"make":{"command":["x"],"done":"due"}}}"#, "app.json, jobs.make.done: there is no queue \"due\""),
+            (r#"{"queues":{"Due":{}}}"#, "app.json, queues.Due: use lower-case"),
+            (r#"{"queues":{"due":{"consumer":"api"}}}"#, "app.json, queues.due.consumer: there is no worker"),
+            (r#"{"queues":{"due":{"consumer":"web","deadLetterQueue":"lost"}}}"#, "app.json, queues.due.deadLetterQueue: there is no queue \"lost\""),
+            (r#"{"queues":{"due":{"consumer":"web","maxBatchSize":101}}}"#, "app.json, queues.due.maxBatchSize: give a number from 1 to 100"),
+            (r#"{"queues":{"due":{"maxRetries":1}}}"#, "app.json, queues.due.maxRetries: this is for a queue with a consumer"),
+            (r#"{"queues":{"due":{"consumer":"web","topic":"found"}}}"#, "app.json, queues.due.topic: there is no topic \"found\" in this app"),
+            (r#"{"topics":{"found":{}},"queues":{"due":{"topic":"found"}}}"#, "app.json, queues.due.consumer: name the worker"),
+            (r#"{"queues":{"due":{"consumer":"web","topic":"dev.example.a/found"}}}"#, "leave out this app's own id"),
+            (r#"{"queues":{"due":{"consumer":"web","start":"earliest"}}}"#, "app.json, queues.due.start: this is for"),
+            (r#"{"topics":{"found":{"keepDays":0}}}"#, "app.json, topics.found.keepDays:"),
             (r#"{"windows":{"main":{"path":"//evil.example"}}}"#, "app.json, windows.main.path:"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"web.Notes"}}}}}"#, "same storage as"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"../x"}}}}}"#, "in storageKey"),

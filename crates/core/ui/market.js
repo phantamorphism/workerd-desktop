@@ -25,6 +25,7 @@ export async function load(show = "all") {
 export const called = (a) => a.info?.name ?? a.info?.title ?? a.worker;
 const list = (l) => l.join(", ");
 
+const nameOf = (id) => all().find((y) => y.id === id)?.name ?? id;
 /** What it adds and what it can reach. `app` is the one it extends, if that's known. */
 export function reach(x, app) {
   const adds = {};
@@ -36,6 +37,7 @@ export function reach(x, app) {
     x.shares.length > 0 && ["Shares", `${list(x.shares.map((s) => s.name))}, with every app that uses the same name in ${list(sharedBy())}`],
     ...Object.entries(adds).map(([p, l]) => [`Adds ${p}`, list(l) + refused(p)]),
     x.extends && ["Can call", x.uses.length ? `${list(x.uses)} from ${app?.name ?? x.extends.app}` : "Nothing in the app"],
+    x.follows.length > 0 && ["Follows", `${list(x.follows.map((f) => { const [id, topic] = f.split("/"); return `${topic} from ${nameOf(id)}`; }))}. It gets every event there`],
     ["Network", { public: "The public internet", all: "The internet and your local network", none: "None" }[x.network]],
     x.secrets.length > 0 && ["Asks for", `Secrets: ${list(x.secrets)}`],
     x.services.length > 0 && ["Runs", `${list(x.services)}. A native program can do anything that you can on this computer.`, { class: "ui-bad" }]);

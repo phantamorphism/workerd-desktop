@@ -31,7 +31,7 @@ async function moved(aside) {
   if (aside) ask({ title: "The data was copied", say: `The new folder is on another disk. The old copy is still in ${aside}, and you can delete it once all is well.`, no: "Close" });
 }
 
-const part = (name, about, ...what) => h("section", { class: "part" }, h("header", {}, h("div", {}, h("h3", {}, name), h("small", {}, about))), h("div", { class: "ui-stack" }, what));
+const part = (name, about, ...what) => h("section", { class: "split" }, h("header", {}, h("div", {}, h("h3", {}, name), h("small", {}, about))), h("div", { class: "ui-stack" }, what));
 
 function column() {
   const s = now.settings, { login } = now;

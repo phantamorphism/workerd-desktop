@@ -4,7 +4,8 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buckets, check, finish, sleep, temp } from "./lib.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { buckets, check, finish, queues, sleep, temp } from "./lib.mjs";
 
 const wrangler = process.env.WRANGLER ? [process.env.WRANGLER] : ["npx", "--yes", "wrangler@4.177.0"];
 const env = { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" };
@@ -57,6 +58,24 @@ try {
   stops.push(b.stop);
   const wrong = await buckets(b.origin);
   check("the same code gets the same answers from buckets there", wrong.length === 0, wrong.join("\n"));
+
+  const queue = make("queue", "test/queue");
+  check("it says which queues to make first", queue.said.includes("npx wrangler queues create dev-example-queue-main ") && queue.said.includes("sends each event to the queues that follow it"));
+  check("an app with queues passes a dry run", deploys(queue));
+  const other = spawnSync("node", ["scripts/cloudflare.mjs", "test/follower"]);
+  check("one that follows another app's topic is refused", other.status === 1 && /apps can't follow each other's topics there/.test(other.stderr));
+  const q = await dev(queue, 8861, "dev-example-queue.jsonc");
+  stops.push(q.stop);
+  const answers = await queues((path, opts) => fetch(q.origin + path, opts)), right = JSON.parse(readFileSync("test/queue/expected.json"));
+  const not = Object.keys(right).filter((k) => !isDeepStrictEqual(answers[k], right[k]));
+  check("the same code gets the same from queues there", not.length === 0, not.map((k) => `${k} is ${JSON.stringify(answers[k])}`).join("\n"));
+
+  const job = make("job", "test/job");
+  check("it says that jobs don't run there", job.said.includes("create() and get() throw"));
+  const j = await dev(job, 8871, "dev-example-job.jsonc");
+  stops.push(j.stop);
+  const threw = await (await fetch(`${j.origin}/WORK/create`, { method: "POST", body: "{}" })).json();
+  check("and a worker that starts one hears why", /native programs don't run on Cloudflare/.test(threw.threw), JSON.stringify(threw));
 
   const n = await dev(notes, 8831, "dev-example-notes.jsonc");
   stops.push(n.stop);

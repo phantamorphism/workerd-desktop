@@ -32,6 +32,9 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
     if let Some((a, _)) = app.added().first() {
         return Err(format!("{} uses {} from {}, an extension that a published app can't bring along yet", app.name, a.name, a.from));
     }
+    if let Some((id, topic)) = app.follows().first() {
+        return Err(format!("{} follows {topic} of {id}, and a published app runs without other apps", app.name));
+    }
     if !app.kinds.is_empty() {
         return Err(format!("{} is an extension of Cell, so it can't run on its own", app.name));
     }
@@ -46,6 +49,18 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
         programs.insert(shipped.clone(), file);
         s.command[0] = shipped;
         s.cloudflare = None;
+    }
+    for (name, j) in &mut app.jobs {
+        let shipped = format!("job-{name}");
+        let file = dir.join(&j.command[0]);
+        if Path::new(&j.command[0]).components().count() < 2 || !file.is_file() {
+            return Err(format!("{FILE}, jobs.{name}.command: {} isn't a program in or near the app's folder, so it can't be shipped", j.command[0]));
+        }
+        if j.command.iter().any(|part| part.contains("{app}")) {
+            return Err(format!("{FILE}, jobs.{name}.command: {{app}} stands for the app's folder, which isn't in a published app. Only the program itself is"));
+        }
+        programs.insert(shipped.clone(), file);
+        j.command[0] = format!("./{shipped}");
     }
     app.schema = None;
     let icon = app.icon.take().map(|i| dir.join(i));

@@ -21,6 +21,8 @@ pub struct Project {
     pub secrets: BTreeMap<String, Vec<String>>,
     /// The R2 buckets to make before the first deploy.
     pub buckets: Vec<String>,
+    /// The queues to make before the first deploy.
+    pub queues: Vec<String>,
     /// What's different there.
     pub notes: Vec<String>,
 }
@@ -42,6 +44,9 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
         if let Some((key, _)) = w.bindings.iter().find(|(_, b)| matches!(b, Binding::Added(_))) {
             return Err(format!("{FILE}, workers.{name}.bindings.{key}: what an extension of Cell adds isn't there, except buckets"));
         }
+    }
+    if let Some((name, q)) = app.queues.iter().find(|(_, q)| q.topic.as_ref().is_some_and(|t| t.contains('/'))) {
+        return Err(format!("{FILE}, queues.{name}.topic: {} belongs to another app, and apps can't follow each other's topics there", q.topic.as_deref().unwrap_or_default()));
     }
     let io = |e: std::io::Error| format!("{}: {e}", out.display());
     fs::create_dir_all(out).map_err(io)?;
@@ -81,20 +86,40 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
         add(script_name.clone(), config(&app, name, w, &script_name, &script, &host))?;
         notes.push(format!("{} answers in place of the native service {name}.", w.main));
     }
-    if app.uses_windows() || !app.points().is_empty() {
+    let topics = format!("{base}-topics");
+    if !app.topics.is_empty() {
+        fs::write(out.join(format!("{topics}.js")), topics_script(&app)).map_err(io)?;
+        let followers = app.queues.iter().filter(|(_, q)| q.topic.is_some());
+        let producers: Vec<_> = followers.map(|(name, _)| json!({ "binding": name, "queue": queue_name(&app, name) })).collect();
+        let config = json!({
+            "name": topics, "main": format!("{topics}.js"), "no_bundle": true, "compatibility_date": app.compatibility_date,
+            "workers_dev": false, "preview_urls": false, "secrets": { "required": [] }, "queues": { "producers": producers },
+        });
+        add(topics.clone(), Script { config, needs: BTreeSet::new() })?;
+        notes.push("There a topic is a Worker that sends each event to the queues that follow it. Nothing is kept for a queue that comes later, and events have no numbers.".into());
+    }
+    if let Some((name, _)) = app.queues.iter().find(|(name, q)| q.consumer.is_none() && !app.queues.values().any(|o| o.dead_letter_queue.as_ref() == Some(name))) {
+        notes.push(format!("The queue {name} has no consumer. There, messages are gone after four days."));
+    }
+    if app.uses_windows() || !app.points().is_empty() || !app.jobs.is_empty() {
         fs::write(out.join(format!("{host}.js")), include_str!("../../../packages/sdk/cloudflare.js")).map_err(io)?;
         let config = json!({
             "name": host, "main": format!("{host}.js"), "no_bundle": true, "compatibility_date": app.compatibility_date,
             "workers_dev": false, "preview_urls": false, "secrets": { "required": [] },
         });
         add(host.clone(), Script { config, needs: BTreeSet::new() })?;
-        notes.push("There are no app windows or extensions: those calls answer false or nothing.".into());
+        if app.uses_windows() || !app.points().is_empty() {
+            notes.push("There are no app windows or extensions: those calls answer false or nothing.".into());
+        }
     }
     if app.workers.values().any(|w| w.network != Network::Public) {
         notes.push("\"network\" in app.json doesn't hold there: every Worker can reach the internet.".into());
     }
     if app.workers.values().any(|w| !w.schedules.is_empty()) {
         notes.push("Schedules are Cron Triggers, at the same times. \"missed\" in app.json means nothing there.".into());
+    }
+    if !app.jobs.is_empty() {
+        notes.push("Jobs are native programs, and those don't run there: create() and get() throw. The nearest thing is a Container.".into());
     }
     if app.access == Access::Windows {
         notes.push("On the desktop only the app's own windows can call it. There, anyone with its address can, unless you put something like Cloudflare Access in front.".into());
@@ -111,11 +136,15 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     if let Some(name) = used.iter().find(|n| !(3..=63).contains(&n.len())) {
         return Err(format!("R2 has no bucket called {name}: names there have 3 to 63 letters. Change the bucket's name in {FILE}, or the app's id"));
     }
+    let queues: Vec<_> = app.queues.keys().map(|name| queue_name(&app, name)).collect();
+    if let Some(name) = queues.iter().find(|n| n.len() > 63) {
+        return Err(format!("{name} is too long for a queue's name. Use a shorter id in {FILE}"));
+    }
     let (configs, circle) = order(&scripts);
     if circle {
         notes.push("Some workers call each other in a circle. The first deploy of one of them fails until the other exists: deploy it once without that binding.".into());
     }
-    Ok(Project { configs: configs.iter().map(|n| format!("{n}.jsonc")).collect(), entry: base, secrets, buckets: used.into_iter().collect(), notes })
+    Ok(Project { configs: configs.iter().map(|n| format!("{n}.jsonc")).collect(), entry: base, secrets, buckets: used.into_iter().collect(), queues, notes })
 }
 
 /// Buckets belong to the whole account there, so the app's id is in the name of its own. One that apps
@@ -127,9 +156,24 @@ fn bucket_name(app: &App, bucket: &Bucket) -> String {
     }
 }
 
+/// Queues belong to the whole account as well.
+fn queue_name(app: &App, queue: &str) -> String {
+    format!("{}-{queue}", app.id.replace('.', "-"))
+}
+
+/// A class for each topic, which passes what it gets on to every queue that follows it.
+fn topics_script(app: &App) -> String {
+    let mut script = String::from(include_str!("../../../packages/sdk/topics.cloudflare.js"));
+    for (i, topic) in app.topics.keys().enumerate() {
+        let followers: Vec<_> = app.queues.iter().filter(|(_, q)| q.topic.as_ref() == Some(topic)).map(|(name, _)| name).collect();
+        script += &format!("export class Topic{i} extends Topic {{ to = {}; }}\n", json!(followers));
+    }
+    script
+}
+
 fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn(&str) -> String, host: &str) -> Script {
     let (mut objects, mut services, mut vars, mut secrets) = (Vec::new(), Vec::new(), serde_json::Map::new(), Vec::new());
-    let mut buckets = Vec::new();
+    let (mut buckets, mut producers) = (Vec::new(), Vec::new());
     let mut needs = BTreeSet::new();
     for (key, b) in &w.bindings {
         let mut service = |to: String, entrypoint: Option<&str>| {
@@ -152,6 +196,12 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
             }
             Binding::Worker(target) | Binding::Service(target) => service(script(target), None),
             Binding::Bucket(bucket) => buckets.push(json!({ "binding": key, "bucket_name": bucket_name(app, bucket) })),
+            Binding::Queue(queue) => producers.push(json!({ "binding": key, "queue": queue_name(app, queue) })),
+            Binding::Topic(topic) => {
+                let i = app.topics.keys().position(|t| t == topic).expect("checked");
+                service(format!("{}-topics", app.id.replace('.', "-")), Some(&format!("Topic{i}")));
+            }
+            Binding::Job(_) => service(host.to_owned(), Some("Job")),
             Binding::Windows(_) => service(host.to_owned(), Some("Windows")),
             Binding::Extensions(_) => service(host.to_owned(), Some("Extensions")),
             Binding::Offered(_) | Binding::Added(_) => unreachable!("refused before"),
@@ -174,6 +224,24 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
     set("durable_objects", json!({ "bindings": objects }), objects.is_empty());
     let exports: BTreeMap<_, _> = w.objects.keys().map(|c| (c, json!({ "type": "durable-object", "storage": "sqlite" }))).collect();
     set("exports", json!(exports), exports.is_empty());
+    let consumers: Vec<_> = app.queues.iter().filter(|(_, q)| q.consumer.as_deref() == Some(name)).map(|(queue, q)| {
+        let mut c = json!({ "queue": queue_name(app, queue) });
+        let numbers = [
+            ("max_batch_size", q.max_batch_size), ("max_batch_timeout", q.max_batch_timeout), ("max_concurrency", q.max_concurrency),
+            ("max_retries", q.max_retries), ("retry_delay", q.retry_delay),
+        ];
+        for (key, value) in numbers {
+            if let Some(v) = value {
+                c[key] = v.into();
+            }
+        }
+        if let Some(to) = &q.dead_letter_queue {
+            c["dead_letter_queue"] = queue_name(app, to).into();
+        }
+        c
+    }).collect();
+    let none = producers.is_empty() && consumers.is_empty();
+    set("queues", json!({ "producers": producers, "consumers": consumers }), none);
     let crons: Vec<_> = w.schedules.iter().map(|s| &s.cron).collect();
     set("triggers", json!({ "crons": crons }), crons.is_empty());
     set("r2_buckets", json!(buckets), buckets.is_empty());

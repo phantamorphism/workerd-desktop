@@ -113,6 +113,9 @@ pub struct Links {
     kinds: Vec<NewKind>,
     /// What it uses of the kinds that extensions add.
     shares: Vec<Added>,
+    /// Its topics that other apps can follow, and those of others that it follows, as `<app>/<topic>`.
+    topics: Vec<String>,
+    follows: Vec<String>,
     /// Whether it has a picture of its own.
     icon: bool,
 }
@@ -132,7 +135,9 @@ impl Links {
         let uses = app.uses().into_iter().map(str::to_owned).collect();
         let shares = app.added().into_iter().map(|(a, _)| a.clone()).collect();
         let kinds = app.kinds.iter().map(|(id, k)| NewKind { from: format!("{}/{id}", app.id), name: k.name.clone(), about: k.about.clone(), gives: k.gives }).collect();
-        Self { uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
+        let topics = app.shares().map(str::to_owned).collect();
+        let follows = app.follows().into_iter().map(|(id, topic)| format!("{id}/{topic}")).collect();
+        Self { topics, follows, uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
     }
 }
 
@@ -181,7 +186,7 @@ pub fn look(dir: &Path) -> Answer<Found> {
         id: app.id.clone(),
         name: app.name.clone(),
         network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
-        services: app.services.values().map(|s| s.command.join(" ")).collect(),
+        services: app.services.values().map(|s| &s.command).chain(app.jobs.values().map(|j| &j.command)).map(|c| c.join(" ")).collect(),
         secrets: app.secrets(),
         links: Links::of(app),
     })

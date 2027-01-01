@@ -52,17 +52,21 @@ pub(crate) enum Route {
     /// Read a window call from the body and carry it out.
     Window,
     Json(Value),
+    /// It's about one of the app's jobs.
+    Job,
     Refuse(u16, String),
     /// Pass it on to a worker of another app.
     Forward { port: u16, session: String, worker: String, path: String, by: String },
 }
 
 pub(crate) trait Calls: Send + Sync + 'static {
-    fn route(&self, pid: u32, head: &Head) -> Route;
+    fn route(self: &Arc<Self>, pid: u32, head: &Head) -> Route;
+    /// Answers what a worker asks of its app's jobs. Files stream in and out.
+    fn job(self: &Arc<Self>, pid: u32, head: &Head, from: BufReader<&Stream>) -> io::Result<()>;
     fn window(&self, pid: u32, call: WindowCall) -> Result<Value, String>;
 }
 
-fn handle(s: &Stream, calls: &impl Calls) -> io::Result<()> {
+fn handle(s: &Stream, calls: &Arc<impl Calls>) -> io::Result<()> {
     s.patience(Some(Duration::from_secs(5)))?;
     let Stream::Unix(peer) = s else { return Ok(()) };
     let pid = peer_pid(peer)?;
@@ -77,6 +81,7 @@ fn handle(s: &Stream, calls: &impl Calls) -> io::Result<()> {
                 Err(e) => say(400, &e),
             }
         }
+        Route::Job => calls.job(pid, &head, from),
         Route::Json(value) => say(200, &value.to_string()),
         Route::Refuse(status, why) => say(status, &why),
         // The host alone says who is calling.
@@ -96,7 +101,7 @@ pub(crate) fn serve(listener: UnixListener, calls: Arc<impl Calls>) {
         for s in listener.incoming().flatten() {
             let calls = calls.clone();
             thread::spawn(move || {
-                let _ = handle(&Stream::Unix(s), &*calls);
+                let _ = handle(&Stream::Unix(s), &calls);
             });
         }
     });

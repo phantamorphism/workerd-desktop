@@ -2,12 +2,14 @@ import * as art from "./art.js";
 import { choose, opened, reopen } from "./choose.js";
 import * as cfg from "./config.js";
 import { $, ask, bar, button, bytes, check, closeDialog, code, crumb, desktop, dialog, empty, facts, field, folderForm, glyph, h, icon, invoke, listen, oneOf, problem, title } from "./dom.js";
+import * as jobs from "./jobs.js";
 import * as market from "./market.js";
+import * as queues from "./queues.js";
 import * as settings from "./settings.js";
 import * as view from "./view.js";
 
 /** The settings of one app. */
-const TABS = { workers: "Workers", windows: "Windows", services: "Services", extensions: "Extensions", secrets: "Secrets", storage: "Storage", logs: "Logs", file: "app.json" };
+const TABS = { workers: "Workers", windows: "Windows", services: "Programs", queues: "Queues", extensions: "Extensions", secrets: "Secrets", storage: "Storage", logs: "Logs", file: "app.json" };
 let apps = [], memory = {}, current = null, tab = "workers";
 /** Whether the settings of the current app show, in place of the app. */
 let setup = false;
@@ -35,7 +37,7 @@ const dirty = (doc) => doc.raw !== null ? doc.raw !== doc.base : JSON.stringify(
 
 async function load(id) {
   const old = open.get(id);
-  const doc = { base: "", app: null, raw: null, clean: "", problem: null, notice: old?.notice ?? null, logs: old?.logs ?? [], secrets: {}, typed: old?.typed ?? {}, storage: [], schedules: [], blank: new WeakSet() };
+  const doc = { base: "", app: null, raw: null, clean: "", problem: null, notice: old?.notice ?? null, logs: old?.logs ?? [], secrets: {}, typed: old?.typed ?? {}, storage: [], schedules: [], queues: null, jobs: null, blank: new WeakSet() };
   open.set(id, doc);
   try {
     doc.base = await invoke("read", { id });
@@ -90,6 +92,8 @@ async function refreshTab() {
   try {
     if (tab === "secrets") doc.secrets = await invoke("secrets", { id: current, names: cfg.secrets(doc.app).map((s) => s.name) });
     if (tab === "workers") doc.schedules = await invoke("schedules", { id: current });
+    if (tab === "services") doc.jobs = await invoke("jobs", { id: current });
+    if (tab === "queues") doc.queues = await invoke("queues", { id: current });
     if (tab === "storage") doc.storage = await invoke("storage", { id: current });
   } catch (e) { doc.notice = String(e); }
 }
@@ -176,8 +180,11 @@ const head = (cls, ...names) => h("div", { class: `row ${cls} head` }, names.map
 const KINDS = {
   object: { name: "Durable Object", says: "Something with saved data of its own, such as a chat room." },
   worker: { name: "Worker", says: "Another worker of this app, to send requests to." },
-  service: { name: "Service", says: "A program that runs beside the app, from the Services tab." },
+  service: { name: "Service", says: "A program that runs beside the app, from the Programs tab." },
+  job: { name: "Job", says: "A program to run once for each call, from the Programs tab." },
   bucket: { name: "Bucket", says: "A place for files. Type a name, like photos, and Cell makes it." },
+  queue: { name: "Queue", says: "Sends messages to a queue from the Queues tab, for a worker to deal with later." },
+  topic: { name: "Topic", says: "Tells everyone who follows a topic from the Queues tab that something happened." },
   secret: { name: "Secret", says: "A password or key. Type its name here, and its value under Secrets." },
   windows: { name: "App windows", says: "Lets the worker open, close and retitle this app's windows." },
   extensions: { name: "Extensions", says: "What extensions add to this app, at a point from the Extensions tab." },
@@ -210,6 +217,9 @@ function bindingRow(app, worker, name, b) {
     worker: () => pick(`${at}/to`, b.worker, Object.keys(app.workers), set, props),
     service: () => pick(`${at}/to`, b.service, Object.keys(app.services ?? {}), set, props),
     bucket: () => input(`${at}/to`, b.bucket, set, props),
+    job: () => pick(`${at}/to`, b.job, Object.keys(app.jobs ?? {}), set, props),
+    queue: () => pick(`${at}/to`, b.queue, Object.keys(app.queues ?? {}), set, props),
+    topic: () => pick(`${at}/to`, b.topic, Object.keys(app.topics ?? {}), set, props),
     windows: () => h("span", { class: "ui-soft" }, "This app's own windows"),
     extensions: () => pick(`${at}/to`, b.extensions, app.accepts ?? [], set, props),
     offered: () => input(`${at}/to`, b.offered, set, props),
@@ -224,7 +234,7 @@ function bindingRow(app, worker, name, b) {
     if (!new_) return { [k]: k === "bucket" && had ? had : first[k] };
     return { [new_.gives === "bucket" ? "bucket" : "added"]: { from: k, name: had || "files" } };
   };
-  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", secret: name, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (cfg.renameKey(a.workers[worker].bindings, name, v)) open.get(current).blank.delete(b); else el.value = name; }, { mono: true, "aria-label": `Name of binding ${name}` }),
     choose(`${at}/kind`, kind, kinds, (k) => edit((a) => { a.workers[worker].bindings[name] = chosen(k); }), { label: `Kind of ${name}` }),
@@ -308,6 +318,14 @@ function installed(app, id) {
     app.accepts?.length > 0 && button("Find one in the marketplace", () => turnTo("market", "extensions"), { class: "add ui-plain" }));
 }
 
+/** What the page about queues needs of this one. */
+const about = () => ({ id: current, now: tab === "services" ? open.get(current).jobs : open.get(current).queues, apps, act, when, input, pick, edit, remove: removeButton });
+async function renderInside() {
+  await refreshTab();
+  for (const el of document.querySelectorAll("[data-runs]")) el.replaceWith(jobs.runs(el.dataset.runs, about()));
+  for (const el of document.querySelectorAll(".inside")) el.replaceWith(queues.inside(el.dataset.kind, el.dataset.name, about()));
+}
+
 const views = {
   workers: (app) => [
     h("section", {}, h("div", { class: "grid" },
@@ -341,6 +359,8 @@ const views = {
   ],
 
   services: (app) => [
+    h("h2", { class: "part" }, "Services"),
+    h("p", { class: "hint" }, "A service is a native program that starts with the app and answers HTTP on a Unix socket. Only workers with a binding to it can call it."),
     ...Object.entries(app.services ?? {}).map(([n, s]) => h("section", {},
       h("header", {}, h("h3", {}, n), removeButton(`service ${n}`, (a) => { delete a.services[n]; })),
       h("div", { class: "grid" },
@@ -348,8 +368,10 @@ const views = {
         field("Program", input(`s/${n}/program`, s.command[0], (a, v) => { a.services[n].command[0] = v; }, { mono: true })),
         field("Arguments, separated by spaces", input(`s/${n}/args`, s.command.slice(1).join(" "), (a, v) => { a.services[n].command.splice(1, Infinity, ...v.split(/\s+/).filter(Boolean)); }, { mono: true }))))),
     button("Add service", () => edit((a) => { const s = (a.services ??= {}); s[cfg.free(s, "service")] = { command: ["./program"] }; })),
-    h("p", { class: "hint" }, "A service is a native program that starts with the app and answers HTTP on a Unix socket. Only workers with a binding to it can call it."),
+    jobs.draw(app, about()),
   ],
+
+  queues: (app) => queues.draw(app, about()),
 
   extensions: (app, id) => {
     const workers = Object.keys(app.workers), e = app.extends;
@@ -411,10 +433,10 @@ const views = {
     if (!list.length && shares.length) return kept;
     return list.length ? [
       h("table", { class: "ui-table" }, h("tr", {}, h("th", {}, "Name"), h("th", { class: "ui-number" }, "Holds"), h("th", { class: "ui-number" }, "Size"), h("th", { class: "path" }, "Folder")),
-        list.map((s) => h("tr", {}, h("td", {}, code(s.name), h("small", {}, s.worker ? `Class in ${s.worker}` : "Bucket")), h("td", { class: "ui-number" }, many(s.count, s.worker ? "object" : "file")), h("td", { class: "ui-number" }, bytes(s.bytes)), h("td", { class: "path" }, code(s.folder.split(/(?<=\/)/).flatMap((part) => [part, h("wbr")])))))),
-      h("p", { class: "hint" }, [list.some((s) => s.worker) && "Each Durable Object is one SQLite file.", list.some((s) => !s.worker) && "In a bucket's folder, files have codes for names. The app knows them by their own.", "Removing an app from Cell leaves all of it here."].filter(Boolean).join(" ")),
+        list.map((s) => h("tr", {}, h("td", {}, code(s.name), h("small", {}, { object: `Class in ${s.worker}`, file: "Bucket", run: "Job", list: "What they hold" }[s.kind])), h("td", { class: "ui-number" }, many(s.count, s.kind)), h("td", { class: "ui-number" }, bytes(s.bytes)), h("td", { class: "path" }, code(s.folder.split(/(?<=\/)/).flatMap((part) => [part, h("wbr")])))))),
+      h("p", { class: "hint" }, [list.some((s) => s.worker) && "Each Durable Object is one SQLite file.", list.some((s) => s.kind === "file") && "In a bucket's folder, files have codes for names. The app knows them by their own.", "Removing an app from Cell leaves all of it here."].filter(Boolean).join(" ")),
       kept,
-    ] : [h("p", {}, "This app has no Durable Object classes or buckets.")];
+    ] : [h("p", {}, "This app stores nothing: it has no Durable Object classes, buckets, queues or jobs.")];
   },
 };
 
@@ -539,7 +561,7 @@ function renderMain() {
     } }, h("div", { role: "tablist", "aria-label": `Settings of ${app.name}` }, Object.entries(TABS).map(([k, t]) => h("button", { value: k, "data-tab": k, "data-key": `tab/${k}` }, t))));
     $("main").replaceChildren(h("header", { id: "bar" }),
       h("div", { id: "scroll" }, h("div", { class: "column", id: "head" }), h("div", { class: "column", id: "tabrow" }, tabs),
-        h("div", { class: `column body${asText ? " fill" : ""}`, "data-part": tab }, (asText ?? views[tab](doc.app, id)).flat().filter(Boolean))),
+        h("div", { class: `column body${asText ? " fill" : ""}`, "data-part": tab }, (asText ?? views[tab](doc.app, id)).flat(Infinity).filter(Boolean))),
       h("div", { id: "save" }));
   }
   renderHead();
@@ -706,7 +728,7 @@ await listen("status", async ({ payload: [id, s] }) => {
   app.status = s;
   if (id !== current || tab !== "storage") {
     renderStatus();
-    return id === current && tab === "workers" && renderGoing();
+    return id === current && ({ workers: renderGoing, queues: renderInside, services: renderInside })[tab]?.();
   }
   await refreshTab();
   render();
@@ -737,6 +759,8 @@ setInterval(async () => {
   memory = await invoke("memory");
   renderMemory();
 }, 3000);
+// A queue changes all the time, so this looks rather than listens.
+setInterval(() => { if (setup && !page && ["queues", "services"].includes(tab) && running(current) && !held) renderInside(); }, 1500);
 // Someone may have edited the file elsewhere.
 window.addEventListener("focus", async () => {
   const id = current, doc = open.get(id);

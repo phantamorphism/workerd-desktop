@@ -43,6 +43,9 @@ fn main() {
                 let (worker, cron) = b.split_once(' ').unwrap_or((b, ""));
                 json!({ "error": host.run_schedule(a, worker, &cron.replace('_', " ")).err() })
             }
+            "queues" => json!(host.queues(a)),
+            "back" => json!(host.send_back(a, b)),
+            "empty" => json!(host.empty_queue(a, b)),
             "memory" => json!(host.memory()),
             _ => json!({ "error": "unknown command" }),
         };

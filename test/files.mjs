@@ -42,7 +42,7 @@ try {
 
   // The binding, in the app's settings.
   await p.tab("workers");
-  check("the binding is in the form", await p.run(() => document.querySelector("[data-key='web/b/FILES/kind']").textContent) === "Bucket");
+  check("the binding is in the form", await p.until("the form", () => p.run(() => document.querySelector("[data-key='web/b/FILES/kind']")?.textContent === "Bucket")));
   shot("files-binding");
   await p.fill("[data-key='web/b/FILES/to']", "My Files");
   check("a name that a bucket can't have is explained", await p.sees("workers.web.bindings.FILES: use lower-case letters"));

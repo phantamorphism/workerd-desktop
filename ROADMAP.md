@@ -130,6 +130,25 @@ when it's next and how it went, and can run it now; and an app whose process is 
 schedules, after a pause that grows when it keeps falling over.
 Starting at login has only been tried in parts: what the system runs, and the files that say so.
 
+## 14. Queues and topics
+
+A worker leaves messages for another, and events for whoever follows them, in this app or another one. They're on
+disk until someone has dealt with them.
+
+**Works when** the same worker gets the same from its queues on the desktop, in a published app and under `wrangler dev`,
+no message is lost when the app is killed with some of them out, never more batches are out than `app.json` says, an
+app that was off gets every event of another app once and in order, and the manager shows what each queue holds.
+
+## 15. Jobs
+
+A worker starts a native program for one piece of work, gives it files and gets files back.
+
+**Works when** a run gets its files and parameters and the worker gets what it made, one that takes too long or too
+much memory is ended with everything it started, no more run at once than `app.json` says, nothing is left running
+when the app stops or is killed, the app hears of a run that ended while it was off, and the manager shows how far
+each one is and can stop it.
+Jobs in containers wait for the choice of how Cell runs containers.
+
 ## Next
 
 - **Sources that aren't on this computer,** such as a Git repository or a list on the web. Each kind is a

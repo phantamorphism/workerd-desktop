@@ -61,6 +61,42 @@ export async function buckets(origin) {
   return Object.keys({ ...right, ...got }).filter((k) => !isDeepStrictEqual(got[k], right[k])).map((k) => `${k} is ${JSON.stringify(got[k])}`);
 }
 
+/** What an app's queues do with messages, asked through test/queue. The same here and on Cloudflare. */
+export async function queues(get) {
+  const send = (what) => get("/", { method: "POST", body: JSON.stringify(what) }).then((r) => r.json()), log = () => get("/").then((r) => r.json());
+  /** Sends, and waits for so many messages to have been handled, or for the time to be up. */
+  const see = async (what, n, wait = 12000) => {
+    await get("/clear", { method: "POST" });
+    const said = await send(what);
+    let all = [];
+    for (const end = Date.now() + wait; Date.now() < end; await sleep(100)) { all = (await log()).filter((b) => b.queue); if (all.reduce((t, b) => t + b.messages.length, 0) >= n) break; }
+    await sleep(300);
+    return { said, all: (await log()).filter((b) => b.queue) };
+  };
+  const bodies = (all) => all.flatMap((b) => b.messages.map((m) => [b.queue, m.body, m.attempts])), got = {};
+  let r = await see({ to: "MAIN", all: [{ body: { a: 1 } }, { body: "text", contentType: "text" }, { body: "bytes", contentType: "bytes" }] }, 3);
+  got.formats = bodies(r.all);
+  got.batches = r.all.length;
+  got.metrics = r.said.metrics;
+  r = await see({ to: "MAIN", body: "odd", options: { contentType: "v8" } }, 1);
+  got.v8 = bodies(r.all);
+  r = await see({ to: "MAIN", body: "later", options: { delaySeconds: 2 } }, 1);
+  got.delay = r.all[0]?.messages[0].old >= 2000;
+  r = await see({ to: "MAIN", all: [{ body: { do: "ack" } }, { body: { do: "retry", delay: 1 } }, { body: { n: 3 } }] }, 4);
+  got.retry = bodies(r.all);
+  got.retryDelay = r.all[1]?.at - r.all[0]?.at >= 1000;
+  r = await see({ to: "MAIN", all: [{ body: { do: "throw" } }, { body: { n: 2 } }, { body: { n: 3 } }] }, 12);
+  const counts = {};
+  for (const [queue, body] of bodies(r.all)) counts[`${queue} ${JSON.stringify(body)}`] = (counts[`${queue} ${JSON.stringify(body)}`] ?? 0) + 1;
+  got.thrown = Object.entries(counts).sort();
+  got.attempts = r.all.filter((b) => b.queue === "main").map((b) => b.messages[0].attempts);
+  got.tooLarge = "error" in (await send({ to: "MAIN", body: "x".repeat(130_000) }));
+  got.tooMany = "error" in (await send({ to: "MAIN", all: Array.from({ length: 101 }, (_, n) => ({ body: n })) }));
+  r = await see({ to: "FOUND", all: [{ body: 1 }, { body: 2 }, { body: 3 }] }, 6);
+  got.topic = ["index", "notify"].map((q) => r.all.filter((b) => b.queue === q).flatMap((b) => b.messages.map((m) => m.body)).sort());
+  return got;
+}
+
 /** A host with no windows, driven over its stdin. */
 export async function host(state = join(temp, "state")) {
   const p = spawn("target/debug/examples/drive", [workerd, esbuild, state], { stdio: ["pipe", "pipe", "inherit"] });

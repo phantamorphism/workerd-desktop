@@ -17,6 +17,7 @@ mod clock;
 pub mod cloudflare;
 pub mod config;
 mod cron;
+mod jobs;
 pub mod http;
 pub mod package;
 pub mod secrets;
@@ -46,6 +47,8 @@ pub use calls::WindowCall;
 use clock::{Clock, Run};
 pub use clock::{Ran, Shown as Schedule};
 pub use config::App;
+use jobs::Jobs;
+pub use jobs::{Run as JobRun, Shown as JobShown, State as JobState};
 pub use supervisor::touch;
 use supervisor::{Order, Report, Spec};
 
@@ -63,7 +66,12 @@ const LOOK: Duration = Duration::from_secs(30);
 /// Call this first in `main`. In the supervisor process it doesn't return.
 pub fn init() {
     let mut args = env::args_os().skip(1);
-    if args.next().as_deref() != Some(OsStr::new(SUPERVISE)) {
+    let role = args.next();
+    if jobs::is_keeper(role.as_deref()) {
+        jobs::keep();
+        std::process::exit(0);
+    }
+    if role.as_deref() != Some(OsStr::new(SUPERVISE)) {
         return;
     }
     // A program that waits for signals in a thread of its own holds them back elsewhere, and its children start
@@ -184,6 +192,7 @@ struct Inner {
     on_event: Box<dyn Fn(Event) + Send + Sync>,
     windows: OnceLock<Box<WindowHandler>>,
     clock: Clock,
+    jobs: Arc<Jobs>,
     /// Wakes the thread that looks at the clock.
     look: (Mutex<bool>, Condvar),
     closing: AtomicBool,
@@ -227,9 +236,15 @@ fn choose_port(state: &Path, fixed: Option<u16>) -> Result<u16, String> {
 
 /// Asks an app's gate for something, with the session once there is one.
 fn get(port: u16, path: &str, session: &str, patience: Duration) -> std::io::Result<(u16, String)> {
+    ask(port, "GET", path, session, "", patience)
+}
+
+fn ask(port: u16, method: &str, path: &str, session: &str, body: &str, patience: Duration) -> std::io::Result<(u16, String)> {
     let mut s = TcpStream::connect(("127.0.0.1", port))?;
     s.set_read_timeout(Some(patience))?;
-    write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nhost-session: {session}\r\nConnection: close\r\n\r\n")?;
+    // To workerd even a length of 0 is a body, which a GET can't have.
+    let length = if method == "GET" { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
+    write!(s, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nhost-session: {session}\r\n{length}Connection: close\r\n\r\n{body}")?;
     let mut answer = String::new();
     s.read_to_string(&mut answer)?;
     let status = answer.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -270,7 +285,7 @@ impl Inner {
         to.write_all(line.as_bytes()).map_err(|e| format!("the supervisor has gone: {e}"))
     }
 
-    fn listening(&self, id: &str, port: u16) {
+    fn listening(self: &Arc<Self>, id: &str, port: u16) {
         let (pid, token) = {
             let mut apps = self.apps();
             let app = apps.entry(id.to_owned()).or_default();
@@ -293,11 +308,76 @@ impl Inner {
             it.up_since = Some(Instant::now());
             it.app.clone()
         };
-        if let Some(app) = app {
-            self.clock.follow(&app, &self.state.join(id), clock::now());
+        if let Some(app) = &app {
+            self.clock.follow(app, &self.state.join(id), clock::now());
         }
         self.set(id, Status::Running { pid, port });
+        let from = self.apps().get(id).and_then(|a| a.from.clone());
+        if let (Some(app), Some((dir, programs))) = (&app, from) {
+            self.jobs.follow(app, programs.as_deref().unwrap_or(&dir), &self.state.join(id));
+        }
         self.look();
+        self.wake_queues(id, None);
+        // Those that follow its topics may have been waiting for it.
+        self.published(id, None);
+    }
+
+    /// An app's port and session, while it runs.
+    fn way_to(&self, id: &str) -> Option<(u16, String)> {
+        match self.apps().get(id) {
+            Some(Running { status: Some(Status::Running { port, .. }), session: Some(session), .. }) => Some((*port, session.clone())),
+            _ => None,
+        }
+    }
+
+    /// Asks the part of an app that has its queues.
+    fn ask_queues(&self, id: &str, what: &str) -> Result<Value, String> {
+        let (port, session) = self.way_to(id).ok_or("start the app first")?;
+        match get(port, &format!("/.host/queues/{what}"), &session, Duration::from_secs(30)) {
+            Ok((200, said)) => serde_json::from_str(&said).map_err(|e| e.to_string()),
+            Ok((_, why)) => Err(why),
+            Err(e) => Err(format!("its queues don't answer: {e}")),
+        }
+    }
+
+    /// Puts a message of the host's own in one of an app's queues.
+    fn send(&self, id: &str, queue: &str, what: &Value) -> Result<(), String> {
+        let (port, session) = self.way_to(id).ok_or("the app isn't running")?;
+        match ask(port, "POST", &format!("/.host/queues/send?queue={}", encode(queue)), &session, &what.to_string(), Duration::from_secs(30)) {
+            Ok((200, said)) => match serde_json::from_str::<Value>(&said).ok().and_then(|v| v["full"].as_str().map(str::to_owned)) {
+                Some(full) => Err(full),
+                None => Ok(()),
+            },
+            Ok((_, why)) => Err(why),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Has an app's queues look at what's due: all of them, or those that follow a topic of another app.
+    fn wake_queues(self: &Arc<Self>, id: &str, topic: Option<String>) {
+        if self.apps().get(id).and_then(|a| a.app.clone()).is_none_or(|app| app.queues.is_empty()) {
+            return;
+        }
+        let (inner, id) = (self.clone(), id.to_owned());
+        thread::spawn(move || {
+            let what = topic.map_or("wake".into(), |t| format!("wake?topic={}", encode(&t)));
+            // An app that stopped meanwhile looks when it starts.
+            if let Err(e) = inner.ask_queues(&id, &what)
+                && inner.way_to(&id).is_some()
+            {
+                inner.log(&id, "host", e);
+            }
+        });
+    }
+
+    /// Tells every app that follows a topic of this one that there may be something new. With no topic, any of them.
+    fn published(self: &Arc<Self>, by: &str, topic: Option<&str>) {
+        let apps: Vec<_> = self.apps().values().filter(|a| matches!(a.status, Some(Status::Running { .. }))).filter_map(|a| a.app.clone()).collect();
+        for app in apps {
+            for (_, name) in app.follows().into_iter().filter(|(id, name)| *id == by && topic.is_none_or(|t| t == *name)) {
+                self.wake_queues(&app.id, Some(format!("{by}/{name}")));
+            }
+        }
     }
 
     fn look(&self) {
@@ -307,8 +387,15 @@ impl Inner {
 
     /// Starts what the clock says, until the host closes.
     fn watch_clock(self: &Arc<Self>) {
+        let mut last = (clock::now(), Instant::now());
         while !self.closing.load(Ordering::SeqCst) {
             let now = clock::now();
+            // More time went by than this program saw: the computer slept, and timers in the apps are behind.
+            if now - last.0 > last.1.elapsed().as_millis() as i64 + 2000 {
+                let up: Vec<_> = self.apps().keys().cloned().collect();
+                up.iter().for_each(|id| self.wake_queues(id, None));
+            }
+            last = (now, Instant::now());
             let (runs, wake) = self.clock.due(now);
             for run in runs {
                 self.carry_out(run);
@@ -339,10 +426,7 @@ impl Inner {
 
     /// Why a run failed, if it did, and whether the worker lets it be tried again.
     fn scheduled(&self, run: &Run) -> (Option<String>, bool) {
-        let to = match self.apps().get(&run.app) {
-            Some(Running { status: Some(Status::Running { port, .. }), session: Some(session), .. }) => (*port, session.clone()),
-            _ => return (Some("the app isn't running".into()), true),
-        };
+        let Some(to) = self.way_to(&run.app) else { return (Some("the app isn't running".into()), true) };
         let path = format!("/.host/scheduled?worker={}&cron={}&time={}", run.worker, encode(&run.cron), run.scheduled);
         match get(to.0, &path, &to.1, RUN) {
             Ok((200, said)) => {
@@ -414,15 +498,15 @@ impl Inner {
     }
 
     fn pass_on(&self, to: &str, worker: &str, path: &str, by: &str) -> Route {
-        match self.apps().get(to) {
-            Some(Running { status: Some(Status::Running { port, .. }), session: Some(session), .. }) => Route::Forward {
-                port: *port,
-                session: session.clone(),
+        match self.way_to(to) {
+            Some((port, session)) => Route::Forward {
+                port,
+                session,
                 worker: worker.to_owned(),
                 path: if path.starts_with('/') { path.to_owned() } else { format!("/{path}") },
                 by: by.to_owned(),
             },
-            _ => Route::Refuse(503, format!("{to} isn't running")),
+            None => Route::Refuse(503, format!("{to} isn't running")),
         }
     }
 
@@ -549,7 +633,8 @@ impl Inner {
             services,
             has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
             has_buckets: !app.buckets().is_empty(),
-            experimental: !app.buckets().is_empty() || !app.handlers().is_empty() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
+            has_queues: app.has_queues(),
+            experimental: !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
             env: vars,
         })
     }
@@ -593,6 +678,7 @@ impl Inner {
                     matches!(app.status, Some(Status::Running { .. }))
                 };
                 self.clock.leave(&id);
+                self.jobs.leave(&id);
                 match reason {
                     Some(reason) if was_up && !self.closing.load(Ordering::SeqCst) => self.start_again(id, reason),
                     reason => self.set(&id, reason.map_or(Status::Stopped, Status::failed)),
@@ -603,7 +689,7 @@ impl Inner {
 }
 
 impl calls::Calls for Inner {
-    fn route(&self, pid: u32, head: &http::Head) -> Route {
+    fn route(self: &Arc<Self>, pid: u32, head: &http::Head) -> Route {
         let Some(app) = self.caller(pid) else {
             return Route::Refuse(403, "this process isn't a running app".into());
         };
@@ -645,7 +731,66 @@ impl calls::Calls for Inner {
                 let (kind, what, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
                 self.added(&app, &format!("{name}/{kind}"), what, path)
             }
+            // An app follows only the topics in its own app.json, and only those that are shared.
+            ("topics", Some(rest)) => {
+                let (topic, query) = rest.split_once('?').unwrap_or((rest, ""));
+                if !app.follows().contains(&(name, topic)) {
+                    return Route::Refuse(403, format!("{} doesn't follow {name}/{topic}", app.id));
+                }
+                // It may be starting with the manager.
+                self.wait(name, START, |s| *s != Status::Starting);
+                let Some(by) = self.way_to(name).and_then(|_| self.apps().get(name)?.app.clone()) else {
+                    return Route::Refuse(503, format!("{name} isn't running"));
+                };
+                if !by.shares().any(|t| t == topic) {
+                    return Route::Refuse(403, format!("{name} doesn't share a topic called {topic}"));
+                }
+                self.pass_on(name, &build::topic_call(topic), &format!("/?{query}"), &app.id)
+            }
+            ("jobs", Some(_)) if app.jobs.contains_key(name) => Route::Job,
+            ("published", None) => {
+                self.published(&app.id, Some(name));
+                Route::Json(Value::Null)
+            }
             _ => Route::Refuse(404, "no such call".into()),
+        }
+    }
+
+    fn job(self: &Arc<Self>, pid: u32, head: &http::Head, from: BufReader<&http::Stream>) -> std::io::Result<()> {
+        let to = *from.get_ref();
+        let say = |said: Result<Value, String>| match said {
+            Ok(value) => http::answer(to, 200, &[("Content-Type", "application/json")], value.to_string().as_bytes()),
+            Err(e) => http::answer(to, 400, &[], e.as_bytes()),
+        };
+        let Some(app) = self.caller(pid) else { return say(Err("this process isn't a running app".into())) };
+        // Files can be large, and come from somewhere slow.
+        to.patience(None)?;
+        let (path, query) = head.target.split_once('?').unwrap_or((&head.target, ""));
+        let parts: Vec<_> = path.split('/').skip(2).map(decode).collect();
+        let parts: Vec<_> = parts.iter().map(String::as_str).collect();
+        let (jobs, id) = (&self.jobs, app.id.as_str());
+        let done = |r: Result<(), String>| say(r.map(|()| Value::Null));
+        match (head.method.as_str(), &parts[..]) {
+            ("POST", [job, "create"]) => {
+                let asked = |name: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(n, _)| *n == name).map(|(_, v)| decode(&v.replace('+', " ")));
+                let mut params = Vec::new();
+                head.stream(from).read_to_end(&mut params)?;
+                let args = serde_json::from_str(&asked("args").unwrap_or_default()).unwrap_or_default();
+                say(jobs.create(id, job, asked("id"), args, &params).map(Value::from))
+            }
+            ("PUT", [job, run, "files", name]) => done(jobs.put(id, job, run, name, head.stream(from))),
+            ("GET", [job, run, "files", name]) => match jobs.open(id, job, run, name) {
+                Ok(Some(file)) => http::send_file(to, file),
+                Ok(None) => http::answer(to, 404, &[], b"there is no such file"),
+                Err(e) => say(Err(e)),
+            },
+            ("GET", [job, run, "files"]) => say(jobs.list(id, job, run)),
+            ("GET", [job, run, "status"]) => say(jobs.status(id, job, run, false)),
+            ("GET", [job, run, "wait"]) => say(jobs.status(id, job, run, true)),
+            ("POST", [job, run, "go"]) => done(jobs.go(id, job, run)),
+            ("POST", [job, run, "terminate"]) => done(jobs.terminate(id, job, run)),
+            ("POST", [job, run, "delete"]) => done(jobs.remove(id, job, run)),
+            _ => say(Err("no such call".into())),
         }
     }
 
@@ -683,18 +828,26 @@ impl Host {
             let _ = supervisor.wait();
             return Err(format!("another copy is already running with the data in {}", state.display()));
         }
-        let inner = Arc::new(Inner {
+        let inner = Arc::new_cyclic(|this: &std::sync::Weak<Inner>| {
+            let (tells, logs) = (this.clone(), this.clone());
+            let gone = || "the host is closing".to_owned();
+            Inner {
             apps: Mutex::default(),
             changed: Condvar::new(),
             orders: Mutex::new(supervisor.stdin.take()),
             on_event: Box::new(on_event),
             windows: OnceLock::new(),
             clock: Clock::default(),
+            jobs: Jobs::new(
+                move |app, queue, what| tells.upgrade().ok_or_else(gone)?.send(app, queue, &what),
+                move |app, source, text| if let Some(inner) = logs.upgrade() { inner.log(app, source, text) },
+            ),
             look: (Mutex::new(false), Condvar::new()),
             closing: AtomicBool::new(false),
             tools,
             state: state.clone(),
             socket,
+            }
         });
         let watches = inner.clone();
         thread::spawn(move || watches.watch_clock());
@@ -747,6 +900,34 @@ impl Host {
         Ok(())
     }
 
+    /// An app's jobs, each with its latest runs.
+    pub fn jobs(&self, app: &App) -> Vec<JobShown> {
+        self.inner.jobs.show(app, &self.state_dir(&app.id))
+    }
+
+    /// Ends a run, or takes it out of the line.
+    pub fn end_run(&self, id: &str, job: &str, run: &str) -> Result<(), String> {
+        self.inner.jobs.terminate(id, job, run)
+    }
+
+    /// What's in each of an app's queues and topics. Nothing while it's stopped.
+    pub fn queues(&self, id: &str) -> Result<Value, String> {
+        match self.app(id) {
+            Some(app) if app.has_queues() && self.inner.way_to(id).is_some() => self.inner.ask_queues(id, "state"),
+            _ => Ok(Value::Null),
+        }
+    }
+
+    /// Gives the messages that were given up on back to the queues they came from. Says how many.
+    pub fn send_back(&self, id: &str, queue: &str) -> Result<Value, String> {
+        self.inner.ask_queues(id, &format!("back?queue={}", encode(queue)))
+    }
+
+    /// Deletes what waits in a queue. Says how many that were.
+    pub fn empty_queue(&self, id: &str, queue: &str) -> Result<Value, String> {
+        self.inner.ask_queues(id, &format!("empty?queue={}", encode(queue)))
+    }
+
     pub fn status(&self, id: &str) -> Status {
         self.inner.apps().get(id).and_then(|a| a.status.clone()).unwrap_or(Status::Stopped)
     }
@@ -792,6 +973,7 @@ impl Host {
         self.inner.closing.store(true, Ordering::SeqCst);
         self.inner.look();
         self.inner.changed.notify_all();
+        self.inner.jobs.close();
         drop(self.inner.orders.lock().unwrap().take());
         let _ = self.supervisor.lock().unwrap().wait();
     }
@@ -824,6 +1006,16 @@ fn resident(mut pids: HashMap<u32, String>) -> HashMap<String, u64> {
             Some((pids.remove(&pid.parse().ok()?)?, rss.trim().parse::<u64>().ok()? * 1024))
         })
         .collect()
+}
+
+fn decode(s: &str) -> String {
+    let (b, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
+    while i < b.len() {
+        let hex = (b[i] == b'%').then(|| u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()).flatten();
+        out.push(hex.unwrap_or(b[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn encode(s: &str) -> String {
