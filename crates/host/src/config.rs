@@ -37,6 +37,9 @@ pub struct App {
     pub windows: BTreeMap<String, Window>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub services: BTreeMap<String, Service>,
+    /// Native programs that run once for each call, such as one that makes a transcript.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub jobs: BTreeMap<String, Job>,
     /// Messages that wait on disk until a worker has dealt with them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub queues: BTreeMap<String, Queue>,
@@ -65,6 +68,29 @@ pub struct App {
     /// Makes this an extension of Cell itself: kinds of binding that any app can choose while this runs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub kinds: BTreeMap<String, Kind>,
+}
+
+/// A native program that runs once for each call, in a folder of its own.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Job {
+    /// The program and its arguments. A run's own arguments come after them, and `{app}` stands for the app's folder.
+    pub command: Vec<String>,
+    /// How many seconds a run has before it's ended. 3600 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<u32>,
+    /// How many megabytes of memory it and what it starts can have before it's ended. Any amount if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<u32>,
+    /// How many runs can go on at once. The others wait. 1 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrency: Option<u32>,
+    /// A queue of this app that gets `{ job, id, status }` when a run is over, however it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<String>,
+    /// How many days a run and its files are kept after that. 7 if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_days: Option<u32>,
 }
 
 /// A queue. Its settings are Cloudflare's, and so is what they are when left out.
@@ -292,6 +318,8 @@ pub enum Binding {
     Service(String),
     /// A bucket for files. A worker sees what an R2 binding gives it.
     Bucket(Bucket),
+    /// A job of this app, to run.
+    Job(String),
     /// A queue of this app, to send to.
     Queue(String),
     /// A topic of this app, to send to. A worker sees the same as with a queue.
@@ -467,7 +495,7 @@ impl App {
 
     /// Whether any worker, or what Cell adds to the app, calls the host.
     pub fn calls_host(&self) -> bool {
-        !self.follows().is_empty() || self.shares().next().is_some() || self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty() || !self.added().is_empty()
+        !self.jobs.is_empty() || !self.follows().is_empty() || self.shares().next().is_some() || self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty() || !self.added().is_empty()
     }
 
     /// The workers that other apps can reach, through the host.
@@ -600,6 +628,23 @@ impl App {
                 }
             }
         }
+        for (name, j) in &self.jobs {
+            let at = |field: &str| format!("jobs.{name}{field}");
+            if !is_name(name) {
+                return err(at(""), "use letters, digits, - and _ in a job's name".into());
+            }
+            if j.command.first().is_none_or(String::is_empty) {
+                return err(at(".command"), "name the program to start".into());
+            }
+            for (field, value, most) in [(".timeout", j.timeout, 7 * 86_400), (".memory", j.memory, 1024 * 1024), (".maxConcurrency", j.max_concurrency, 100), (".keepDays", j.keep_days, 3650)] {
+                if value.is_some_and(|v| !(1..=most).contains(&v)) {
+                    return err(at(field), format!("give a number from 1 to {most}"));
+                }
+            }
+            if let Some(q) = j.done.as_ref().filter(|q| !self.queues.contains_key(*q)) {
+                return err(at(".done"), format!("there is no queue \"{q}\". Add it to \"queues\""));
+            }
+        }
         for (name, t) in &self.topics {
             if !is_name(name) {
                 return err(format!("topics.{name}"), "use letters, digits, - and _ in a topic's name".into());
@@ -715,6 +760,7 @@ impl App {
                 Binding::Service(t) if !self.services.contains_key(t) => {
                     return err(at, format!("there is no service \"{t}\""));
                 }
+                Binding::Job(t) if !self.jobs.contains_key(t) => return err(at, format!("there is no job \"{t}\"")),
                 Binding::Queue(t) if !self.queues.contains_key(t) => {
                     return err(at, format!("there is no queue \"{t}\". Add it to \"queues\""));
                 }
@@ -800,6 +846,10 @@ mod tests {
             (r#"{"workers":{"web":{"schedules":[{"cron":"61 * * * *"}]}}}"#, "app.json, workers.web.schedules[0].cron: 61 isn't a minute"),
             (r#"{"workers":{"web":{"schedules":[{"cron":"0 * * * *"},{"cron":"0 * * * *"}]}}}"#, "app.json, workers.web.schedules[1].cron: this worker has the same"),
             (r#"{"workers":{"web":{"bindings":{"Q":{"queue":"due"}}}}}"#, "app.json, workers.web.bindings.Q: there is no queue \"due\""),
+            (r#"{"workers":{"web":{"bindings":{"J":{"job":"make"}}}}}"#, "app.json, workers.web.bindings.J: there is no job \"make\""),
+            (r#"{"jobs":{"make":{"command":[]}}}"#, "app.json, jobs.make.command: name the program"),
+            (r#"{"jobs":{"make":{"command":["x"],"timeout":0}}}"#, "app.json, jobs.make.timeout: give a number from 1"),
+            (r#"{"jobs":{"make":{"command":["x"],"done":"due"}}}"#, "app.json, jobs.make.done: there is no queue \"due\""),
             (r#"{"queues":{"Due":{}}}"#, "app.json, queues.Due: use lower-case"),
             (r#"{"queues":{"due":{"consumer":"api"}}}"#, "app.json, queues.due.consumer: there is no worker"),
             (r#"{"queues":{"due":{"consumer":"web","deadLetterQueue":"lost"}}}"#, "app.json, queues.due.deadLetterQueue: there is no queue \"lost\""),

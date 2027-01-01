@@ -17,6 +17,7 @@ mod clock;
 pub mod cloudflare;
 pub mod config;
 mod cron;
+mod jobs;
 pub mod http;
 pub mod package;
 pub mod secrets;
@@ -46,6 +47,8 @@ pub use calls::WindowCall;
 use clock::{Clock, Run};
 pub use clock::{Ran, Shown as Schedule};
 pub use config::App;
+use jobs::Jobs;
+pub use jobs::{Run as JobRun, Shown as JobShown, State as JobState};
 pub use supervisor::touch;
 use supervisor::{Order, Report, Spec};
 
@@ -63,7 +66,12 @@ const LOOK: Duration = Duration::from_secs(30);
 /// Call this first in `main`. In the supervisor process it doesn't return.
 pub fn init() {
     let mut args = env::args_os().skip(1);
-    if args.next().as_deref() != Some(OsStr::new(SUPERVISE)) {
+    let role = args.next();
+    if jobs::is_keeper(role.as_deref()) {
+        jobs::keep();
+        std::process::exit(0);
+    }
+    if role.as_deref() != Some(OsStr::new(SUPERVISE)) {
         return;
     }
     // A program that waits for signals in a thread of its own holds them back elsewhere, and its children start
@@ -184,6 +192,7 @@ struct Inner {
     on_event: Box<dyn Fn(Event) + Send + Sync>,
     windows: OnceLock<Box<WindowHandler>>,
     clock: Clock,
+    jobs: Arc<Jobs>,
     /// Wakes the thread that looks at the clock.
     look: (Mutex<bool>, Condvar),
     closing: AtomicBool,
@@ -227,9 +236,15 @@ fn choose_port(state: &Path, fixed: Option<u16>) -> Result<u16, String> {
 
 /// Asks an app's gate for something, with the session once there is one.
 fn get(port: u16, path: &str, session: &str, patience: Duration) -> std::io::Result<(u16, String)> {
+    ask(port, "GET", path, session, "", patience)
+}
+
+fn ask(port: u16, method: &str, path: &str, session: &str, body: &str, patience: Duration) -> std::io::Result<(u16, String)> {
     let mut s = TcpStream::connect(("127.0.0.1", port))?;
     s.set_read_timeout(Some(patience))?;
-    write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nhost-session: {session}\r\nConnection: close\r\n\r\n")?;
+    // To workerd even a length of 0 is a body, which a GET can't have.
+    let length = if method == "GET" { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
+    write!(s, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nhost-session: {session}\r\n{length}Connection: close\r\n\r\n{body}")?;
     let mut answer = String::new();
     s.read_to_string(&mut answer)?;
     let status = answer.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -293,10 +308,14 @@ impl Inner {
             it.up_since = Some(Instant::now());
             it.app.clone()
         };
-        if let Some(app) = app {
-            self.clock.follow(&app, &self.state.join(id), clock::now());
+        if let Some(app) = &app {
+            self.clock.follow(app, &self.state.join(id), clock::now());
         }
         self.set(id, Status::Running { pid, port });
+        let from = self.apps().get(id).and_then(|a| a.from.clone());
+        if let (Some(app), Some((dir, programs))) = (&app, from) {
+            self.jobs.follow(app, programs.as_deref().unwrap_or(&dir), &self.state.join(id));
+        }
         self.look();
         self.wake_queues(id, None);
         // Those that follow its topics may have been waiting for it.
@@ -318,6 +337,19 @@ impl Inner {
             Ok((200, said)) => serde_json::from_str(&said).map_err(|e| e.to_string()),
             Ok((_, why)) => Err(why),
             Err(e) => Err(format!("its queues don't answer: {e}")),
+        }
+    }
+
+    /// Puts a message of the host's own in one of an app's queues.
+    fn send(&self, id: &str, queue: &str, what: &Value) -> Result<(), String> {
+        let (port, session) = self.way_to(id).ok_or("the app isn't running")?;
+        match ask(port, "POST", &format!("/.host/queues/send?queue={}", encode(queue)), &session, &what.to_string(), Duration::from_secs(30)) {
+            Ok((200, said)) => match serde_json::from_str::<Value>(&said).ok().and_then(|v| v["full"].as_str().map(str::to_owned)) {
+                Some(full) => Err(full),
+                None => Ok(()),
+            },
+            Ok((_, why)) => Err(why),
+            Err(e) => Err(e.to_string()),
         }
     }
 
@@ -646,6 +678,7 @@ impl Inner {
                     matches!(app.status, Some(Status::Running { .. }))
                 };
                 self.clock.leave(&id);
+                self.jobs.leave(&id);
                 match reason {
                     Some(reason) if was_up && !self.closing.load(Ordering::SeqCst) => self.start_again(id, reason),
                     reason => self.set(&id, reason.map_or(Status::Stopped, Status::failed)),
@@ -714,11 +747,50 @@ impl calls::Calls for Inner {
                 }
                 self.pass_on(name, &build::topic_call(topic), &format!("/?{query}"), &app.id)
             }
+            ("jobs", Some(_)) if app.jobs.contains_key(name) => Route::Job,
             ("published", None) => {
                 self.published(&app.id, Some(name));
                 Route::Json(Value::Null)
             }
             _ => Route::Refuse(404, "no such call".into()),
+        }
+    }
+
+    fn job(self: &Arc<Self>, pid: u32, head: &http::Head, from: BufReader<&http::Stream>) -> std::io::Result<()> {
+        let to = *from.get_ref();
+        let say = |said: Result<Value, String>| match said {
+            Ok(value) => http::answer(to, 200, &[("Content-Type", "application/json")], value.to_string().as_bytes()),
+            Err(e) => http::answer(to, 400, &[], e.as_bytes()),
+        };
+        let Some(app) = self.caller(pid) else { return say(Err("this process isn't a running app".into())) };
+        // Files can be large, and come from somewhere slow.
+        to.patience(None)?;
+        let (path, query) = head.target.split_once('?').unwrap_or((&head.target, ""));
+        let parts: Vec<_> = path.split('/').skip(2).map(decode).collect();
+        let parts: Vec<_> = parts.iter().map(String::as_str).collect();
+        let (jobs, id) = (&self.jobs, app.id.as_str());
+        let done = |r: Result<(), String>| say(r.map(|()| Value::Null));
+        match (head.method.as_str(), &parts[..]) {
+            ("POST", [job, "create"]) => {
+                let asked = |name: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(n, _)| *n == name).map(|(_, v)| decode(&v.replace('+', " ")));
+                let mut params = Vec::new();
+                head.stream(from).read_to_end(&mut params)?;
+                let args = serde_json::from_str(&asked("args").unwrap_or_default()).unwrap_or_default();
+                say(jobs.create(id, job, asked("id"), args, &params).map(Value::from))
+            }
+            ("PUT", [job, run, "files", name]) => done(jobs.put(id, job, run, name, head.stream(from))),
+            ("GET", [job, run, "files", name]) => match jobs.open(id, job, run, name) {
+                Ok(Some(file)) => http::send_file(to, file),
+                Ok(None) => http::answer(to, 404, &[], b"there is no such file"),
+                Err(e) => say(Err(e)),
+            },
+            ("GET", [job, run, "files"]) => say(jobs.list(id, job, run)),
+            ("GET", [job, run, "status"]) => say(jobs.status(id, job, run, false)),
+            ("GET", [job, run, "wait"]) => say(jobs.status(id, job, run, true)),
+            ("POST", [job, run, "go"]) => done(jobs.go(id, job, run)),
+            ("POST", [job, run, "terminate"]) => done(jobs.terminate(id, job, run)),
+            ("POST", [job, run, "delete"]) => done(jobs.remove(id, job, run)),
+            _ => say(Err("no such call".into())),
         }
     }
 
@@ -756,18 +828,26 @@ impl Host {
             let _ = supervisor.wait();
             return Err(format!("another copy is already running with the data in {}", state.display()));
         }
-        let inner = Arc::new(Inner {
+        let inner = Arc::new_cyclic(|this: &std::sync::Weak<Inner>| {
+            let (tells, logs) = (this.clone(), this.clone());
+            let gone = || "the host is closing".to_owned();
+            Inner {
             apps: Mutex::default(),
             changed: Condvar::new(),
             orders: Mutex::new(supervisor.stdin.take()),
             on_event: Box::new(on_event),
             windows: OnceLock::new(),
             clock: Clock::default(),
+            jobs: Jobs::new(
+                move |app, queue, what| tells.upgrade().ok_or_else(gone)?.send(app, queue, &what),
+                move |app, source, text| if let Some(inner) = logs.upgrade() { inner.log(app, source, text) },
+            ),
             look: (Mutex::new(false), Condvar::new()),
             closing: AtomicBool::new(false),
             tools,
             state: state.clone(),
             socket,
+            }
         });
         let watches = inner.clone();
         thread::spawn(move || watches.watch_clock());
@@ -818,6 +898,16 @@ impl Host {
         let run = self.inner.clock.by_hand(id, worker, cron, clock::now())?;
         self.inner.carry_out(run);
         Ok(())
+    }
+
+    /// An app's jobs, each with its latest runs.
+    pub fn jobs(&self, app: &App) -> Vec<JobShown> {
+        self.inner.jobs.show(app, &self.state_dir(&app.id))
+    }
+
+    /// Ends a run, or takes it out of the line.
+    pub fn end_run(&self, id: &str, job: &str, run: &str) -> Result<(), String> {
+        self.inner.jobs.terminate(id, job, run)
     }
 
     /// What's in each of an app's queues and topics. Nothing while it's stopped.
@@ -883,6 +973,7 @@ impl Host {
         self.inner.closing.store(true, Ordering::SeqCst);
         self.inner.look();
         self.inner.changed.notify_all();
+        self.inner.jobs.close();
         drop(self.inner.orders.lock().unwrap().take());
         let _ = self.supervisor.lock().unwrap().wait();
     }
@@ -915,6 +1006,16 @@ fn resident(mut pids: HashMap<u32, String>) -> HashMap<String, u64> {
             Some((pids.remove(&pid.parse().ok()?)?, rss.trim().parse::<u64>().ok()? * 1024))
         })
         .collect()
+}
+
+fn decode(s: &str) -> String {
+    let (b, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
+    while i < b.len() {
+        let hex = (b[i] == b'%').then(|| u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()).flatten();
+        out.push(hex.unwrap_or(b[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn encode(s: &str) -> String {
