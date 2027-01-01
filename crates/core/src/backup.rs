@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
 
-use cell_backup::{About, Copies, Copy, Folder, Manifest, Place, Saved, Seen, Taken, Why, Work, count_on, surplus, take};
-use cell_host::{App, Host, Tools};
+use cell_backup::{About, At, Bucket, Copies, Copy, Folder, Keys, Manifest, Place, Saved, Seen, Taken, Why, Work, count_on, surplus, take};
+use cell_host::{App, Host, Tools, secrets};
 use serde::{Deserialize, Serialize};
 
 use crate::apps::Entry;
@@ -22,33 +22,37 @@ const LOOK: Duration = Duration::from_secs(20);
 /// In the folder with every app's data, for what's read on its way to the place. An app's id has no dot at its start.
 const STAGE: &str = ".backup";
 
+/// What the keys of the bucket are kept under, with the apps' secrets. No app can have this id.
+const KEYS: (&str, &str, &str) = ("(backup)", "access-key-id", "secret-access-key");
+
 /// Where copies go.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum To {
     /// A folder, on this disk or another one.
     Folder(PathBuf),
+    /// A bucket on S3, R2 or a server that speaks S3. Its keys are with the secrets.
+    Bucket {
+        endpoint: String,
+        region: String,
+        bucket: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        prefix: String,
+    },
+}
+
+/// The keys of a bucket, as someone gives them.
+#[derive(Deserialize)]
+pub struct Given {
+    id: String,
+    secret: String,
 }
 
 impl To {
-    fn open(&self) -> Answer<Arc<dyn Place>> {
-        match self {
-            Self::Folder(dir) => Ok(Arc::new(Folder::open(dir)?)),
-        }
-    }
-
-    /// Takes it into use, or says why that can't be.
-    fn begin(&self, core: &Core) -> Answer<()> {
-        match self {
-            Self::Folder(dir) => {
-                let storage = core.store.storage();
-                let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
-                if real(dir).starts_with(real(&storage)) {
-                    return Err("that's the folder with the apps' data itself. Choose one outside it".into());
-                }
-                Folder::begin(dir).map(drop)
-            }
-        }
+    fn bucket(&self, keys: &Keys) -> Answer<Option<Bucket>> {
+        let Self::Bucket { endpoint, region, bucket, prefix } = self else { return Ok(None) };
+        let at = At { endpoint: endpoint.clone(), region: region.clone(), bucket: bucket.clone(), prefix: prefix.clone() };
+        Bucket::new(at, keys.clone()).map(Some)
     }
 }
 
@@ -168,6 +172,8 @@ pub struct Backups {
     /// What this Cell's copies are under, next to those of others.
     by: String,
     turns: Mutex<HashMap<String, Arc<Turn>>>,
+    /// The keys of the bucket, once they've been read. A Mac may ask its user each time.
+    keys: Mutex<Option<Keys>>,
     /// Whoever moves all data at once has this alone.
     moving: RwLock<()>,
     busy: AtomicUsize,
@@ -222,9 +228,18 @@ fn workerd() -> Answer<String> {
     said.split_whitespace().nth(1).map(str::to_owned).ok_or_else(|| format!("{} doesn't say its version", program.display()))
 }
 
+/// Keeps the core from ending because nobody uses it.
+struct Occupied<'a>(&'a AtomicUsize);
+
+impl Drop for Occupied<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Marks an app as busy for as long as it lives.
 struct Busy<'a> {
-    backups: &'a Backups,
+    _occupied: Occupied<'a>,
     turn: &'a Turn,
     work: Arc<Work>,
 }
@@ -232,14 +247,13 @@ struct Busy<'a> {
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
         *self.turn.work.lock().unwrap() = None;
-        self.backups.busy.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
 impl Backups {
     pub fn new(data: &Path, name: Option<&str>) -> Answer<Self> {
         let folder = data.join("backup");
-        Ok(Self { by: named(&folder, name)?, folder, turns: Mutex::default(), moving: RwLock::default(), busy: AtomicUsize::new(0) })
+        Ok(Self { by: named(&folder, name)?, folder, turns: Mutex::default(), keys: Mutex::default(), moving: RwLock::default(), busy: AtomicUsize::new(0) })
     }
 
     pub fn busy(&self) -> bool {
@@ -253,8 +267,12 @@ impl Backups {
     fn work<'a>(&'a self, turn: &'a Turn) -> Busy<'a> {
         let work = Arc::new(Work::default());
         *turn.work.lock().unwrap() = Some(work.clone());
+        Busy { _occupied: self.occupied(), turn, work }
+    }
+
+    fn occupied(&self) -> Occupied<'_> {
         self.busy.fetch_add(1, Ordering::SeqCst);
-        Busy { backups: self, turn, work }
+        Occupied(&self.busy)
     }
 
     /// Ends what's going on with an app, or with all of them. What was sent so far is used the next time.
@@ -282,8 +300,51 @@ impl Backups {
         fs::read(self.file(id, what)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
+    fn keys(&self) -> Answer<Keys> {
+        let mut keys = self.keys.lock().unwrap();
+        if let Some(keys) = &*keys {
+            return Ok(keys.clone());
+        }
+        let (app, id, secret) = KEYS;
+        let (Some(id), Some(secret)) = (secrets::get(app, id)?, secrets::get(app, secret)?) else {
+            return Err("the bucket's access key isn't set. In a script, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY give it".into());
+        };
+        Ok(keys.insert(Keys { id, secret }).clone())
+    }
+
+    fn open(&self, to: &To) -> Answer<Arc<dyn Place>> {
+        match to {
+            To::Folder(dir) => Ok(Arc::new(Folder::open(dir)?)),
+            To::Bucket { .. } => Ok(Arc::new(to.bucket(&self.keys()?)?.expect("it's one"))),
+        }
+    }
+
+    /// Takes a place into use, or says why that can't be. Keys are only kept once they've worked.
+    fn begin(&self, to: &To, given: Option<Given>, storage: &Path) -> Answer<()> {
+        match to {
+            To::Folder(dir) => {
+                let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+                if real(dir).starts_with(real(storage)) {
+                    return Err("that's the folder with the apps' data itself. Choose one outside it".into());
+                }
+                Folder::begin(dir).map(drop)
+            }
+            To::Bucket { .. } => {
+                let keys = given.as_ref().map_or_else(|| self.keys(), |g| Ok(Keys { id: g.id.trim().to_owned(), secret: g.secret.trim().to_owned() }))?;
+                to.bucket(&keys)?.expect("it's one").try_out()?;
+                if given.is_some() {
+                    let (app, id, secret) = KEYS;
+                    secrets::set(app, id, &keys.id)?;
+                    secrets::set(app, secret, &keys.secret)?;
+                    *self.keys.lock().unwrap() = Some(keys);
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn copies(&self, to: &To, id: &str) -> Answer<Copies> {
-        Ok(Copies::new(to.open()?, id, &self.by, self.file(id, "copies")))
+        Ok(Copies::new(self.open(to)?, id, &self.by, self.file(id, "copies")))
     }
 
     /// Takes away what a core that was killed left in the folder with every app's data.
@@ -503,11 +564,13 @@ impl Core {
         })
     }
 
-    pub(crate) fn set_backup(&self, mut to: Backup) -> Answer<()> {
+    pub(crate) fn set_backup(&self, mut to: Backup, keys: Option<Given>) -> Answer<()> {
         (to.every, to.days) = (to.every.clamp(5, 7 * 24 * 60), to.days.clamp(1, 3650));
         let before = self.backup();
-        if let Some(place) = to.to.as_ref().filter(|t| before.to.as_ref() != Some(t)) {
-            place.begin(self)?;
+        if let Some(place) = to.to.as_ref().filter(|t| before.to.as_ref() != Some(t) || keys.is_some()) {
+            // A server that doesn't answer takes a while to give up on.
+            let _busy = self.backups.occupied();
+            self.backups.begin(place, keys, &self.store.storage())?;
         }
         let moved = before.to != to.to;
         self.store.change(|s| s.backup = to)?;

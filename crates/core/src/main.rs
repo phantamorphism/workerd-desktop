@@ -6,13 +6,14 @@
 //!   cell-core serve-login             the core with no port, as the system starts it when its user logs in
 //!   cell-core status | stop
 //!   cell-core check                   says whether this build can start with that data, and changes nothing
-//!   cell-core backup [app] [--to <folder>|off] [--every <hours>] [--days <number>]
+//!   cell-core backup [app] [--to <folder>|<bucket>|off] [--endpoint <address>] [--region <name>] [--every <hours>] [--days <number>]
 //!   cell-core copies <app>            the copies of an app's data
 //!   cell-core restore <app> <copy>    puts its data back to how it was then
 //!
 //! The environment has the rest: CELL_DATA, CELL_PORT, CELL_LISTEN, CELL_NAME, CELL_TOKEN, CELL_SECRETS.
 
 use std::collections::HashMap;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -133,12 +134,94 @@ fn told(name: &str, made: &Value) -> String {
     format!("{name}: {what} {} ({}, {}){damaged}{left_out}", copy["check"].as_str().unwrap_or(""), local(&copy["made"]), size(&copy["bytes"]), left_out = left_out.concat())
 }
 
+/// A place for copies, as someone types it: a folder, `s3://<bucket>/<folder>` or `r2://<account>/<bucket>/<folder>`.
+fn place(text: &str, endpoint: Option<&String>, region: Option<&String>) -> Answer<Value> {
+    let named = |variable: &str| std::env::var(variable).ok().filter(|v| !v.is_empty());
+    let parts = |rest: &str| {
+        let (first, rest) = rest.split_once('/').unwrap_or((rest, ""));
+        (first.to_owned(), rest.trim_matches('/').to_owned())
+    };
+    if let Some(rest) = text.strip_prefix("r2://") {
+        let ((account, rest), auto) = (parts(rest), "auto".to_owned());
+        let (bucket, prefix) = parts(&rest);
+        let endpoint = endpoint.cloned().unwrap_or_else(|| format!("https://{account}.r2.cloudflarestorage.com"));
+        return Ok(json!({ "bucket": { "endpoint": endpoint, "region": region.unwrap_or(&auto), "bucket": bucket, "prefix": prefix } }));
+    }
+    if let Some(rest) = text.strip_prefix("s3://") {
+        let (bucket, prefix) = parts(rest);
+        let region = region.cloned().or_else(|| named("AWS_REGION")).or_else(|| endpoint.map(|_| "us-east-1".into())).ok_or("--region: say which one the bucket is in, such as eu-west-1")?;
+        let endpoint = endpoint.cloned().unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com"));
+        return Ok(json!({ "bucket": { "endpoint": endpoint, "region": region, "bucket": bucket, "prefix": prefix } }));
+    }
+    if endpoint.is_some() || region.is_some() {
+        return Err("--endpoint and --region go with a bucket, such as --to s3://my-backups".into());
+    }
+    Ok(json!({ "folder": std::path::absolute(text).map_err(|e| format!("{text}: {e}"))? }))
+}
+
+/// The same the other way round.
+fn shown(to: &Value) -> String {
+    let b = &to["bucket"];
+    match (to["folder"].as_str(), b["bucket"].as_str()) {
+        (Some(folder), _) => folder.to_owned(),
+        (_, Some(bucket)) => {
+            let prefix = b["prefix"].as_str().filter(|p| !p.is_empty()).map_or(String::new(), |p| format!("/{p}"));
+            format!("the bucket {bucket}{prefix} at {}", b["endpoint"].as_str().unwrap_or("").split("://").last().unwrap_or(""))
+        }
+        _ => "somewhere that another version of Cell knows".into(),
+    }
+}
+
+/// The access key of a bucket: from the environment, where the tools of Amazon and others have it too, or typed.
+/// Not as an argument, since others can read those, and the shell keeps them.
+fn keys() -> Answer<Option<Value>> {
+    let named = |variable: &str| std::env::var(variable).ok().filter(|v| !v.is_empty());
+    if let (Some(id), Some(secret)) = (named("AWS_ACCESS_KEY_ID"), named("AWS_SECRET_ACCESS_KEY")) {
+        return Ok(Some(json!({ "id": id, "secret": secret })));
+    }
+    if !std::io::stdin().is_terminal() {
+        return Ok(None);
+    }
+    let line = || {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+        Ok::<_, String>(line.trim().to_owned())
+    };
+    eprint!("Access key ID (empty for the one that Cell has): ");
+    let id = line()?;
+    if id.is_empty() {
+        return Ok(None);
+    }
+    eprint!("Secret access key (it doesn't show): ");
+    // Ctrl-C waits until the terminal shows what's typed again.
+    // SAFETY: plain system calls on structs that live here, for this process's own terminal and its one thread.
+    let (before, interrupt) = unsafe {
+        let mut interrupt: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut interrupt);
+        libc::sigaddset(&raw mut interrupt, libc::SIGINT);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const interrupt, std::ptr::null_mut());
+        let mut t: libc::termios = std::mem::zeroed();
+        libc::tcgetattr(0, &raw mut t);
+        let hidden = libc::termios { c_lflag: t.c_lflag & !libc::ECHO, ..t };
+        libc::tcsetattr(0, libc::TCSANOW, &raw const hidden);
+        (t, interrupt)
+    };
+    let secret = line();
+    // SAFETY: as above.
+    unsafe {
+        libc::tcsetattr(0, libc::TCSANOW, &raw const before);
+        eprintln!();
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const interrupt, std::ptr::null_mut());
+    }
+    Ok(Some(json!({ "id": id, "secret": secret? })))
+}
+
 fn backup(args: &[String]) -> Answer<()> {
     let (mut app, mut set) = (None, Vec::new());
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--to" | "--every" | "--days" => set.push((arg.as_str(), args.next().ok_or_else(|| format!("{arg}: what to?"))?)),
+            "--to" | "--every" | "--days" | "--endpoint" | "--region" => set.push((arg.as_str(), args.next().ok_or_else(|| format!("{arg}: what to?"))?)),
             _ if app.is_none() => app = Some(arg),
             _ => return Err("name one app, or none for all of them".into()),
         }
@@ -146,23 +229,30 @@ fn backup(args: &[String]) -> Answer<()> {
     let core = core()?;
     if !set.is_empty() {
         let mut now: Value = core.ask("backup_settings", json!({}))?;
-        for (what, value) in set {
+        let other = |what: &str| set.iter().find(|(w, _)| *w == what).map(|(_, value)| *value);
+        let (to, endpoint, region) = (other("--to"), other("--endpoint"), other("--region"));
+        if to.is_none() && (endpoint.is_some() || region.is_some()) {
+            return Err("--endpoint and --region go with --to, such as --to s3://my-backups".into());
+        }
+        for (what, value) in &set {
             let number = |most: f64| value.parse::<f64>().ok().filter(|n| *n > 0.0 && *n <= most).ok_or_else(|| format!("{what}: give a number up to {most}"));
-            match what {
-                "--to" if value == "off" => drop(now.as_object_mut().and_then(|n| n.remove("to"))),
-                "--to" => now["to"] = json!({ "folder": std::path::absolute(value).map_err(|e| format!("{value}: {e}"))? }),
+            match *what {
+                "--endpoint" | "--region" => {}
+                "--to" if *value == "off" => drop(now.as_object_mut().and_then(|n| n.remove("to"))),
+                "--to" => now["to"] = place(value, endpoint, region)?,
                 "--every" => now["every"] = json!((number(168.0)? * 60.0).round() as u32),
                 _ => now["days"] = json!(number(3650.0)?.round() as u32),
             }
         }
-        core.ask::<Value>("set_backup", json!({ "backup": now }))?;
+        let keys = if to.is_some() && now["to"]["bucket"].is_object() { keys()? } else { None };
+        core.ask::<Value>("set_backup", json!({ "backup": now, "keys": keys }))?;
     }
     let now: Value = core.ask("backup_settings", json!({}))?;
-    let Some(to) = now["to"]["folder"].as_str() else {
+    if now["to"].is_null() {
         println!("Backups are off. `cell backup --to <folder>` starts them.");
         return Ok(());
-    };
-    println!("Backups go to {to}, every {} if something changed, and are kept for {}.", every(&now["every"]), many(now["days"].as_u64().unwrap_or(0) as usize, "day"));
+    }
+    println!("Backups go to {}, every {} if something changed, and are kept for {}.", shown(&now["to"]), every(&now["every"]), many(now["days"].as_u64().unwrap_or(0) as usize, "day"));
     if let Some(app) = app {
         let (id, name) = find(&core, app)?;
         println!("{}", told(&name, &core.ask("back_up", json!({ "id": id }))?));
