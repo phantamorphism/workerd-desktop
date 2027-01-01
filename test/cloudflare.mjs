@@ -83,6 +83,14 @@ try {
   const differs = Object.keys(want).filter((k) => !isDeepStrictEqual(served[k], want[k]));
   check("and they're served the same there", differs.length === 0, differs.map((k) => `${k} is ${JSON.stringify(served[k])}`).join("\n"));
 
+  const loader = make("loader", "test/loader");
+  check("an app that loads code passes a dry run, and it says what that needs", deploys(loader) && loader.said.includes("needs a paid Workers plan"));
+  const l = await dev(loader, 8891, "dev-example-loader.jsonc");
+  stops.push(l.stop);
+  const calls = await (await fetch(`${l.origin}/calls`)).json(), known = JSON.parse(readFileSync("test/loader/expected.json"));
+  const unlike = Object.keys(known).filter((k) => !isDeepStrictEqual(calls[k], known[k]));
+  check("and loads it the same there", unlike.length === 0, unlike.map((k) => `${k} is ${JSON.stringify(calls[k])}`).join("\n"));
+
   const job = make("job", "test/job");
   check("it says that jobs don't run there", job.said.includes("create() and get() throw"));
   const j = await dev(job, 8871, "dev-example-job.jsonc");
@@ -92,7 +100,7 @@ try {
 
   const folder = make("folder", "test/folder");
   check("it says that there are no folders there", folder.said.includes("There are no folders of anyone's computer there"));
-  const f = await dev(folder, 8891, "dev-example-folder.jsonc");
+  const f = await dev(folder, 8911, "dev-example-folder.jsonc");
   stops.push(f.stop);
   const told = async (call, ...args) => (await fetch(`${f.origin}/FILES/${call}`, { method: "POST", body: JSON.stringify(args) })).json();
   check("and a worker can tell, as it can here before one is chosen", (await told("info")) === null && /no folder is chosen/.test((await told("list")).threw) && /no folder is chosen/.test((await told("delete", "x")).threw));

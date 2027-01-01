@@ -16,6 +16,7 @@ mod logs;
 mod market;
 mod markets;
 mod moved;
+mod outside;
 pub mod serve;
 mod settings;
 mod template;
@@ -48,6 +49,7 @@ use events::Events;
 use folders::Folders;
 use login::Login;
 use logs::Logs;
+use outside::Outside;
 use settings::Store;
 
 pub type Answer<T> = Result<T, String>;
@@ -123,6 +125,8 @@ pub struct Hello {
     pub secrets_file: Option<PathBuf>,
     /// The apps that run now, by id.
     pub running: BTreeMap<String, String>,
+    /// The apps that are shared on the internet, by id, and where each one is.
+    pub shared: BTreeMap<String, String>,
 }
 
 /// Whether this build can read what's there and run what it needs. An update asks before the core that works has
@@ -164,6 +168,7 @@ pub struct Core {
     events: Arc<Events>,
     access: Access,
     backups: Backups,
+    outside: Outside,
     kept: AtomicBool,
     login: Login,
     listens: Mutex<Option<SocketAddr>>,
@@ -199,6 +204,7 @@ impl Core {
             markets: Markets::load(data.join("markets.json")),
             clones: Clones::open(data.join("git"), &registry.all(), &registry.unread())?,
             registry,
+            outside: Outside::load(data.join("outside.json")),
             build: client::build_of(&std::env::current_exe().map_err(|e| e.to_string())?)?,
             hosting: RwLock::new(host),
             kept: kept.into(),
@@ -388,14 +394,16 @@ impl Core {
             secrets_file: cell_host::secrets::file().map(Path::to_owned),
             window: self.events.has_window(),
             running: self.up().into_iter().map(|e| (e.id, e.name)).collect(),
+            shared: self.addresses_outside(),
         }
     }
 
     /// Stops every app, and waits for it. They start again with the next core, if the settings say so.
-    fn close(&self) {
+    fn close(self: &Arc<Self>) {
         if !self.closed.swap(true, Ordering::SeqCst) {
             self.events.tell("quit", ());
         }
+        self.close_outside();
         self.backups.stop(None);
         self.host().close();
     }

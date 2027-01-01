@@ -66,6 +66,10 @@ pub struct App {
     /// pictures need this.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub public: Vec<String>,
+    /// What others can reach when someone shares this app on the internet: paths, each with all that's below it, like
+    /// `/mcp`, and `/` for everything. Without any the app can't be shared. Whoever calls needs a pass either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<Vec<String>>,
     /// Other sites whose pages the app's windows can show in a frame, such as `www.youtube.com`, or `*.example.com` for all
     /// below it. No other site's frame shows there. In a browser every site's does, as on any page.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -512,6 +516,8 @@ pub enum Binding {
     Windows(bool),
     /// The files in this worker's own `assets`, to `fetch()`: always `true`.
     Assets(bool),
+    /// Cloudflare's Worker Loader, to run code that the app gets while it runs: always `true`.
+    Loader(bool),
     /// A plain value. Text arrives as a string, anything else as parsed JSON.
     Value(Value),
 }
@@ -601,6 +607,12 @@ impl App {
         Ok(app)
     }
 
+    /// Whether someone with a pass can reach this path from the internet.
+    pub fn is_outside(&self, path: &str) -> bool {
+        let below = |all: &String| path.strip_prefix(all.as_str()).is_some_and(|rest| all.ends_with('/') || rest.is_empty() || rest.starts_with('/'));
+        self.outside.as_ref().is_some_and(|paths| paths.iter().any(below))
+    }
+
     /// What to run in `dir`, the app's folder, after it was fetched from Git.
     pub fn build_steps(&self, dir: &Path) -> Vec<String> {
         let usual = || if dir.join("package-lock.json").is_file() { vec!["npm ci".to_owned()] } else { Vec::new() };
@@ -614,6 +626,11 @@ impl App {
 
     pub fn uses_windows(&self) -> bool {
         self.workers.values().any(|w| w.bindings.values().any(|b| matches!(b, Binding::Windows(_))))
+    }
+
+    /// Whether it can run code that isn't in its folder.
+    pub fn loads_code(&self) -> bool {
+        self.bound().any(|b| matches!(b, Binding::Loader(_)))
     }
 
     fn bound(&self) -> impl Iterator<Item = &Binding> {
@@ -806,6 +823,12 @@ impl App {
         }
         if let Some(folder) = self.public.iter().find(|f| !is_folder(f)) {
             return err("public".into(), format!("give a folder of the app, like /files/, not \"{folder}\""));
+        }
+        for (i, path) in self.outside.iter().flatten().enumerate() {
+            let plain = path.bytes().all(|b| b.is_ascii_graphic() && !b"?#%*\\".contains(&b)) && !path.split('/').any(|p| p == "." || p == "..");
+            if !is_path(path) || !plain {
+                return err(format!("outside[{i}]"), "give a path like /mcp. What's below it counts too".into());
+            }
         }
         if let Some(point) = self.accepts.iter().find(|p| !is_name(p)) {
             return err("accepts".into(), format!("use letters, digits, - and _ in a point's name, not \"{point}\""));
@@ -1062,7 +1085,7 @@ impl App {
                 Binding::Offered(t) if !is_name(t) => return err(at, "name what the other app offers".into()),
                 Binding::Assets(false) => return err(at, "use true, or take the binding out".into()),
                 Binding::Assets(_) if w.assets.is_none() => return err(at, "this worker has no \"assets\"".into()),
-                Binding::Windows(false) => return err(at, "use true, or take the binding out".into()),
+                Binding::Windows(false) | Binding::Loader(false) => return err(at, "use true, or take the binding out".into()),
                 Binding::Secret(t) if !is_identifier(t) => {
                     return err(at, "use letters, digits and _ in a secret's name".into());
                 }
@@ -1117,6 +1140,7 @@ mod tests {
             (r#"{"workers":{"web":{"network":"some"}}}"#, "app.json, workers.web.network: unknown variant"),
             (r#"{"workers":{"web":{"assets":{"directory":"../other"}}}}"#, "app.json, workers.web.assets.directory: name a folder in the app's own folder"),
             (r#"{"workers":{"web":{"bindings":{"F":{"assets":true}}}}}"#, "app.json, workers.web.bindings.F: this worker has no \"assets\""),
+            (r#"{"workers":{"web":{"bindings":{"L":{"loader":false}}}}}"#, "app.json, workers.web.bindings.L: use true, or take the binding out"),
             (r#"{"workers":{"web":{"main":"","assets":{"directory":"x","runWorkerFirst":true}}}}"#, "app.json, workers.web.assets.runWorkerFirst: this worker has no script"),
             (r#"{"workers":{"web":{"main":"","assets":{"directory":"x"}}}}"#, "app.json, workers.web.objects: this is for a worker with a script"),
             (r#"{"workers":{"web":{"main":""}}}"#, "app.json, workers.web.main: name the worker's script"),
@@ -1131,6 +1155,9 @@ mod tests {
             (r#"{"jobs":{"make":{"command":[]}}}"#, "app.json, jobs.make.command: name the program"),
             (r#"{"jobs":{"make":{"command":["x"],"timeout":0}}}"#, "app.json, jobs.make.timeout: give a number from 1"),
             (r#"{"jobs":{"make":{"command":["x"],"done":"due"}}}"#, "app.json, jobs.make.done: there is no queue \"due\""),
+            (r#"{"outside":["/mcp","v1"]}"#, "app.json, outside[1]: give a path like /mcp"),
+            (r#"{"outside":["/v1/*"]}"#, "app.json, outside[0]: give a path"),
+            (r#"{"outside":["/v1/../chat"]}"#, "app.json, outside[0]: give a path"),
             (r#"{"queues":{"Due":{}}}"#, "app.json, queues.Due: use lower-case"),
             (r#"{"queues":{"due":{"consumer":"api"}}}"#, "app.json, queues.due.consumer: there is no worker"),
             (r#"{"queues":{"due":{"consumer":"web","deadLetterQueue":"lost"}}}"#, "app.json, queues.due.deadLetterQueue: there is no queue \"lost\""),
@@ -1188,5 +1215,15 @@ mod tests {
         let app = with(r#"{"entry":"web","workers":{"api":{"main":"b.js","bindings":{"N":{"object":"web.Notes"}}}}}"#).unwrap();
         assert_eq!(app.object("api", "web.Notes"), Some(("web", "Notes")));
         assert_eq!(app.object("api", "Notes"), None);
+    }
+
+    #[test]
+    fn a_path_from_outside_has_to_be_listed() {
+        let listed = with(r#"{"outside":["/mcp","/v1/","/files"]}"#).unwrap();
+        for (path, yes) in [("/mcp", true), ("/mcp/x", true), ("/mcpx", false), ("/", false), ("/v1", false), ("/v1/a", true), ("/files", true), ("/start", false), ("/MCP", false)] {
+            assert_eq!(listed.is_outside(path), yes, "{path}");
+        }
+        assert!(with(r#"{"outside":["/"]}"#).unwrap().is_outside("/a"));
+        assert!(!with("{}").unwrap().is_outside("/") && !with(r#"{"outside":[]}"#).unwrap().is_outside("/"));
     }
 }

@@ -1,0 +1,13 @@
+{
+  "load": "one",
+  "get": ["first", "first", "third", 2],
+  "env": "{\"a\":1,\"b\":{\"c\":[true]}}",
+  "named": 9,
+  "modules": "[1,\"words\",2]",
+  "out": "the app answers for http://made-up.example/x, asked by a tool",
+  "none": "refused",
+  "passed": "the app answers for http://y/, asked by a binding",
+  "thrown": "from in there",
+  "mistake": "refused",
+  "kept": [[1, 0], [2, 0], [1, 0]]
+}

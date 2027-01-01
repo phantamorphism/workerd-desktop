@@ -10,8 +10,8 @@ export const launch = (binary, args = [], env = {}) =>
   drive("WebKitWebDriver", { TAURI_AUTOMATION: "true", TAURI_WEBVIEW_AUTOMATION: "true", ...env }, { "webkitgtk:browserOptions": { binary, args } });
 
 /** A page in Chrome, with no screen. CHROME names the browser, when it isn't where chromedriver looks. */
-export async function browse(url) {
-  const args = ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=1080,760"];
+export async function browse(url, more = []) {
+  const args = ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=1080,760", ...more];
   const page = await drive(process.env.CHROMEDRIVER || "chromedriver", {}, { browserName: "chrome", "goog:chromeOptions": { args, ...(process.env.CHROME && { binary: process.env.CHROME }) } });
   await page.go(url);
   return page;

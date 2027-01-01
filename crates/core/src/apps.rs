@@ -188,6 +188,8 @@ pub struct Links {
     containers: bool,
     /// Whether it has a picture of its own.
     icon: bool,
+    /// The paths that others can reach once it's shared. Nothing when it doesn't say.
+    outside: Option<Vec<String>>,
 }
 
 /// A folder that an app asks for. Someone chooses which one it gets.
@@ -223,7 +225,7 @@ impl Links {
         let topics = app.shares().map(str::to_owned).collect();
         let follows = app.follows().into_iter().map(|(id, topic)| format!("{id}/{topic}")).collect();
         let folders = Asked::all(&app);
-        Self { containers: !app.containers().is_empty(), topics, follows, folders, uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
+        Self { containers: !app.containers().is_empty(), topics, follows, folders, uses, kinds, shares, icon: app.icon.is_some(), outside: app.outside, accepts: app.accepts, extends: app.extends }
     }
 }
 
@@ -273,6 +275,8 @@ pub struct Found {
     /// Other sites whose frames its windows can show.
     frames: Vec<String>,
     services: Vec<String>,
+    /// Whether it can run code that isn't in its folder.
+    loads: bool,
     /// Whether its containers can mount folders, which makes their walls weaker.
     fuse: bool,
     /// Whether anything on this computer can call it.
@@ -344,6 +348,7 @@ fn found(dir: PathBuf, app: App) -> Found {
         public: app.public.clone(),
         frames: app.frames.clone(),
         services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
+        loads: app.loads_code(),
         fuse: app.containers().iter().any(|(_, _, c)| c.fuse),
         open: app.access == Access::Local,
         secrets: app.secrets(),

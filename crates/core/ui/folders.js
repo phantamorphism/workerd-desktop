@@ -1,11 +1,15 @@
 // The folders of someone's own that an app asks for: what app.json says about each, and which one it got.
 import { free, renameFolder } from "./config.js";
 import { ask, button, check, code, desktop, field, folderForm, h, invoke, problem } from "./dom.js";
+import { shared } from "./internet.js";
 
 /** What an app says that it's for. Those are its own words, so they're set apart from Cell's. */
 const quoted = (f) => `"${f.about.replace(/[\s.]+$/, "")}"`;
 /** The same before an install, with what it could do there. */
 export const wish = (f) => `${quoted(f)}. You choose which folder, and it gets no other. ${f.write ? "It asks to change and delete files in it too." : "It only reads there."}`;
+
+/** Whether an app has to do with folders, so that its settings have a page for them. */
+export const has = (app) => Object.keys(app.folders ?? {}).length > 0 || Object.values(app.workers ?? {}).some((w) => Object.values(w.bindings ?? {}).some((b) => b && typeof b === "object" && "folder" in b));
 
 /** Those that nobody chose a folder for yet. */
 export const open = (app) => app.folders.filter((f) => !app.picked?.[f.name]);
@@ -18,6 +22,9 @@ function leaves(doc) {
   // Its page can, whatever app.json says of its workers.
   return "It can reach the internet, so it could send files there.";
 }
+
+/** What an app that others can reach has of its person's own. */
+export const shows = (app) => { const all = Object.values(app.picked ?? {}); return all.length ? `It has ${all.map((p) => `your folder ${p.folder}${p.write ? ", to change as well" : ""}`).join(" and ")}. So others may get to what's in there through it.` : null; };
 
 /** An app that can change what other apps do needs one more yes. */
 const giveAfter = (app, write, programs, give) => !write || !programs.length ? give() : ask({
@@ -32,7 +39,7 @@ export function choose(app, f, doc, then) {
   let write = f.write && (app.picked?.[f.name] ? !!app.picked[f.name].write : true);
   folderForm({
     title: `Choose a folder for ${app.name}`,
-    say: `It asks for one with ${quoted(f)}. It gets all that's in the folder, and nothing outside of it. ${leaves(doc) ?? ""}`.trim(),
+    say: `It asks for one with ${quoted(f)}. It gets all that's in the folder, and nothing outside of it. ${leaves(doc) ?? ""}${shared(app.id) ? " It's shared on the internet, so whoever has a pass may get to those files through it." : ""}`.trim(),
     extra: f.write && check("folder/write", "Let it change and delete files in there", write, (on) => { write = on; }),
     label: desktop ? "Folder" : "Folder, on the computer that Cell runs on", action: "Choose",
     run: (dir) => invoke("look_at_folder", { dir }),
