@@ -7,6 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::cron::Cron;
+
 pub const FILE: &str = "app.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -153,6 +155,36 @@ pub struct Worker {
     pub bindings: BTreeMap<String, Binding>,
     #[serde(default)]
     pub network: Network,
+    /// When to call this worker's `scheduled()`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<Schedule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Schedule {
+    /// A cron expression as on Cloudflare: minute, hour, day of the month, month and weekday, in UTC. Weekdays are
+    /// 1 to 7 from Sunday, or their names.
+    pub cron: String,
+    /// What to do once the app is back, when its time came while it was off or the computer slept.
+    #[serde(default, skip_serializing_if = "Missed::is_run")]
+    pub missed: Missed,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Missed {
+    /// Run once, for the last of the times that were missed.
+    #[default]
+    Run,
+    /// Wait for the next time.
+    Skip,
+}
+
+impl Missed {
+    fn is_run(&self) -> bool {
+        *self == Self::Run
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -347,6 +379,11 @@ impl App {
         all
     }
 
+    /// The workers that the host calls by a handler of theirs other than `fetch()`.
+    pub fn handlers(&self) -> Vec<&str> {
+        self.workers.iter().filter(|(_, w)| !w.schedules.is_empty()).map(|(name, _)| name.as_str()).collect()
+    }
+
     /// The names of every secret that a worker asks for.
     pub fn secrets(&self) -> Vec<String> {
         let mut names: Vec<_> = self
@@ -495,6 +532,15 @@ impl App {
         if let Some(class) = w.objects.keys().find(|c| !is_identifier(c)) {
             return err(format!("{at}.objects.{class}"), "this isn't a class name".into());
         }
+        for (i, s) in w.schedules.iter().enumerate() {
+            let at = format!("{at}.schedules[{i}].cron");
+            if let Err(why) = Cron::parse(&s.cron) {
+                return err(at, why);
+            }
+            if w.schedules[..i].iter().any(|other| other.cron == s.cron) {
+                return err(at, "this worker has the same one already".into());
+            }
+        }
         for (key, b) in &w.bindings {
             let at = format!("{at}.bindings.{key}");
             if !is_identifier(key) {
@@ -586,6 +632,8 @@ mod tests {
             (r#"{"workers":{"web":{"bindings":{"N":{"worker":"api"}}}}}"#, "there is no worker \"api\""),
             (r#"{"workers":{"api":{"main":"b.js"}}}"#, "app.json, entry:"),
             (r#"{"workers":{"web":{"network":"some"}}}"#, "app.json, workers.web.network: unknown variant"),
+            (r#"{"workers":{"web":{"schedules":[{"cron":"61 * * * *"}]}}}"#, "app.json, workers.web.schedules[0].cron: 61 isn't a minute"),
+            (r#"{"workers":{"web":{"schedules":[{"cron":"0 * * * *"},{"cron":"0 * * * *"}]}}}"#, "app.json, workers.web.schedules[1].cron: this worker has the same"),
             (r#"{"windows":{"main":{"path":"//evil.example"}}}"#, "app.json, windows.main.path:"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"web.Notes"}}}}}"#, "same storage as"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"../x"}}}}}"#, "in storageKey"),

@@ -390,6 +390,20 @@
         "gives"
       ]
     },
+    "Missed": {
+      "oneOf": [
+        {
+          "description": "Run once, for the last of the times that were missed.",
+          "type": "string",
+          "const": "run"
+        },
+        {
+          "description": "Wait for the next time.",
+          "type": "string",
+          "const": "skip"
+        }
+      ]
+    },
     "Network": {
       "description": "What a worker's `fetch()` may reach.",
       "oneOf": [
@@ -419,6 +433,23 @@
         }
       },
       "additionalProperties": false
+    },
+    "Schedule": {
+      "type": "object",
+      "properties": {
+        "cron": {
+          "description": "A cron expression as on Cloudflare: minute, hour, day of the month, month and weekday, in UTC. Weekdays are\n1 to 7 from Sunday, or their names.",
+          "type": "string"
+        },
+        "missed": {
+          "description": "What to do once the app is back, when its time came while it was off or the computer slept.",
+          "$ref": "#/$defs/Missed"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "cron"
+      ]
     },
     "Service": {
       "description": "A native program that runs beside workerd and answers HTTP on a Unix socket.",
@@ -510,6 +541,13 @@
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Object"
+          }
+        },
+        "schedules": {
+          "description": "When to call this worker's `scheduled()`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Schedule"
           }
         }
       },

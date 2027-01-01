@@ -6,19 +6,9 @@ import { request } from "node:http";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { browse } from "./driver.mjs";
-import { alive, check, esbuild, finish, gone, sleep, temp, tree, workerd } from "./lib.mjs";
+import { addressIn, alive, check, core, coreEnv as env, finish, gone, serve, sleep, temp, tree } from "./lib.mjs";
 
-const core = resolve("target/debug/cell-core");
-const env = (name, more) => ({ ...process.env, CELL_WORKERD: workerd, CELL_ESBUILD: esbuild, CELL_DATA: join(temp, name), CELL_SECRETS: "file", ...more });
 const say = (env, ...args) => { const r = spawnSync(core, args, { env, encoding: "utf8" }); return { code: r.status, out: r.stdout + r.stderr }; };
-const addressIn = (text) => /http:\S+/.exec(text)?.[0];
-/** A core in the foreground, as in a container. */
-const serve = async (env, ...apps) => {
-  const p = spawn(core, ["serve", ...apps], { env, stdio: ["ignore", "pipe", "inherit"] });
-  p.code = new Promise((r) => p.on("exit", r));
-  p.address = await new Promise((r) => { let s = ""; p.stdout.on("data", (d) => { s += d; if (s.includes("\n")) r(addressIn(s)); }); p.on("exit", () => r(null)); });
-  return p;
-};
 /** A request with any name for a host, which fetch() doesn't allow. */
 const ask = (port, path, { host = `cell.localhost:${port}`, method = "GET", headers = {}, body } = {}) => new Promise((done, fail) => {
   const r = request({ port, host: "127.0.0.1", path, method, headers: { host, ...headers } }, (res) => {

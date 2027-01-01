@@ -98,8 +98,9 @@ export function tidy(app) {
   const drop = (o, k, when) => { if (o && k in o && when(o[k])) delete o[k]; };
   const empty = (v) => v == null || v === "" || (typeof v === "object" && !Object.keys(v).length);
   for (const w of Object.values(app.workers ?? {})) {
-    for (const k of ["objects", "bindings", "compatibilityFlags"]) drop(w, k, empty);
+    for (const k of ["objects", "bindings", "compatibilityFlags", "schedules"]) drop(w, k, empty);
     drop(w, "network", (v) => v === "public");
+    for (const s of w.schedules ?? []) drop(s, "missed", (v) => v === "run");
   }
   for (const w of Object.values(app.windows ?? {})) {
     for (const k of ["title", "width", "height"]) drop(w, k, empty);

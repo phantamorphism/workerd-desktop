@@ -37,6 +37,12 @@ fn main() {
                 Err(e) => json!({ "error": e }),
             },
             "logs" => json!(host.logs(a)),
+            "schedules" => json!(host.app(a).map(|app| host.schedules(&app))),
+            // A worker, and its expression with _ for each space.
+            "run" => {
+                let (worker, cron) = b.split_once(' ').unwrap_or((b, ""));
+                json!({ "error": host.run_schedule(a, worker, &cron.replace('_', " ")).err() })
+            }
             "memory" => json!(host.memory()),
             _ => json!({ "error": "unknown command" }),
         };

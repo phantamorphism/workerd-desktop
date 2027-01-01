@@ -33,7 +33,7 @@ const dirty = (doc) => doc.raw !== null ? doc.raw !== doc.base : JSON.stringify(
 
 async function load(id) {
   const old = open.get(id);
-  const doc = { base: "", app: null, raw: null, clean: "", problem: null, notice: old?.notice ?? null, logs: old?.logs ?? [], secrets: {}, typed: old?.typed ?? {}, storage: [] };
+  const doc = { base: "", app: null, raw: null, clean: "", problem: null, notice: old?.notice ?? null, logs: old?.logs ?? [], secrets: {}, typed: old?.typed ?? {}, storage: [], schedules: [] };
   open.set(id, doc);
   try {
     doc.base = await invoke("read", { id });
@@ -87,6 +87,7 @@ async function refreshTab() {
   if (!setup || !doc?.app || doc.broken) return;
   try {
     if (tab === "secrets") doc.secrets = await invoke("secrets", { id: current, names: cfg.secrets(doc.app).map((s) => s.name) });
+    if (tab === "workers") doc.schedules = await invoke("schedules", { id: current });
     if (tab === "storage") doc.storage = await invoke("storage", { id: current });
   } catch (e) { doc.notice = String(e); }
 }
@@ -228,6 +229,37 @@ function bindingRow(app, worker, name, b) {
     removeButton(name, (a) => { delete a.workers[worker].bindings[name]; }));
 }
 
+/** A time as someone here would say it, with the day when that isn't today. */
+function when(ms) {
+  const d = new Date(ms), near = Math.abs(ms - Date.now()) < 6.5 * 86400e3, today = d.toDateString() === new Date().toDateString();
+  return d.toLocaleString([], { ...(today ? {} : near ? { weekday: "short" } : { day: "numeric", month: "short" }), hour: "2-digit", minute: "2-digit" });
+}
+
+/** How a schedule goes: when it runs next, and how it went last. */
+function going(id, worker, cron) {
+  const now = open.get(id).schedules.find((x) => x.worker === worker && x.cron === cron), last = now?.last;
+  const said = !now ? "Once it's saved and the app runs again" : [
+    now.running ? "Runs now" : now.next ? `Next ${when(now.next)}` : "Runs while the app does",
+    last && (last.failed ? h("span", { class: "bad", title: last.failed }, `Failed ${when(last.started)}`) : `Last ${when(last.started)}`),
+  ].filter(Boolean).flatMap((x, n) => (n ? [" · ", x] : [x]));
+  return h("div", { class: "going", "data-worker": worker, "data-schedule": cron }, h("small", {}, said),
+    button("Run now", () => act(id, () => invoke("run_schedule", { id, worker, cron })), { disabled: !now || now.running || !running(id), "aria-label": `Run ${cron} now` }));
+}
+/** Draws only that again, so that what someone is typing beside it stays. */
+async function renderGoing() {
+  await refreshTab();
+  for (const el of document.querySelectorAll(".going")) el.replaceWith(going(current, el.dataset.worker, el.dataset.schedule));
+}
+
+function scheduleRow(id, worker, s, i) {
+  const at = `${worker}/s/${i}`, of = (a) => a.workers[worker].schedules[i];
+  return h("div", { class: "row schedule" },
+    input(`${at}/cron`, s.cron, (a, v) => { of(a).cron = v; }, { class: "mono", "aria-label": `Schedule ${i + 1} of ${worker}`, placeholder: "0 * * * *" }),
+    pick(`${at}/missed`, s.missed ?? "run", [["run", "Run once when it's back"], ["skip", "Wait for the next"]], (a, v) => { of(a).missed = v; }, { "aria-label": `When ${s.cron} was missed` }),
+    going(id, worker, s.cron),
+    removeButton(`schedule ${s.cron}`, (a) => { a.workers[worker].schedules.splice(i, 1); }));
+}
+
 function workerSection(app, name, w) {
   const at = (a) => a.workers[name];
   return h("section", { "data-worker": name },
@@ -242,6 +274,12 @@ function workerSection(app, name, w) {
       head("binding", "Name in env", "Kind", "Points to", ""),
       Object.entries(w.bindings).map(([k, b]) => bindingRow(app, name, k, b))),
     button("Add binding", () => edit((a) => { const b = (at(a).bindings ??= {}); b[cfg.free(b, "NEW")] = { value: "" }; }), { class: "add", "aria-label": `Add binding to ${name}` }),
+    h("h4", {}, "Schedules"),
+    w.schedules?.length > 0 && [
+      h("div", { class: "rows" }, head("schedule", "When, in UTC", "If it was off or asleep", "", ""), w.schedules.map((s, i) => scheduleRow(app.id, name, s, i))),
+      h("p", { class: "hint" }, "Minute, hour, day, month and weekday, as on Cloudflare. At those times Cell calls the worker's scheduled(). Next and Last are in your own time."),
+    ],
+    button("Add schedule", () => edit((a) => { const l = (at(a).schedules ??= []); l.push({ cron: ["0 * * * *", "0 6 * * *", "*/15 * * * *"].find((c) => !l.some((s) => s.cron === c)) ?? "" }); }), { class: "add", "aria-label": `Add schedule to ${name}` }),
     h("h4", {}, "Durable Object classes"),
     Object.keys(w.objects ?? {}).length > 0 && h("div", { class: "rows" },
       head("object", "Class it exports", "Stored under", ""),
@@ -639,10 +677,14 @@ await listen("status", async ({ payload: [id, s] }) => {
   const app = apps.find((a) => a.id === id);
   if (!app) return;
   app.status = s;
-  if (id !== current || tab !== "storage") return renderStatus();
+  if (id !== current || tab !== "storage") {
+    renderStatus();
+    return id === current && tab === "workers" && renderGoing();
+  }
   await refreshTab();
   render();
 });
+await listen("schedules", ({ payload: id }) => id === current && tab === "workers" && renderGoing());
 // A window opened, closed, moved or has a new title.
 await listen("windows", async () => {
   await view.load();

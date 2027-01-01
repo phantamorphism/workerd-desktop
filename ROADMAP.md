@@ -9,7 +9,7 @@ workflows with one app format:
 - **Single app:** publish one app as its own desktop app.
 - **General purpose:** a running app that you deploy things into and install extensions in.
 
-**Where it stands:** all twelve are done on Linux. The manager runs on a Mac with apps in it, and publishing
+**Where it stands:** all of these are done on Linux. The manager runs on a Mac with apps in it, and publishing
 an app hasn't been tried there. Nothing has been deployed to a real Cloudflare account, only to `wrangler dev`.
 
 Each milestone is done when its "works when" line is true and a test in this repo shows it.
@@ -119,6 +119,16 @@ by itself with neither a window nor the core.
 run in two containers in the same browser with their own code and data, nobody gets in without the token and no
 app's page can reach the manager, a machine with no webview can build and run it, and nothing is left running
 after `cell stop`, Quit or a crash.
+
+## 13. Things that happen by themselves
+
+A worker's `scheduled()` is called when `app.json` says so, an app that falls over comes back, and Cell can start
+when its user logs in.
+
+**Works when** a schedule runs on time, again after a failure, and once after the app was off; the manager shows
+when it's next and how it went, and can run it now; and an app whose process is killed is back with its data and its
+schedules, after a pause that grows when it keeps falling over.
+Starting at login has only been tried in parts: what the system runs, and the files that say so.
 
 ## Next
 

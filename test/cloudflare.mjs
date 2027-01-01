@@ -50,6 +50,9 @@ try {
   binding({ added: { from: "dev.example.greeter/hello", name: "en" } });
   const none = spawnSync("node", ["scripts/cloudflare.mjs", shared]);
   check("what isn't there is refused", none.status === 1 && /what an extension of Cell adds isn't there, except buckets/.test(none.stderr));
+  const clock = make("clock", "test/clock"), read = (f) => JSON.parse(readFileSync(join(clock.out, f)));
+  check("schedules are Cron Triggers", read("dev-example-clock.jsonc").triggers.crons.join() === "* * * * *,0 0 1 1 *" && read("dev-example-clock-late.jsonc").triggers.crons.join() === "30 2 * * *" && clock.said.includes("Cron Triggers"));
+  check("and pass a dry run", deploys(clock));
   const b = await dev(bucket, 8851, "dev-example-bucket.jsonc");
   stops.push(b.stop);
   const wrong = await buckets(b.origin);

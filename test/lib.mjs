@@ -2,7 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -41,6 +41,18 @@ export const tree = (root) => {
 export const corePid = (data) => { try { return JSON.parse(readFileSync(join(data, "core.json"))).pid; } catch { return null; } };
 /** That core and everything that it runs. */
 export const coreTree = (data) => { const pid = corePid(data); return pid ? [{ pid, args: "" }, ...tree(pid)] : []; };
+
+/** The core with no window, and what it starts with: `name` is its folder of data. */
+export const core = resolve("target/debug/cell-core");
+export const coreEnv = (name, more) => ({ ...process.env, CELL_WORKERD: workerd, CELL_ESBUILD: esbuild, CELL_DATA: join(temp, name), CELL_SECRETS: "file", ...more });
+export const addressIn = (text) => /http:\S+/.exec(text)?.[0];
+/** A core in the foreground, as in a container. */
+export const serve = async (env, ...apps) => {
+  const p = spawn(core, ["serve", ...apps], { env, stdio: ["ignore", "pipe", "inherit"] });
+  p.code = new Promise((r) => p.on("exit", r));
+  p.address = await new Promise((r) => { let s = ""; p.stdout.on("data", (d) => { s += d; if (s.includes("\n")) r(addressIn(s)); }); p.on("exit", () => r(null)); });
+  return p;
+};
 
 /** What test/bucket says about its buckets, and whether that's what R2 does. */
 export async function buckets(origin) {

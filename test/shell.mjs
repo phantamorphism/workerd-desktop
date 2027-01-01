@@ -35,6 +35,8 @@ process.kill(tree(p.pid).find((t) => t.args.includes("--control-fd")).pid, "SIGK
 check("a crash is shown to the user", (await windowNamed("This app can't run")) !== null);
 await sleep(400);
 shot("shell-crash");
+await until(() => /starts again in 1 s/.test(p.log) && tree(p.pid).some((t) => t.args.includes("--control-fd")));
+check("and the app comes back by itself", (await windowNamed("Notes")) !== null);
 p.kill("SIGKILL");
 await p.exited;
 check("killing the shell stops everything", await gone(kids));

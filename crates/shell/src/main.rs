@@ -36,14 +36,21 @@ fn start(handle: &AppHandle) -> Result<(), String> {
     let host = Host::new(tools, &data, move |event| match event {
         Event::Log { line, .. } => eprintln!("{}: {}", line.source, line.text),
         // Failing to start is reported below, by whoever started it.
-        Event::Status { id, status: Status::Failed { reason } } if HOST.get().is_some() => {
+        Event::Status { id, status: Status::Failed { reason, again } } if HOST.get().is_some() => {
             // This order, since closing the last window ends the app.
-            fail(&to, &format!("The app stopped.\n\n{reason}"));
+            fail(&to, &format!("The app stopped.{}\n\n{reason}", if again.is_some() { " It starts again in a moment." } else { "" }));
             if let Some(windows) = closing.get() {
                 windows.close_all(&id);
             }
         }
-        Event::Status { .. } => {}
+        // It fell over, and is back.
+        Event::Status { id, status: Status::Running { .. } } => {
+            if let (Some(problem), Some(app), Some(windows)) = (to.get_webview_window("problem"), HOST.get().and_then(|h| h.app(&id)), closing.get()) {
+                let _ = windows.open_all(&app);
+                let _ = problem.close();
+            }
+        }
+        Event::Status { .. } | Event::Schedules { .. } => {}
     })?;
     let host = Arc::new(host);
     let windows = windows.get_or_init(|| Windows::of_host(handle, &host));
@@ -61,6 +68,9 @@ fn start(handle: &AppHandle) -> Result<(), String> {
 fn fail(handle: &AppHandle, reason: &str) {
     eprintln!("{reason}");
     let page = format!("index.html#{}", reason.bytes().map(|b| format!("%{b:02x}")).collect::<String>());
+    if let Some(last) = handle.get_webview_window("problem") {
+        let _ = last.destroy();
+    }
     let _ = WebviewWindowBuilder::new(handle, "problem", WebviewUrl::App(page.into()))
         .title("This app can't run")
         .inner_size(560.0, 320.0)

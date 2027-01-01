@@ -113,9 +113,23 @@ fn open_socket(data: &Path) -> Answer<(PathBuf, UnixListener)> {
     Ok((socket, listener))
 }
 
+/// Runs the core because its user logged in. If one runs already, this has nothing to do, and saying so as an
+/// error would only have the system try again.
+pub fn serve_login() -> Answer<()> {
+    let data = data_folder()?;
+    if fs::create_dir_all(&data).is_ok() && lock(&data.join("core.lock"))?.is_none() {
+        return Ok(());
+    }
+    begin(Vec::new(), true, true)
+}
+
 /// Runs the core until it's told to stop. `apart` is for one that another program starts and leaves: it says
 /// how that went in one line, and ends by itself once it has nothing to do.
 pub fn serve(apps: Vec<PathBuf>, apart: bool) -> Answer<()> {
+    begin(apps, apart, !apart || named("CELL_KEEP").is_some())
+}
+
+fn begin(apps: Vec<PathBuf>, apart: bool, kept: bool) -> Answer<()> {
     let data = data_folder()?;
     let (asked, to, port) = asked_address()?;
     let (end, ended) = mpsc::channel();
@@ -123,7 +137,7 @@ pub fn serve(apps: Vec<PathBuf>, apart: bool) -> Answer<()> {
         fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
         let lock = lock(&data.join("core.lock"))?.ok_or_else(|| format!("Cell runs already, with the data in {}", data.display()))?;
         place_secrets(&data);
-        let core = Core::new(data.clone(), named("CELL_NAME"), !apart || named("CELL_KEEP").is_some(), end)?;
+        let core = Core::new(data.clone(), named("CELL_NAME"), kept, end)?;
         let (socket, listener) = open_socket(&data)?;
         serve_socket(listener, core.clone());
         let address = if asked || !apart { Some(core.listen(to, port)?) } else { None };
@@ -215,8 +229,8 @@ pub fn run(dir: &Path) -> Answer<()> {
     let host = Arc::new(Host::new(Tools::from_env(), &data, move |event| match event {
         Event::Log { line, .. } if line.source == "worker" => drop(writeln!(std::io::stdout(), "{}", line.text)),
         Event::Log { line, .. } => eprintln!("{}: {}", line.source, line.text),
-        Event::Status { status: Status::Failed { reason }, .. } => drop(failed.send(Err(reason))),
-        Event::Status { .. } => {}
+        Event::Status { status: Status::Failed { reason, again: None }, .. } => drop(failed.send(Err(reason))),
+        Event::Status { .. } | Event::Schedules { .. } => {}
     })?);
     on_signal(move || drop(end.send(Ok(()))));
     let result = (|| {

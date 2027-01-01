@@ -6,6 +6,7 @@ mod apps;
 pub mod client;
 mod commands;
 mod events;
+mod login;
 mod logs;
 mod market;
 mod moved;
@@ -31,6 +32,7 @@ pub use access::Access;
 use apps::{Entry, Registry};
 pub use events::Event;
 use events::Events;
+use login::Login;
 use logs::Logs;
 use settings::Store;
 
@@ -102,6 +104,7 @@ pub struct Core {
     events: Arc<Events>,
     access: Access,
     kept: AtomicBool,
+    login: Login,
     listens: Mutex<Option<SocketAddr>>,
     closed: AtomicBool,
     /// Ends the program, once everything has stopped.
@@ -126,6 +129,8 @@ impl Core {
         if store.get().storage.is_some() && !storage.exists() {
             return Err(format!("The apps' data is in {}, which isn't there. Connect that disk and try again.", storage.display()));
         }
+        let login = Login::of(&data)?;
+        login.refresh();
         let (logs, events) = (Arc::new(Mutex::new(Logs::default())), Arc::new(Events::default()));
         let host = new_host(&storage, &logs, &events)?;
         let core = Self {
@@ -135,7 +140,7 @@ impl Core {
             kept: kept.into(),
             listens: Mutex::default(),
             closed: false.into(),
-            data, name, store, logs, events, access, end,
+            data, name, store, logs, events, access, login, end,
         };
         core.follow();
         Ok(Arc::new(core))
@@ -153,6 +158,11 @@ impl Core {
 
     fn is_up(&self, id: &str) -> bool {
         matches!(self.host().status(id), Status::Running { .. } | Status::Starting)
+    }
+
+    /// Whether an app that fell over is about to start again.
+    fn comes_back(&self, id: &str) -> bool {
+        matches!(self.host().status(id), Status::Failed { again: Some(_), .. })
     }
 
     fn up(&self) -> Vec<Entry> {
@@ -269,7 +279,7 @@ impl Core {
 
     /// Whether anyone would miss it if it ended now.
     fn in_use(&self) -> bool {
-        self.kept.load(Ordering::Relaxed) || self.events.watched() || !self.up().is_empty()
+        self.kept.load(Ordering::Relaxed) || self.events.watched() || self.registry.all().iter().any(|e| self.is_up(&e.id) || self.comes_back(&e.id))
     }
 }
 
@@ -281,6 +291,7 @@ fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>) -> An
             files.lock().unwrap().write(&id, &line);
             to.tell("log", (id, line));
         }
+        cell_host::Event::Schedules { id } => to.tell("schedules", id),
     })?;
     let to = events.clone();
     host.on_windows(move |app, call| to.ask(app, &call));

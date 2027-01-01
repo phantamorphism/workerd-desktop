@@ -21,7 +21,9 @@ export function choose(key, value, options, set, { label, ...props }) {
     at.focus();
     if (o.value !== value) set(o.value);
   };
-  const items = options.map((o) => h("div", { role: "option", tabindex: -1, "aria-selected": o === now, "data-key": `${key}/${o.value}`, "data-value": o.value, onclick: () => take(o), onpointermove: (e) => e.currentTarget.focus({ preventScroll: true }) },
+  // A list that opens under a mouse at rest gets these as well.
+  const follow = (e) => (e.movementX || e.movementY) && e.currentTarget.focus({ preventScroll: true });
+  const items = options.map((o) => h("div", { role: "option", tabindex: -1, "aria-selected": o === now, "data-key": `${key}/${o.value}`, "data-value": o.value, onclick: () => take(o), onpointermove: follow },
     h("b", {}, o.name), " ", h("small", {}, o.says)));
 
   let typed = "", forget;

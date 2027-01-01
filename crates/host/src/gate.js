@@ -40,6 +40,16 @@ export default {
       inner.headers.delete("host-session");
       return to.fetch(inner);
     }
+    // The host says that it's time for one of a worker's schedules.
+    if (url.pathname === "/.host/scheduled") {
+      if (!same(req.headers.get("host-session"), session)) return refuse();
+      const [worker, cron, time] = ["worker", "cron", "time"].map((n) => url.searchParams.get(n));
+      try {
+        return Response.json(await env[`on/${worker}`].scheduled({ scheduledTime: new Date(+time), cron }));
+      } catch (e) {
+        return new Response(String(e?.message ?? e), { status: 500 });
+      }
+    }
     const cookies = req.headers.get("cookie") ?? "";
     if (!env.OPEN && !same(/(?:^|;\s*)host-session=([^;]+)/.exec(cookies)?.[1], session)) return refuse();
     // The app never sees the session.

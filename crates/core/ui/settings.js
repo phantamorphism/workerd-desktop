@@ -6,7 +6,8 @@ export const load = async () => { now = await invoke("settings"); };
 
 async function change(edit) {
   notice = null;
-  const s = { ...now.settings, ...edit };
+  // At once, so that another change on the heels of this one doesn't undo it.
+  const s = now.settings = { ...now.settings, ...edit };
   try { await invoke("change_settings", { place: s.place, resume: s.resume, saveLogs: s.saveLogs, logMegabytes: s.logMegabytes }); } catch (e) { notice = String(e); }
   await again();
 }
@@ -64,6 +65,8 @@ export function draw() {
       s.saveLogs && h("p", { class: "hint" }, "The last full file is kept beside the new one.")),
     h("section", {}, h("h3", {}, "In the background"),
       h("p", { class: "about" }, desktop ? "Apps go on when you close this window. Stop everything, or Quit, ends them and Cell itself." : "Apps go on when you close this page."),
+      h("label", { class: "check" }, h("input", { type: "checkbox", "data-key": "set/login", checked: now.login.on, disabled: !!now.login.missing && !now.login.on, onchange: (e) => tell(() => invoke("start_at_login", { on: e.target.checked })) }), h("span", {}, "Start when I log in")),
+      h("p", { class: "hint" }, now.login.missing ?? (now.login.on ? ["Cell starts without its window, and the apps that ran last start with it", !s.resume && ", once you turn that on above", ". ", h("code", {}, now.login.file), " does it."] : "Without its window. The apps that ran last start with it.")),
       h("dl", {}, h("dt", {}, "Process"), h("dd", {}, String(now.pid)), h("dt", {}, "In a browser"), h("dd", {}, now.address ? h("code", {}, now.address.split("#")[0]) : "Not open")),
       h("div", { class: "buttons" },
         desktop && button("Open in a browser", () => tell(() => invoke("browse"))),
