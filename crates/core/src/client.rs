@@ -167,6 +167,15 @@ impl Client {
         serde_json::from_slice(&self.say(command, &args)?.body).map_err(|e| format!("{command}: {e}"))
     }
 
+    /// What happens from now on. While someone hears this, the core doesn't end by itself.
+    pub fn watch(&self) -> Answer<impl Iterator<Item = Event> + Send + use<>> {
+        let (status, _, from) = self.send("GET", "/api/events", b"").map_err(|e| e.to_string())?;
+        if status != 200 {
+            return Err(format!("Cell's core says {status}"));
+        }
+        Ok(from.lines().map_while(Result::ok).filter_map(|line| serde_json::from_str(&line).ok()))
+    }
+
     /// What happens from now on, for the desktop window. Nothing when there is one already.
     pub fn watch_as_window(&self) -> Answer<Option<impl Iterator<Item = Event> + Send + use<>>> {
         let (status, _, from) = self.send("GET", "/api/events?window", b"").map_err(|e| e.to_string())?;

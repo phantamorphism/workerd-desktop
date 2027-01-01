@@ -165,12 +165,22 @@ nothing is sent twice, a copy with a part missing or broken is refused before an
 killed at any moment of a restore and the app has the one or the other whole, what was replaced can be had back, and
 another Cell with the same folder can take an app over.
 
+## 18. Apps from Git
+
+An app is installed from a repository by its address, and Cell says when there is a new version. What a repository needs
+for that is in [docs/git.md](docs/git.md).
+
+**Works when**, by clicking only and from the command, someone can install an app, see first what it reaches and runs, and
+update it; a new version that can't be built, doesn't start or answers with an error leaves the old one running with its
+data; a hostile repository runs nothing before a yes, takes in no file of whoever installs it and shows nobody's password;
+and no Git and no build is left running after a cancel or a crash. Tested on Linux, against repositories on the same
+computer.
+
 ## Next
 
 - **Backups to S3 and R2,** and a page for them in the settings.
-- **Sources that aren't on this computer,** such as a Git repository or a list on the web. Each kind is a
-  variant of `Source` in `crates/manager/src/market.rs`. What it brings has to be downloaded, checked
-  and updated, which a folder doesn't need.
+- **Sources that aren't on this computer:** a Git repository with a list of others. Each kind is a variant of `Source`
+  in `crates/core/src/market.rs`.
 - **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.
   MinIO, the first idea for a server, isn't maintained any more. A server that wasn't written for Cell
   needs `services` to give it a port or a socket, a folder for its data and a key.
