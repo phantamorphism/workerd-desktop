@@ -190,6 +190,9 @@ fn watch(core: &Arc<Core>, sockets: Option<&Path>) {
         // Not at once, so that it doesn't slow down the apps that start now.
         thread::sleep(Duration::from_secs(60));
         daily.clones.tidy();
+        // A list that's slow to come holds up nothing else.
+        let lists = daily.clone();
+        thread::spawn(move || lists.check_markets_daily());
         daily.check_daily();
     });
     loop {

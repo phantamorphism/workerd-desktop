@@ -113,7 +113,9 @@ it can reach before it's in.
 
 - **Sources** are where they come from. The first is `examples` in this repo. **Add source** takes any
   folder on your computer, and shows every app in it or in a folder right inside it.
-- **An installed app runs from its source's folder,** so keep the folder. A change there counts from the
+  It also takes the address of a Git repository with a list of others, as
+  [docs/git.md](docs/git.md#a-marketplace) describes, and each app in that is installed from its own repository.
+- **An app from a folder runs from there,** so keep the folder. A change there counts from the
   app's next start, so there is nothing to update.
 - **An extension brings its app along** when that isn't installed yet and a source has it.
 - **`description` and `icon`** in an `app.json` are what the marketplace shows, and the sidebar has the icon

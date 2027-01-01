@@ -177,10 +177,15 @@ data; a hostile repository runs nothing before a yes, takes in no file of whoeve
 and no Git and no build is left running after a cancel or a crash. Tested on Linux, against repositories on the same
 computer.
 
+## 19. Marketplaces in Git
+
+A repository with a list of others is a source in the marketplace.
+
+**Works when** adding one runs and installs nothing, each app shows what it reaches from its own repository before it's
+installed, a list can't lead to files of whoever adds it, and the last list is still there with no network.
+
 ## Next
 
-- **Sources that aren't on this computer:** a Git repository with a list of others. Each kind is a variant of `Source`
-  in `crates/core/src/market.rs`.
 - **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.
   MinIO, the first idea for a server, isn't maintained any more. A server that wasn't written for Cell
   needs `services` to give it a port or a socket, a folder for its data and a key.

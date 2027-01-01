@@ -65,13 +65,41 @@ async function wait({ title, say, job = newJob(), run, then }) {
 
 // --- Installing ---
 
-/** Asks for an address. `does` is what the rest of the page can do. */
-export function addressForm(does, given = "", problem = "") {
-  const input = h("input", { class: "ui-input ui-mono", required: true, autofocus: true, spellcheck: "false", autocapitalize: "off", autocomplete: "off", placeholder: "https://github.com/someone/app", value: given });
-  show("Install from Git", { submit: () => look(input.value.trim(), does) },
-    h("p", {}, "Cell gets the repository and shows what the app does. Nothing of it runs until you say so."),
+/** Asks for an address. `does` is what the rest of the page can do, and `go` gets what someone gave. */
+function form({ title, say, placeholder, go }, does, given, problem) {
+  const input = h("input", { class: "ui-input ui-mono", required: true, autofocus: true, spellcheck: "false", autocapitalize: "off", autocomplete: "off", placeholder, value: given });
+  show(title, { submit: () => go(input.value.trim(), does) },
+    h("p", {}, say),
     field("Address of the repository", input, "Private ones work too, with the sign-in that Git on this computer has already."),
     problem && bad(problem), h("footer", {}, button("Cancel", close), main("Continue")));
+}
+
+export const addressForm = (does, given = "", problem = "") => form({
+  title: "Install from Git", say: "Cell gets the repository and shows what the app does. Nothing of it runs until you say so.", placeholder: "https://github.com/someone/app", go: look,
+}, does, given, problem);
+
+/** Adds a marketplace by its address. */
+export function addMarket(address, does) {
+  const job = newJob();
+  return wait({
+    title: "Getting the list", say: shortly(address), job,
+    run: () => tries(() => invoke("add_market", { job, address })),
+    then: async (got) => {
+      if (got?.problem) {
+        return form({ title: "Add a marketplace", say: "A repository with a list of others. Adding it installs nothing and runs nothing.", placeholder: "https://github.com/someone/market", go: addMarket }, does, address, got.problem);
+      }
+      close();
+      await does.sourced();
+    },
+  });
+}
+
+/** What went wrong comes back, so that the address can be put right. Who cancels has no more to say. */
+async function tries(what) {
+  try { return await what(); } catch (e) {
+    if (String(e) !== "It was cancelled.") return { problem: String(e) };
+    throw e;
+  }
 }
 
 /** Gets what's at an address, and asks what to install from it. */
@@ -79,12 +107,7 @@ export function look(address, does) {
   const job = newJob();
   return wait({
     title: "Getting the repository", say: shortly(address), job,
-    run: async () => {
-      try { return await invoke("git_look", { job, address }); } catch (e) {
-        if (String(e) !== "It was cancelled.") return { problem: String(e) };
-        throw e;
-      }
-    },
+    run: () => tries(() => invoke("git_look", { job, address })),
     then: async (got) => {
       if (got.problem) return addressForm(does, address, got.problem);
       await art.load(got.apps);
@@ -150,7 +173,7 @@ export function update(app, does) {
 /** The button for a new version, where there is one. */
 export const updateButton = (app, does) => app.newer && h("span", { class: "ui-row" }, app.large && h("small", { class: "ui-soft", title: "Its maker raised the number that says so. See what's new before you update." }, "May need attention"), button(`Update to ${app.newer}`, () => update(app, does), { class: "ui-main update", "data-update": app.id, "data-key": `update/${app.id}`, "aria-label": `Update ${app.name} to ${app.newer}` }));
 
-const ago = (ms) => {
+export const ago = (ms) => {
   const minutes = Math.round((Date.now() - ms) / 60000), say = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
   return minutes < 1 ? "just now" : minutes < 60 ? say.format(-minutes, "minute") : minutes < 1440 ? say.format(-Math.round(minutes / 60), "hour") : say.format(-Math.round(minutes / 1440), "day");
 };

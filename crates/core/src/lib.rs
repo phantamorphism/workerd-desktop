@@ -12,6 +12,7 @@ mod git;
 mod login;
 mod logs;
 mod market;
+mod markets;
 mod moved;
 pub mod serve;
 mod settings;
@@ -40,6 +41,7 @@ pub use web::PAGES;
 use apps::{Entry, Registry};
 use backup::Backups;
 use clones::Clones;
+use markets::Markets;
 pub use events::Event;
 use events::Events;
 use login::Login;
@@ -137,6 +139,7 @@ pub struct Core {
     build: String,
     registry: Registry,
     clones: Clones,
+    markets: Markets,
     store: Store,
     logs: Arc<Mutex<Logs>>,
     /// The host that runs the apps. Another one takes its place when the storage moves.
@@ -173,6 +176,7 @@ impl Core {
         let registry = Registry::load(data.join("apps.json"))?;
         Backups::sweep(&storage);
         let core = Self {
+            markets: Markets::load(data.join("markets.json")),
             clones: Clones::open(data.join("git"), &registry.all(), &registry.unread())?,
             registry,
             build: client::build_of(&std::env::current_exe().map_err(|e| e.to_string())?)?,
