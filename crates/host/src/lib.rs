@@ -22,6 +22,7 @@ pub mod http;
 pub mod package;
 pub mod secrets;
 mod supervisor;
+mod swap;
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
@@ -50,6 +51,7 @@ pub use config::App;
 use jobs::Jobs;
 pub use jobs::{Run as JobRun, Shown as JobShown, State as JobState};
 pub use supervisor::touch;
+pub use swap::{Replaced, STAYS};
 use supervisor::{Order, Report, Spec};
 
 const SUPERVISE: &str = "--cell-host-supervise";
@@ -183,6 +185,18 @@ struct Running {
     up_since: Option<Instant>,
     /// How often in a row it fell over.
     falls: u32,
+    /// Whether someone holds it: how far that is while it runs, or that it can't start while it's stopped.
+    hold: Option<Hold>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Hold {
+    Asked,
+    Still,
+    /// It's stopped, and waits with starting.
+    Off,
+    /// It isn't still, or not any more.
+    Broken,
 }
 
 struct Inner {
@@ -202,6 +216,56 @@ struct Inner {
 }
 
 type WindowHandler = dyn Fn(&App, WindowCall) -> Result<Value, String> + Send + Sync;
+
+/// An app that's held still. Nothing of its data changes until this goes, whether it runs or not.
+pub struct Held {
+    inner: Arc<Inner>,
+    id: String,
+    over: bool,
+    /// The lock on its data, when it doesn't run.
+    _lock: Option<File>,
+}
+
+impl Held {
+    /// Whether the app runs, and only waits.
+    pub fn runs(&self) -> bool {
+        self.inner.apps().get(&self.id).is_some_and(|a| a.hold != Some(Hold::Off))
+    }
+
+    /// Lets the app go on. It's an error when it did that by itself meanwhile, or stopped: what was read then may
+    /// not fit together.
+    pub fn release(mut self) -> Result<(), String> {
+        self.let_go()
+    }
+
+    fn let_go(&mut self) -> Result<(), String> {
+        if std::mem::replace(&mut self.over, true) {
+            return Ok(());
+        }
+        let inner = &self.inner;
+        // Apart from the match, which would keep the lock.
+        let hold = inner.apps().get(&self.id).and_then(|a| a.hold);
+        let still = match hold {
+            Some(Hold::Off) => true,
+            Some(Hold::Still) => {
+                let asked = inner.order(&Order::Release { id: self.id.clone() }).is_ok();
+                asked && inner.held(&self.id, |h| h != Hold::Still) == Some(Hold::Asked)
+            }
+            _ => false,
+        };
+        if let Some(app) = inner.apps().get_mut(&self.id) {
+            app.hold = None;
+        }
+        inner.changed.notify_all();
+        if still { Ok(()) } else { Err(format!("{} stopped, or went on too soon", self.id)) }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.let_go();
+    }
+}
 
 /// Runs apps side by side. Dropping it stops them all.
 pub struct Host {
@@ -553,6 +617,54 @@ impl Inner {
         }
     }
 
+    /// Waits until the hold on an app is one of these. Nothing if that takes too long.
+    fn held(&self, id: &str, done: impl Fn(Hold) -> bool) -> Option<Hold> {
+        let end = Instant::now() + START;
+        let mut apps = self.apps();
+        loop {
+            let hold = apps.get(id).and_then(|a| a.hold).unwrap_or(Hold::Broken);
+            if done(hold) {
+                return Some(hold);
+            }
+            let left = end.checked_duration_since(Instant::now())?;
+            apps = self.changed.wait_timeout(apps, left).unwrap().0;
+        }
+    }
+
+    fn hold(self: &Arc<Self>, id: &str) -> Result<Held, String> {
+        let end = Instant::now() + START * 2;
+        let mut apps = self.apps();
+        // One that's on its way up or down gets there first, and so does whoever else holds it.
+        let runs = loop {
+            let app = apps.entry(id.to_owned()).or_default();
+            let moves = matches!(app.status, Some(Status::Starting | Status::Stopping));
+            if !moves && app.hold.is_none() {
+                let runs = matches!(app.status, Some(Status::Running { .. }));
+                app.hold = Some(if runs { Hold::Asked } else { Hold::Off });
+                break runs;
+            }
+            let left = end.checked_duration_since(Instant::now()).ok_or_else(|| format!("{id} is busy"))?;
+            apps = self.changed.wait_timeout(apps, left).unwrap().0;
+        };
+        drop(apps);
+        let mut held = Held { inner: self.clone(), id: id.to_owned(), over: false, _lock: None };
+        if runs {
+            self.order(&Order::Hold { id: id.to_owned() })?;
+            if self.held(id, |h| h != Hold::Asked) != Some(Hold::Still) {
+                // It may still come to that.
+                let _ = self.order(&Order::Release { id: id.to_owned() });
+                return Err(format!("{id} couldn't be held still"));
+            }
+        } else {
+            // A workerd whose supervisor was killed can still be at it. This ends that one.
+            let state = self.state.join(id);
+            if state.exists() {
+                held._lock = Some(supervisor::lock(&state).map_err(|e| format!("{id}: {e}"))?);
+            }
+        }
+        Ok(held)
+    }
+
     /// Starts an app because someone asked for it.
     fn start(&self, dir: &Path, programs: Option<&Path>) -> Result<String, String> {
         let id = self.run(dir, programs)?;
@@ -566,6 +678,8 @@ impl Inner {
         let id = app.id.clone();
         {
             let mut apps = self.apps();
+            // Someone reads or replaces its data.
+            apps = self.changed.wait_while(apps, |apps| apps.get(&id).is_some_and(|a| a.hold == Some(Hold::Off))).unwrap();
             let running = apps.entry(id.clone()).or_default();
             if matches!(running.status, Some(Status::Starting | Status::Running { .. } | Status::Stopping)) {
                 return Err(format!("{id} is already running"));
@@ -669,6 +783,15 @@ impl Inner {
         }
     }
 
+    fn note_hold(&self, id: &str, from: Hold, to: Hold) {
+        if let Some(app) = self.apps().get_mut(id)
+            && app.hold == Some(from)
+        {
+            app.hold = Some(to);
+        }
+        self.changed.notify_all();
+    }
+
     fn report(self: &Arc<Self>, report: Report, state: &Path) {
         match report {
             Report::Started { id, pid } => self.apps().entry(id).or_default().pid = pid,
@@ -678,11 +801,17 @@ impl Inner {
                 thread::spawn(move || inner.listening(&id, port));
             }
             Report::Log { id, source, line } => self.log(&id, &source, line),
+            Report::Held { id, still } => self.note_hold(&id, Hold::Asked, if still { Hold::Still } else { Hold::Broken }),
+            // Back to Asked says that it was still until now.
+            Report::Released { id, still } => self.note_hold(&id, Hold::Still, if still { Hold::Asked } else { Hold::Broken }),
             Report::Stopped { id, reason } => {
                 let was_up = {
                     let mut apps = self.apps();
                     let app = apps.entry(id.clone()).or_default();
                     (app.session, app.pid) = (None, 0);
+                    if matches!(app.hold, Some(Hold::Asked | Hold::Still)) {
+                        app.hold = Some(Hold::Broken);
+                    }
                     matches!(app.status, Some(Status::Running { .. }))
                 };
                 self.clock.leave(&id);
@@ -836,6 +965,8 @@ impl Host {
             let _ = supervisor.wait();
             return Err(format!("another copy is already running with the data in {}", state.display()));
         }
+        // Only the one host with this data gets here.
+        swap::recover(&state)?;
         let inner = Arc::new_cyclic(|this: &std::sync::Weak<Inner>| {
             let (tells, logs) = (this.clone(), this.clone());
             let gone = || "the host is closing".to_owned();
@@ -894,6 +1025,40 @@ impl Host {
     /// Stops an app and waits for it. The other apps go on as they were.
     pub fn stop(&self, id: &str) {
         self.inner.stop(id);
+    }
+
+    /// Holds an app still, so that its data on disk is as if it had been killed at this moment, which SQLite recovers
+    /// from. Requests wait meanwhile. One that doesn't run can't start until this is over.
+    pub fn hold(&self, id: &str) -> Result<Held, String> {
+        self.inner.hold(id)
+    }
+
+    /// Where the new data for an app is made ready: fill any other folder in here, and rename it to `new` when it's
+    /// whole and on the disk.
+    pub fn room(&self, id: &str) -> PathBuf {
+        swap::room(&self.inner.state, id)
+    }
+
+    /// Gives an app the data that's ready in its `room`, and stops it first if it runs. `mend` gets the folders of the
+    /// old data and the new, once nobody writes to either. Gives back where the data is that it had, if it had any.
+    pub fn swap(&self, id: &str, mend: impl FnOnce(&Path, &Path) -> Result<(), String>) -> Result<Option<PathBuf>, String> {
+        for _ in 0..3 {
+            self.stop(id);
+            if !self.inner.jobs.over(id) {
+                return Err(format!("a program that {id} started doesn't end"));
+            }
+            let held = self.hold(id)?;
+            // Someone may have started it between the two.
+            if !held.runs() {
+                return swap::swap(&self.inner.state, id, clock::now(), mend);
+            }
+        }
+        Err(format!("{id} keeps starting"))
+    }
+
+    /// The data that swaps put aside and nobody took away since, the oldest first.
+    pub fn replaced(&self) -> Vec<Replaced> {
+        swap::replaced(&self.inner.state)
     }
 
     /// When each of an app's workers is called by the clock, and how that went last.

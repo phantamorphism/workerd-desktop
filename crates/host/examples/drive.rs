@@ -19,6 +19,7 @@ fn main() {
         }
     };
     println!("{}", json!({ "ok": true }));
+    let mut held = None;
     for line in stdin().lines().map_while(Result::ok) {
         let mut words = line.splitn(3, ' ');
         let (command, a, b) = (words.next().unwrap_or(""), words.next().unwrap_or(""), words.next().unwrap_or(""));
@@ -46,6 +47,28 @@ fn main() {
             "queues" => json!(host.queues(a)),
             "back" => json!(host.send_back(a, b)),
             "empty" => json!(host.empty_queue(a, b)),
+            // With a number, it's let go after so many milliseconds.
+            "hold" => match (host.hold(a), b.parse()) {
+                (Err(e), _) => json!({ "error": e }),
+                (Ok(held), Ok(ms)) => {
+                    let runs = held.runs();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                        drop(held);
+                    });
+                    json!({ "runs": runs })
+                }
+                (Ok(it), Err(_)) => {
+                    let runs = it.runs();
+                    held = Some(it);
+                    json!({ "runs": runs })
+                }
+            },
+            "release" => json!({ "error": held.take().and_then(|h| h.release().err()) }),
+            "swap" => match host.swap(a, |_, _| Ok(())) {
+                Ok(old) => json!({ "old": old }),
+                Err(e) => json!({ "error": e }),
+            },
             "memory" => json!(host.memory()),
             _ => json!({ "error": "unknown command" }),
         };

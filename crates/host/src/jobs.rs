@@ -113,8 +113,8 @@ struct Crew {
 #[derive(Default)]
 struct All {
     crews: HashMap<String, Crew>,
-    /// How many keepers there are, for every app. Those of an app that stopped may take a moment.
-    keepers: usize,
+    /// How many keepers each app has. Those of an app that stopped may take a moment.
+    keepers: HashMap<String, usize>,
 }
 
 /// Says that a run is over, to the queue that `app.json` names.
@@ -259,7 +259,13 @@ impl Jobs {
     pub fn close(&self) {
         let apps: Vec<_> = self.all().crews.keys().cloned().collect();
         apps.iter().for_each(|app| self.leave(app));
-        let _ = self.changed.wait_timeout_while(self.all(), GRACE * 2, |all| all.keepers > 0);
+        let _ = self.changed.wait_timeout_while(self.all(), GRACE * 2, |all| !all.keepers.is_empty());
+    }
+
+    /// Waits until nothing of an app's jobs runs any more, once it has stopped. Says whether that's so.
+    pub fn over(&self, app: &str) -> bool {
+        let (all, _) = self.changed.wait_timeout_while(self.all(), GRACE * 2, |all| all.keepers.contains_key(app)).unwrap();
+        !all.keepers.contains_key(app)
     }
 
     /// Starts runs for as long as there's room.
@@ -286,7 +292,9 @@ impl Jobs {
                 }
             }
         }
-        all.keepers += started.len();
+        if !started.is_empty() {
+            *all.keepers.entry(app.to_owned()).or_default() += started.len();
+        }
         drop(all);
         for (key, keeper) in started {
             let (jobs, app) = (self.clone(), app.to_owned());
@@ -324,7 +332,12 @@ impl Jobs {
         let result: Ended = serde_json::from_str(&result).unwrap_or(Ended { code: None, why: Some("its keeper was killed".into()), name: "Error".into() });
         {
             let mut all = self.all();
-            all.keepers -= 1;
+            if let Some(n) = all.keepers.get_mut(app) {
+                *n -= 1;
+                if *n == 0 {
+                    all.keepers.remove(app);
+                }
+            }
             // After a stop and a start, the app's jobs are others, and this run has its end already.
             if let Some(crew) = all.crews.get_mut(app)
                 && let Some(live) = crew.live.remove(key)
