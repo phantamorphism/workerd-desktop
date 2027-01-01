@@ -65,6 +65,7 @@ section > header small { color: var(--ui-faint); font-size: var(--ui-size-small)
 .row.installed { grid-template-columns: 8px 1fr auto auto; gap: 10px } .row.point { grid-template-columns: minmax(130px, 260px) 28px } .row.offer { grid-template-columns: minmax(130px, 1fr) minmax(130px, 1fr) 28px }
 .row.adds { grid-template-columns: minmax(90px, 1fr) minmax(90px, 1fr) minmax(170px, 3fr) 28px } .rows.adds { margin-top: var(--ui-space-4) }
 .row.run { grid-template-columns: minmax(150px, 1fr) minmax(180px, 2fr) 64px } .row > :is(small, span) > small { color: var(--ui-faint) } .runs > small { color: var(--ui-faint) }
+.row.copy { grid-template-columns: minmax(0, 1fr) 72px auto; gap: 10px; padding-block: 2px } .row.copy > small { text-align: end; font-variant-numeric: tabular-nums } .said { margin-bottom: var(--ui-space-3) } .said p { text-wrap: pretty } #backups > .going { padding: 0 } #backups > .problem { margin-bottom: var(--ui-space-3) }
 .going { display: flex; align-items: center; gap: var(--ui-space-2); padding-inline-start: 6px } .going small { flex: 1 }
 .ui-table td > small { display: block; color: var(--ui-faint) } .ui-table td > code { white-space: nowrap } .ui-table .path { width: 45%; padding-inline: var(--ui-space-5) 0 } .ui-table .ui-number { white-space: nowrap } .ui-table .path > code { white-space: normal; color: var(--ui-soft) }
 /* What fills the rest of the page. */

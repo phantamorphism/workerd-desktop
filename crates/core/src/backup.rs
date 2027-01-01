@@ -87,7 +87,7 @@ impl Backup {
 /// How an app's copies went, kept in a file so that it's known after a start.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct Went {
+pub(crate) struct Went {
     /// When the last copy was made, or nothing had changed since. In milliseconds since 1970, as is the next.
     good: Option<i64>,
     tried: i64,
@@ -549,6 +549,13 @@ impl Core {
     }
 
     /// An app's copies, and how making them went.
+    /// How the last backup of each app went that isn't left out. Nothing for an app that hasn't had its turn yet.
+    pub(crate) fn backup_state(&self) -> BTreeMap<String, Went> {
+        let set = self.backup();
+        let all = self.registry.all().into_iter().filter(|e| !set.without.contains(&e.id));
+        all.map(|e| (e.id.clone(), self.backups.kept::<Went>(&e.id, "went.json"))).filter(|(_, went)| went.tried > 0).collect()
+    }
+
     pub(crate) fn backups_of(&self, id: &str) -> Answer<Shown> {
         self.registry.find(id)?;
         let set = self.backup();
