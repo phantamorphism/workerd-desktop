@@ -467,7 +467,9 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
         s += "    (name = \"buckets\", disk = (writable = true)),\n";
     }
     s += "    (name = \"network/all\", network = (allow = [\"public\", \"private\"], tlsOptions = (trustBrowserCas = true))),\n";
-    s += "    (name = \"network/none\", network = (allow = [])),\n";
+    // Not a network that allows nobody: workerd looks a name up before it turns the address away, and that alone can carry
+    // something out.
+    s += "    (name = \"network/none\", worker = (\n      modules = [(name = \"none.js\", esModule = \"export default { fetch() { throw new Error('this worker has no network') } }\")],\n      compatibilityDate = \"2026-12-01\",\n    )),\n";
     if app.workers.values().any(|w| !w.objects.is_empty()) {
         s += "    (name = \"objects\", disk = (writable = true)),\n";
     }

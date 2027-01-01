@@ -239,7 +239,7 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
   [containers](#containers), and `assets` a [folder of files](#a-folder-of-files) that it serves.
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `job`, `bucket`, `queue`,
   `topic`, `secret`, `assets`, `loader`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
-  reach nothing it isn't bound to, apart from the public internet, which `"network": "none"` turns off.
+  reach nothing it isn't bound to, apart from the public internet, which `"network": "none"` turns off. Then no name is looked up either.
 - **Secrets:** app.json holds their names. The values are in the system's keychain. Set them in the app's settings, or
   from a terminal: `cell secret <app> <name>` asks for the value without showing it, or reads it from another program,
   as in `cell secret notes KEY < key.txt`. The value is never part of the command, where the shell and other programs
@@ -456,7 +456,7 @@ one of its `services`, with a `container` in place of a `command`:
   some images keep files for another user. A backup names those, since it can't read them.
 - **`env`** is text, or one of the app's secrets. A secret isn't in `app.json` or on a command line. Whoever can use Docker on
   this computer can see it, though.
-- **`network`** is what it reaches: the internet, or nothing with `"none"`, and only with `"all"` this computer and your own
+- **`network`** is what it reaches: the internet, or with `"none"` nothing, not even a name server, and only with `"all"` this computer and your own
   network. The app's containers always reach each other, by the names of their services.
 - **`ports`** lets other programs on this computer in, such as `{ "15432": 5432 }`: the port here, and the one in the container.
   Nobody on your network gets in.
