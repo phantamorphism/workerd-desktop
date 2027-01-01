@@ -3,6 +3,7 @@
 
 mod access;
 mod apps;
+mod backup;
 pub mod client;
 mod commands;
 mod events;
@@ -32,6 +33,7 @@ use serde::{Deserialize, Serialize};
 pub use access::Access;
 pub use web::PAGES;
 use apps::{Entry, Registry};
+use backup::Backups;
 pub use events::Event;
 use events::Events;
 use login::Login;
@@ -134,6 +136,7 @@ pub struct Core {
     hosting: RwLock<Arc<Host>>,
     events: Arc<Events>,
     access: Access,
+    backups: Backups,
     kept: AtomicBool,
     login: Login,
     listens: Mutex<Option<SocketAddr>>,
@@ -160,11 +163,13 @@ impl Core {
         login.refresh();
         let (logs, events) = (Arc::new(Mutex::new(Logs::default())), Arc::new(Events::default()));
         let host = new_host(&storage, &logs, &events)?;
+        Backups::sweep(&storage);
         let core = Self {
             registry: Registry::load(data.join("apps.json"))?,
             build: client::build_of(&std::env::current_exe().map_err(|e| e.to_string())?)?,
             hosting: RwLock::new(host),
             kept: kept.into(),
+            backups: Backups::new(&data, name.as_deref())?,
             listens: Mutex::default(),
             closed: false.into(),
             data, name, store, logs, events, access, login, end,
@@ -258,7 +263,7 @@ impl Core {
         }
         let ran = self.up();
         self.stop_all(&ran);
-        let moved = {
+        let moved = self.backups.while_still(|| -> Answer<_> {
             let mut host = self.hosting.write().unwrap();
             host.close();
             let moved = settings::move_folder(&from, &to).and_then(|aside| match self.store.change(|s| s.storage = Some(to.clone())) {
@@ -271,7 +276,7 @@ impl Core {
             });
             *host = new_host(&self.store.storage(), &self.logs, &self.events).map_err(|e| format!("{e}. Open Cell again to go on."))?;
             moved
-        };
+        });
         thread::scope(|scope| {
             for entry in &ran {
                 scope.spawn(move || self.run(entry));
@@ -305,12 +310,13 @@ impl Core {
         if !self.closed.swap(true, Ordering::SeqCst) {
             self.events.tell("quit", ());
         }
+        self.backups.stop(None);
         self.host().close();
     }
 
     /// Whether anyone would miss it if it ended now.
     fn in_use(&self) -> bool {
-        self.kept.load(Ordering::Relaxed) || self.events.watched() || self.registry.all().iter().any(|e| self.is_up(&e.id) || self.comes_back(&e.id))
+        self.kept.load(Ordering::Relaxed) || self.events.watched() || self.backups.busy() || self.registry.all().iter().any(|e| self.is_up(&e.id) || self.comes_back(&e.id))
     }
 }
 
