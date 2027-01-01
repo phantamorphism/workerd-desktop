@@ -93,7 +93,7 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     build::copy_assets(&app, dir, |name| out.join("assets").join(script(name)))?;
     for (name, s) in &app.services {
         let Some(w) = &s.cloudflare else {
-            return Err(format!("{FILE}, services.{name}: a native program can't run there. Add \"cloudflare\", a worker that takes its place"));
+            return Err(format!("{FILE}, services.{name}: a native program or a container of its own can't run there. Add \"cloudflare\", a worker that takes its place"));
         };
         let script_name = script(name);
         build::bundle(esbuild, &app, w, dir, &out.join(format!("{script_name}.js")), None)?;
