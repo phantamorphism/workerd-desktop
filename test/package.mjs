@@ -4,7 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { shot, typeInto, windowNamed, x } from "./driver.mjs";
-import { buckets, check, finish, gone, sleep, temp, tree } from "./lib.mjs";
+import { buckets, check, finish, gone, queues, sleep, temp, tree } from "./lib.mjs";
 
 const make = (dir) => /^Made (.+)$/m.exec(execFileSync("node", ["scripts/package.mjs", dir], { stdio: ["ignore", "pipe", "ignore"] }).toString())[1];
 const made = make("examples/notes");
@@ -60,6 +60,17 @@ try {
   const kept = readdirSync(process.env.XDG_DATA_HOME, { recursive: true }).map(String), port = kept.find((f) => /dev\.example\.bucket\/port$/.test(f));
   const wrong = await buckets(`http://127.0.0.1:${readFileSync(join(process.env.XDG_DATA_HOME, port), "utf8")}`);
   check("and they do what R2 does", wrong.length === 0, wrong.join("\n"));
+
+  // And one with queues.
+  p.kill();
+  await p.exited;
+  execFileSync("dpkg-deb", ["-x", make("test/queue"), root]);
+  p = start("queue");
+  check("a published app with queues opens", (await windowNamed("Queue", 15000)) !== null, p.log);
+  const at = readdirSync(process.env.XDG_DATA_HOME, { recursive: true }).map(String).find((f) => /dev\.example\.queue\/port$/.test(f));
+  const origin = `http://127.0.0.1:${readFileSync(join(process.env.XDG_DATA_HOME, at), "utf8")}`, got = await queues((path, opts) => fetch(origin + path, opts)), right = JSON.parse(readFileSync("test/queue/expected.json"));
+  const not = Object.keys(right).filter((k) => JSON.stringify(got[k]) !== JSON.stringify(right[k]));
+  check("and they work as on Cloudflare", not.length === 0, not.join());
 } catch (e) {
   check("the test ran to its end", false, e.stack);
 }

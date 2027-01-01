@@ -46,6 +46,14 @@ const app = () => ({
   assert.deepEqual([a.accepts, a.workers.api.bindings.X], [["verb", "page"], { extensions: "verb" }]);
   assert.ok(!("accepts" in cfg.tidy({ accepts: [], offers: {} })));
 }
+{
+  const a = { ...app(), queues: { due: { consumer: "web", deadLetterQueue: "lost" }, lost: {}, news: { topic: "found", consumer: "api", start: "latest", maxRetries: undefined } }, topics: { found: { shared: false } } };
+  a.workers.api.bindings = { D: { queue: "due" }, L: { queue: "lost" }, F: { topic: "found" } };
+  assert.ok(cfg.renameQueue(a, "lost", "aside") && cfg.renameTopic(a, "found", "seen") && cfg.renameWorker(a, "web", "site"));
+  assert.ok(!cfg.renameQueue(a, "due", "aside") && !cfg.renameTopic(a, "seen", ""));
+  assert.deepEqual(cfg.tidy(a).queues, { due: { consumer: "site", deadLetterQueue: "aside" }, aside: {}, news: { topic: "seen", consumer: "api" } });
+  assert.deepEqual([a.topics, a.workers.api.bindings], [{ seen: {} }, { D: { queue: "due" }, L: { queue: "aside" }, F: { topic: "seen" } }]);
+}
 for (const v of ["plain", "", "8080", "true", "{x", '"quoted"', "-", 8080, true, null, { a: [1, "b"] }, ["x"]]) {
   assert.deepEqual(cfg.readValue(cfg.showValue(v)), v, `the value ${JSON.stringify(v)} should survive the form`);
 }

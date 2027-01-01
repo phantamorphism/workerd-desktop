@@ -130,6 +130,9 @@ impl Core {
                 say(app.map(|a| host.schedules(&a)).unwrap_or_default())
             }),
             "run_schedule" => with!(args, |id: String, worker: String, cron: String| say(self.host().run_schedule(&id, &worker, &cron)?)),
+            "queues" => with!(args, |id: String| say(self.host().queues(&id)?)),
+            "send_back" => with!(args, |id: String, queue: String| say(self.host().send_back(&id, &queue)?)),
+            "empty_queue" => with!(args, |id: String, queue: String| say(self.host().empty_queue(&id, &queue)?)),
             // The workerd config that the app last started with.
             "generated" => with!(args, |id: String| {
                 registry.find(&id)?;

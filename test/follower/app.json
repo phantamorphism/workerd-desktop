@@ -1,0 +1,18 @@
+{
+  "id": "dev.example.follower",
+  "name": "Follower",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "src/web.js",
+      "objects": { "Log": {} },
+      "bindings": {
+        "LOG": { "object": "Log" }
+      }
+    }
+  },
+  "queues": {
+    "old": { "topic": "dev.example.queue/found", "start": "earliest", "consumer": "web", "maxBatchTimeout": 0, "maxBatchSize": 100 },
+    "new": { "topic": "dev.example.queue/found", "consumer": "web", "maxBatchTimeout": 0 }
+  }
+}

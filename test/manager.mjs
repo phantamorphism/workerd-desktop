@@ -114,7 +114,7 @@ try {
   await p.click(`css:.choose[data-key='${kind}']`);
   check("each kind of binding says what it is", await p.run(() => {
     const all = [...document.querySelectorAll(".choices:popover-open [role=option]")];
-    return all.length === 9 && all.every((o) => o.querySelector("small").textContent.length > 20);
+    return all.length === 11 && all.every((o) => o.querySelector("small").textContent.length > 20);
   }) && await focused() === "Value");
   shot("kinds");
   const all = () => p.run(() => {

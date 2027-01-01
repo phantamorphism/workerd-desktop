@@ -1,6 +1,7 @@
 // What the manager shows of the things that happen by themselves, in Chrome: schedules, an app that falls over, and starting at login.
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, readFileSync } from "node:fs";
+import { get, request } from "node:http";
 import { join } from "node:path";
 import { browse } from "./driver.mjs";
 import { check, core as coreProgram, coreEnv, finish, serve, sleep, temp, tree } from "./lib.mjs";
@@ -37,6 +38,53 @@ try {
   const saved = JSON.parse(readFileSync(join(dir, "app.json"))).workers.late.schedules;
   check("app.json says it in the same words", JSON.stringify(saved) === '[{"cron":"30 2 * * *"},{"cron":"*/5 * * * *","missed":"skip"}]', JSON.stringify(saved));
   check("how the others went is still known", /Failed/.test(await going("30 2 * * *")));
+
+  // Queues and topics.
+  const queue = copy("queue"), follower = copy("follower");
+  const ask = (command, args) => p.run(async (command, args) => {
+    const r = await fetch(`/api/${command}`, { method: "POST", body: JSON.stringify(args), headers: { authorization: `Bearer ${localStorage.getItem("token")}` } });
+    return r.json();
+  }, command, args);
+  await ask("open", { dir: queue });
+  await p.sees("nothing");
+  await p.tab("queues");
+  const holds = (name) => p.run((name) => document.querySelector(`.inside[data-name="${name}"]`)?.innerText.replace(/\s+/g, " "), name);
+  check("an empty queue says so", await p.until("empty", async () => /^Empty/.test(await holds("main") ?? "")), await holds("main"));
+  const send = async (what) => {
+    const { host, path } = await ask("way_in", { id: "dev.example.queue", path: "/" });
+    const at = `http://127.0.0.1:${new URL(core.address).port}`, headers = { host: `${host}:${new URL(core.address).port}` };
+    const cookie = await new Promise((done) => get(at + path, { headers }, (r) => { r.resume(); done(r.headers["set-cookie"][0].split(";")[0]); }));
+    await new Promise((done) => request(at, { method: "POST", headers: { ...headers, cookie } }, (r) => { r.resume().on("end", done); }).end(JSON.stringify(what)));
+  };
+  await send({ to: "FOUND", all: [{ body: 1 }, { body: 2 }] });
+  check("a topic shows its events", await p.until("events", async () => /^2 events kept, .*number 2$/.test(await holds("found"))), await holds("found"));
+  await send({ to: "MAIN", body: "later", options: { delaySeconds: 600 } });
+  check("and a queue what waits", await p.until("waiting", async () => /^1 waiting · 1 for later/.test(await holds("main"))), await holds("main"));
+  await p.click("Empty main");
+  await p.click("Delete");
+  check("which can be deleted", await p.until("gone", async () => /^Empty/.test(await holds("main"))), await holds("main"));
+  // One that only keeps what failed gets it, and gives it back.
+  await p.choose("[data-key='q/lost/consumer']", "");
+  await p.fill("[data-key='q/main/maxRetries']", "0");
+  await p.fill("[data-key='q/main/name']", "first");
+  await p.click("Save and restart");
+  await p.until("again", async () => /^Empty/.test(await holds("first") ?? ""));
+  const saved2 = JSON.parse(readFileSync(join(queue, "app.json")));
+  check("a new name goes everywhere", saved2.workers.web.bindings.MAIN.queue === "first" && JSON.stringify(saved2.queues.lost) === "{}" && saved2.queues.first.maxRetries === 0, JSON.stringify(saved2.queues.first));
+  await send({ to: "MAIN", body: { do: "never" } });
+  check("what failed for the last time is set aside", await p.until("lost", async () => /^1 waiting .*Send back/.test(await holds("lost"))), await holds("lost"));
+  await p.picture("queues");
+  await p.click("Send back what's in lost");
+  check("and goes back when asked", await p.until("back", async () => /Last failed/.test(await holds("first")) && /^1 waiting/.test(await holds("lost"))));
+  await ask("open", { dir: follower });
+  await p.sees("nothing", 300);
+  await p.tab("queues");
+  check("a queue can follow another app's topic", await p.until("place", async () => /Is at event 2/.test(await holds("old") ?? "")) && (await p.run(() => document.querySelector("[data-key='q/old/topic']").selectedOptions[0].textContent)) === "found, from Queue", await holds("old"));
+  await p.click("css:#side [data-app='dev.example.clock']");
+  await ask("forget", { id: "dev.example.follower" });
+  await ask("forget", { id: "dev.example.queue" });
+  await p.go("about:blank");
+  await p.go(core.address);
 
   // An app that falls over.
   await p.click("css:#side [data-app]");

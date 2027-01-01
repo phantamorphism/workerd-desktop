@@ -32,6 +32,9 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
     if let Some((a, _)) = app.added().first() {
         return Err(format!("{} uses {} from {}, an extension that a published app can't bring along yet", app.name, a.name, a.from));
     }
+    if let Some((id, topic)) = app.follows().first() {
+        return Err(format!("{} follows {topic} of {id}, and a published app runs without other apps", app.name));
+    }
     if !app.kinds.is_empty() {
         return Err(format!("{} is an extension of Cell, so it can't run on its own", app.name));
     }
