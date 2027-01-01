@@ -518,7 +518,7 @@ function renderSide() {
   keepFocus($("side"), () => $("side").replaceChildren(
     h("header", {}, h("h1", { class: "ui-title ui-grow ui-wide" }, hello.name ?? "Cell"), glyph("plus", "Add app", () => addDialog()), glyph("side", folded ? "Open the sidebar" : "Fold the sidebar", null, { "data-ui-fold": "", "data-key": "fold" })),
     h("nav", { "aria-label": "Apps" }, h("ul", { class: "ui-list" }, nested().map(row))),
-    h("footer", {}, h("small", { id: "total", class: "ui-wide" }), h("ul", { class: "ui-list" }, go("market", "shop", "Marketplace"), go("settings", "gear", "Settings", newer && (newer.version ? `${settings.named(newer)} is out` : "New version"))))));
+    h("footer", {}, h("small", { id: "total", class: "ui-wide" }), h("ul", { class: "ui-list" }, go("market", "shop", "Marketplace"), go("settings", "gear", "Settings", newer && `${newer.version} is out`)))));
   renderMemory();
 }
 

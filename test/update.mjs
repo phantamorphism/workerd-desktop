@@ -26,9 +26,14 @@ try {
   check("so there's nothing to update", /no newer/.test(await no(() => ask("update"))));
 
   // What's newer, and a clone that isn't ready for it.
-  const had = refs(clone), second = push("nothing");
+  const had = refs(clone);
+  push("nothing", { version: null });
+  check("what's only merged is no version yet", (await ask("look_for_update")).offer === null);
+  // As when somebody merges while the version is made. The clone has to go to where that is on main.
+  const { version, tagged: second, main } = push("nothing", { aside: true });
+  push("nothing", { version: null });
   u = await ask("look_for_update");
-  check("a change on main is newer", u.offer?.changes === 1 && u.offer.version === null && u.offer.commit === second.slice(0, 7) && u.offer.blocked === null, JSON.stringify(u.offer));
+  check("a tag with a higher number is newer, and not what's merged since", u.offer?.version === version && u.offer.commit === second.slice(0, 7) && !u.offer.big && u.offer.blocked === null, JSON.stringify(u.offer));
   check("looking leaves no trace among the clone's branches and tags", refs(clone) === had);
   appendFileSync(join(clone, "crates/core/here"), "mine");
   u = await ask("updates");
@@ -53,7 +58,7 @@ try {
   u = await over(was);
   check("the new version runs, from a folder of its own", (await program()) === join(data, "versions", second.slice(0, 7)) && u.commit === second.slice(0, 7) && u.last.done && u.last.note === null, JSON.stringify(u.last));
   check("the app is back with its data", (await count()) === 3);
-  check("the clone has gone forward, and a file that's only there stayed", head() === second && readFileSync(join(clone, "mine.txt"), "utf8") === "mine" && git(clone, "worktree", "list").split("\n").length === 1);
+  check("the clone has gone forward on main, and a file that's only there stayed", head() === main && readFileSync(join(clone, "mine.txt"), "utf8") === "mine" && git(clone, "worktree", "list").split("\n").length === 1);
   check("nothing of the old one runs", await gone(all));
   check("two versions are kept, and nothing else", readdirSync(join(data, "versions")).sort().join() === [`${first.slice(0, 7)}-${u.back && readdirSync(join(data, "versions")).find((n) => n.startsWith(first.slice(0, 7))).split("-")[1]}`, second.slice(0, 7), "current.json"].sort().join() && !readdirSync(data).some((n) => n.endsWith(".before")), readdirSync(join(data, "versions")).join());
   check("it offers the one before", u.back === first.slice(0, 7) && u.offer === null);
@@ -64,7 +69,7 @@ try {
   // Versions that don't work.
   const fails = async (wrong, why) => {
     push(wrong);
-    await ask("look_for_update");
+    check(`${wrong}: it's offered`, (await ask("look_for_update")).offer?.blocked === null);
     const was = corePid(data), at = await program(), on = head();
     await ask("update");
     const u = await until(async () => { const u = await ask("updates"); return !u.doing && u; });
@@ -73,7 +78,7 @@ try {
   await fails("build", /can't be built: node failed.*update\.log/);
   check("the log has the reason", readFileSync(join(data, "update.log"), "utf8").includes("it can't be built"));
   await fails("check", /can't start here.*not for this computer/);
-  push("start");
+  const third = push("start");
   await ask("look_for_update");
   const on = head(), at = await program();
   was = corePid(data);
@@ -82,24 +87,26 @@ try {
   check("one that starts no app is undone", !u.last.done && /none of the apps/.test(u.last.note) && (await program()) === at && head() === on, JSON.stringify(u.last));
   check("and what it did to the app's data as well", existsSync(ruined) && (await count()) === 4);
   check("no copy of the data is left", !readdirSync(data).some((n) => /before|failed/.test(n)), readdirSync(data).join());
-  check("it's still offered, and so is the one before", u.offer?.changes === 3 && u.back === first.slice(0, 7), JSON.stringify([u.offer, u.back]));
+  check("it's still offered, and so is the one before", u.offer?.version === third.version && u.back === first.slice(0, 7), JSON.stringify([u.offer, u.back]));
 
   // Back to the first.
   was = corePid(data);
   await ask("go_back");
   u = await over(was);
   check("going back takes the version before, with the data as it is", u.commit === first.slice(0, 7) && (await count()) === 5 && u.last.done);
-  check("the clone stays", head() === second);
+  check("the clone stays", head() === main);
   was = corePid(data);
   check("and `cell` there doesn't undo it", cell("start").code === 0 && corePid(data) === was);
   check("the newer one can come back", u.back === second.slice(0, 7));
 
-  // Version tags, once there are any.
-  push("nothing", "v0.9.0");
-  const tenth = push("slow", "v0.10.0");
-  push("nothing", "v0.11.0-beta.1");
+  // Tags of all sorts.
+  push("nothing", { version: "0.9.0" });
+  const tenth = push("slow", { version: "0.10.0" });
+  for (const version of ["0.11.0-beta.1", "0.0.9", "+1.0.0"]) push("nothing", { version });
   u = await ask("look_for_update");
-  check("with version tags, the highest counts, and no beta", u.offer.version === "0.10.0" && u.offer.commit === tenth.slice(0, 7), JSON.stringify(u.offer));
+  check("the highest counts, and no beta", u.offer.version === "0.10.0" && u.offer.commit === tenth.tagged.slice(0, 7), JSON.stringify(u.offer));
+
+  check("with its middle number up, it may ask for changes", u.offer.big);
 
   // Cell ends while it builds.
   await ask("update");

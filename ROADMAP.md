@@ -156,7 +156,16 @@ A worker serves a folder, so a page can have as many scripts, pictures and fonts
 **Works when** a page in the manager loads its script, style and font from the folder, every path gets the same answer
 from Cell, from a published app and under `wrangler dev`, and nothing outside the folder can be read through it.
 
-## 17. Cell updates itself
+## 17. Backups
+
+Every app's data has copies in another folder, made while the app runs, and one app can go back to any of them.
+
+**Works when** each copy that's made during heavy writing opens without damage and has all that was answered by then,
+nothing is sent twice, a copy with a part missing or broken is refused before anything happens to the app, Cell can be
+killed at any moment of a restore and the app has the one or the other whole, what was replaced can be had back, and
+another Cell with the same folder can take an app over.
+
+## 18. Cell updates itself
 
 From a clone of this repo: it looks once a day, says that there's a newer version, and builds and starts that when
 someone presses Update. The version that ran makes the switch, and comes back with the data if the new one doesn't start.
@@ -167,6 +176,7 @@ works, and nothing is left running. Done on Linux, and not tried on a Mac.
 
 ## Next
 
+- **Backups to S3 and R2,** and a page for them in the settings.
 - **Sources that aren't on this computer,** such as a Git repository or a list on the web. Each kind is a
   variant of `Source` in `crates/manager/src/market.rs`. What it brings has to be downloaded, checked
   and updated, which a folder doesn't need.

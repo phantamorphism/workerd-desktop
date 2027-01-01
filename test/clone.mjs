@@ -51,9 +51,23 @@ if (wrong === "check") script("workerd", "echo 'not for this computer' >&2; exit
 // It runs, writes over what an app has stored, and then starts nothing.
 if (wrong === "start") script("workerd", '[ "$1" = --version ] && { echo workerd later; exit 0; }\\necho > ${ruined}\\nfor a in "$@"; do case "$a" in objects=*) find "\${a#objects=}" -name "*.sqlite" -exec sh -c \\'echo ruined > "$1"\\' sh {} \\\\; ;; esac; done\\nexit 1\\n');
 `);
-/** Publishes a version, by what is wrong with it. */
-export const push = (wrong, tag) => { writeFileSync(join(work, "wrong"), `${wrong}\n`); appendFileSync(join(work, "log"), "x\n"); git(work, "add", "-A"); git(work, "commit", "-qm", `wrong: ${wrong}`); if (tag) git(work, "tag", tag); git(work, "push", "-q", "origin", "HEAD:main", "--tags"); return git(work, "rev-parse", "HEAD"); };
-push("nothing");
+/** What these programs say they are, and then the last version that `push` made. */
+let last = JSON.parse(readFileSync("package.json", "utf8")).version;
+const commit = (what) => { appendFileSync(join(work, "log"), "x\n"); git(work, "add", "-A"); git(work, "commit", "-qm", what); return git(work, "rev-parse", "HEAD"); };
+/** Merges something, by what is wrong with it, and makes the next version of it as .github/actions/versions does, or the
+ *  one named. Without a name for it, there's none. `aside` is for when somebody merged meanwhile: then the commit with the
+ *  number is on no branch. Gives back what the version is, where its tag is, and where it is on main. */
+export const push = (wrong, { version = last.replace(/\d+$/, (n) => +n + 1), aside } = {}) => {
+  writeFileSync(join(work, "wrong"), `${wrong}\n`);
+  const main = commit(`wrong: ${wrong}`);
+  if (aside) commit(version);
+  const tagged = git(work, "rev-parse", "HEAD");
+  if (version) { git(work, "tag", `v${version}`); if (!/-/.test(version)) last = version; }
+  git(work, "push", "-q", "origin", `${main}:refs/heads/main`, "--tags");
+  git(work, "reset", "-q", "--hard", main);
+  return { version, tagged, main };
+};
+push("nothing", { version: last });
 spawnSync("git", ["clone", "-q", origin, clone], { env });
 mkdirSync(join(clone, "target/debug"), { recursive: true });
 cpSync(core, join(clone, "target/debug/cell-core"));

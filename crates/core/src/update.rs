@@ -20,11 +20,14 @@ use crate::serve::is_held;
 use crate::settings::copy;
 use crate::{Answer, Core, Hello, replace};
 
+/// What this one is. package.json has the same number.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DAY: i64 = 24 * 60 * 60;
 /// What's in the folder of a version, beside its programs.
 const FROM: &str = "from.json";
-/// Where the newest version is kept in the clone. It shows among neither its branches nor its tags.
+/// Where the newest version and the main branch are kept in the clone. They show among neither its branches nor its tags.
 const NEWEST: &str = "refs/cell/newest";
+const MAIN: &str = "refs/cell/main";
 /// How long the apps that ran have to start again.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -33,6 +36,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 struct From {
     repo: PathBuf,
     commit: String,
+    /// Where that is on the main branch: see `Newest`.
+    main: String,
 }
 
 /// The version that `cell` starts in that clone, for as long as the clone stays at `head`.
@@ -55,9 +60,13 @@ struct Kept {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Newest {
+    /// Such as 0.2.0.
+    version: String,
+    /// What its tag is on.
     commit: String,
-    /// A version, such as 0.2.0. While the clone's origin has none, it's what is on its main branch.
-    version: Option<String>,
+    /// The last commit in it that's on the main branch. Usually that's the same one. If somebody merged while the version
+    /// was made, the commit with its number is on no branch, and a clone that went there couldn't go forward again.
+    main: String,
     branch: String,
 }
 
@@ -95,10 +104,10 @@ pub struct Shown {
 /// Something newer than what the clone has.
 #[derive(Debug, PartialEq, Serialize)]
 struct Offer {
-    version: Option<String>,
+    version: String,
     commit: String,
-    /// How many commits it's ahead.
-    changes: usize,
+    /// Whether apps may have to change something for it.
+    big: bool,
     /// Why it can't be installed from here, for the user to sort out.
     blocked: Option<String>,
 }
@@ -169,30 +178,39 @@ fn short(commit: &str) -> String {
     commit.chars().take(7).collect()
 }
 
-/// A version's three numbers. Anything else, such as a beta, isn't offered.
-fn numbers(tag: &str) -> Option<[u64; 3]> {
-    let parts: Vec<_> = tag.strip_prefix('v').unwrap_or(tag).split('.').map(str::parse).collect::<Result<_, _>>().ok()?;
+/// A version's three numbers. Anything else, such as a beta, isn't one. .github/actions/versions/README.md says what they mean.
+fn numbers(version: &str) -> Option<[u64; 3]> {
+    let number = |n: &str| n.bytes().all(|b| b.is_ascii_digit()).then(|| n.parse().ok())?;
+    let parts: Vec<_> = version.split('.').map(number).collect::<Option<_>>()?;
     parts.try_into().ok()
 }
 
-/// The newest version at the clone's origin: its highest version tag, or else what its main branch has.
-fn find_newest(repo: &Path) -> Answer<Newest> {
+/// Whether what uses it may have to change something: the middle number went up, or from 1.0.0 on the first.
+fn is_big(from: [u64; 3], to: [u64; 3]) -> bool {
+    from[0] != to[0] || (from[0] == 0 && from[1] != to[1])
+}
+
+/// The newest version at the clone's origin: its highest version tag. Before the first one, there's none.
+fn find_newest(repo: &Path) -> Answer<Option<Newest>> {
     let all = git(repo, &["ls-remote", "--symref", "origin", "HEAD", "refs/tags/*"])?;
     let refs: Vec<_> = all.lines().filter_map(|l| l.split_once('\t')).collect();
     let branch = refs.iter().find_map(|(what, name)| what.strip_prefix("ref: refs/heads/").filter(|_| *name == "HEAD")).ok_or("git: origin has no main branch")?;
-    let tag = refs.iter().filter_map(|(_, name)| name.strip_prefix("refs/tags/")).filter_map(|tag| Some((numbers(tag)?, tag))).max();
-    let from = tag.map_or_else(|| format!("refs/heads/{branch}"), |(_, tag)| format!("refs/tags/{tag}"));
-    git(repo, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", &format!("+{from}:{NEWEST}")])?;
-    Ok(Newest {
+    let tag = refs.iter().filter_map(|(_, name)| name.strip_prefix("refs/tags/")).filter_map(|tag| tag.strip_prefix('v')).filter_map(|v| Some((numbers(v)?, v))).max();
+    let Some((_, version)) = tag else { return Ok(None) };
+    let (tag, main) = (format!("+refs/tags/v{version}:{NEWEST}"), format!("+refs/heads/{branch}:{MAIN}"));
+    git(repo, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", &tag, &main])?;
+    Ok(Some(Newest {
+        version: version.to_owned(),
         commit: git(repo, &["rev-parse", &format!("{NEWEST}^{{commit}}")])?,
-        version: tag.map(|(n, _)| n.map(|n| n.to_string()).join(".")),
+        main: git(repo, &["merge-base", NEWEST, MAIN])?,
         branch: branch.to_owned(),
-    })
+    }))
 }
 
-/// What a newer version would mean for this clone. Nothing when the clone has it already.
-fn offer(repo: &Path, newest: &Newest) -> Option<Offer> {
-    if holds(repo, &newest.commit, "HEAD") {
+/// What a newer version than `now` would mean for this clone. Nothing when the clone has it already, as after a pull.
+fn offer(repo: &Path, newest: &Newest, now: &str) -> Option<Offer> {
+    let (from, to) = (numbers(now)?, numbers(&newest.version)?);
+    if to <= from || holds(repo, &newest.main, "HEAD") {
         return None;
     }
     let say = |args: &[&str]| git(repo, args).unwrap_or_default();
@@ -201,13 +219,12 @@ fn offer(repo: &Path, newest: &Newest) -> Option<Offer> {
         Some(if branch.is_empty() { format!("Your clone isn't on {}.", newest.branch) } else { format!("Your clone is on the branch {branch}, and not on {}.", newest.branch) })
     } else if changed > 0 {
         Some(format!("Your clone has changes that aren't committed, in {changed} {}.", if changed == 1 { "file" } else { "files" }))
-    } else if !holds(repo, "HEAD", &newest.commit) {
+    } else if !holds(repo, "HEAD", &newest.main) {
         Some("Your clone has commits of its own.".into())
     } else {
         None
     };
-    let changes = say(&["rev-list", "--count", &format!("HEAD..{}", newest.commit)]).parse().unwrap_or(0);
-    Some(Offer { version: newest.version.clone(), commit: short(&newest.commit), changes, blocked })
+    Some(Offer { version: newest.version.clone(), commit: short(&newest.commit), big: is_big(from, to), blocked })
 }
 
 impl Updates {
@@ -215,7 +232,10 @@ impl Updates {
         let program = std::env::current_exe().unwrap_or_default();
         let dir = program.parent().map(Path::to_owned).unwrap_or_default();
         let repo = repo_of(&program).filter(|repo| std::env::var_os("CELL_DATA").is_none() && repo.join(".git").exists());
-        let from = repo.and_then(|repo| from_in(&dir).or_else(|| Some(From { commit: git(&repo, &["rev-parse", "HEAD"]).ok()?, repo })));
+        let from = repo.and_then(|repo| from_in(&dir).or_else(|| {
+            let head = git(&repo, &["rev-parse", "HEAD"]).ok()?;
+            Some(From { main: head.clone(), commit: head, repo })
+        }));
         Self { data: data.to_owned(), from, dir, now: Mutex::default() }
     }
 
@@ -319,8 +339,9 @@ impl Updates {
         }
     }
 
-    /// Builds that commit in a copy of the clone, and gives back the folder with its programs.
-    fn build(&self, commit: &str) -> Answer<PathBuf> {
+    /// Builds that version in a copy of the clone, and gives back the folder with its programs.
+    fn build(&self, newest: &Newest) -> Answer<PathBuf> {
+        let commit = newest.commit.as_str();
         let from = self.from()?;
         let (source, temp, to) = (self.versions().join(".source"), self.versions().join(".new"), self.versions().join(short(commit)));
         let log = self.data.join("update.log");
@@ -341,7 +362,7 @@ impl Updates {
         self.step(&mut script, &log)?;
         let _ = fs::remove_dir_all(&source);
         let io = |e: std::io::Error| format!("{}: {e}", temp.display());
-        fs::write(temp.join(FROM), json!(From { commit: commit.into(), ..from.clone() }).to_string()).map_err(io)?;
+        fs::write(temp.join(FROM), json!(From { repo: from.repo.clone(), commit: commit.into(), main: newest.main.clone() }).to_string()).map_err(io)?;
         fs::rename(&temp, &to).map_err(io)?;
         Ok(to)
     }
@@ -353,12 +374,12 @@ impl Core {
         let (kept, now) = (it.kept(), it.now.lock().unwrap());
         let host = self.host();
         Shown {
-            version: env!("CARGO_PKG_VERSION"),
+            version: VERSION,
             repo: it.from.as_ref().map(|f| f.repo.clone()),
             commit: it.from.as_ref().map(|f| short(&f.commit)),
             on: self.store.get().updates,
             checked: (kept.checked > 0).then_some(kept.checked * 1000),
-            offer: it.from.as_ref().zip(kept.newest.as_ref()).and_then(|(from, newest)| offer(&from.repo, newest)),
+            offer: it.from.as_ref().zip(kept.newest.as_ref()).and_then(|(from, newest)| offer(&from.repo, newest, VERSION)),
             // What was only just built isn't a version to go back to.
             back: it.back().filter(|(_, from)| now.doing.is_none() || kept.newest.as_ref().is_none_or(|n| n.commit != from.commit)).map(|(_, from)| short(&from.commit)),
             doing: now.doing,
@@ -375,7 +396,7 @@ impl Core {
         self.updates.keep(|kept| {
             kept.checked = OffsetDateTime::now_utc().unix_timestamp();
             if let Ok(newest) = newest {
-                kept.newest = Some(newest);
+                kept.newest = newest;
             }
         })?;
         self.events.tell("updates", ());
@@ -427,14 +448,14 @@ impl Core {
     pub fn update(self: &Arc<Self>) -> Answer<()> {
         let repo = self.updates.from()?.repo.clone();
         let newest = self.updates.kept().newest.ok_or("There is no newer version")?;
-        let found = offer(&repo, &newest).ok_or("There is no newer version")?;
+        let found = offer(&repo, &newest, VERSION).ok_or("There is no newer version")?;
         if let Some(why) = found.blocked {
             return Err(why);
         }
         self.change("Building", move |core| {
             let it = &core.updates;
             let old = it.keep_running(&core.build)?;
-            let new = it.build(&newest.commit).inspect_err(|_| it.sweep(None))?;
+            let new = it.build(&newest).inspect_err(|_| it.sweep(None))?;
             let mut check = Command::new(new.join("cell-core"));
             settle(&mut check, &new.join("cell-core"));
             let said = check.arg("check").output().map_err(|e| format!("The new version doesn't run here: {e}"))?;
@@ -553,7 +574,7 @@ pub fn switch(data: &Path, new: &Path) -> Answer<()> {
     let (hello, apps): (Hello, _) = (running.ask("hello", json!({}))?, running.up()?);
     let settings: Value = running.ask("settings", json!({}))?;
     let (env, window) = (hello.hand_on(), hello.window);
-    let back = holds(&will.repo, &will.commit, &was.commit);
+    let back = holds(&will.repo, &will.main, &was.main);
 
     running.ask::<Value>("quit", json!({}))?;
     let end = Instant::now() + PATIENCE;
@@ -577,7 +598,7 @@ pub fn switch(data: &Path, new: &Path) -> Answer<()> {
                 copy.forget();
             }
             // Going back leaves the clone where it is.
-            let moved = if holds(&will.repo, &will.commit, "HEAD") { Ok(String::new()) } else { git(&will.repo, &["merge", "--ff-only", "--quiet", &will.commit]) };
+            let moved = if holds(&will.repo, &will.main, "HEAD") { Ok(String::new()) } else { git(&will.repo, &["merge", "--ff-only", "--quiet", &will.main]) };
             if let Err(e) = moved {
                 outcome.note = Some(format!("Your clone stayed where it was. {e}"));
             }
@@ -620,4 +641,25 @@ pub fn switch(data: &Path, new: &Path) -> Answer<()> {
         open.current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_big, numbers};
+
+    #[test]
+    fn versions_are_read_as_the_tags_are_made() {
+        assert_eq!(numbers("0.10.2"), Some([0, 10, 2]));
+        for other in ["0.1", "0.1.2.3", "0.1.2-beta.1", "+1.0.0", "v0.1.2", "0..2", ""] {
+            assert_eq!(numbers(other), None, "{other}");
+        }
+        assert!(numbers("0.10.0") > numbers("0.9.12"));
+    }
+
+    #[test]
+    fn what_may_ask_for_changes_is_big() {
+        assert!(!is_big([0, 1, 2], [0, 1, 9]));
+        assert!(is_big([0, 1, 2], [0, 2, 0]) && is_big([0, 9, 1], [1, 0, 0]) && is_big([1, 4, 0], [2, 0, 0]));
+        assert!(!is_big([1, 4, 0], [1, 5, 0]));
+    }
 }

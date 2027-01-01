@@ -7,12 +7,14 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use cell_backup::Why;
 use cell_host::config::FILE;
 use cell_host::{App, Place, Status, Tools, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::apps::{self, Listed};
+use crate::backup::Backup;
 use crate::settings::{self, Settings};
 use crate::{Answer, Core, login, logs, market, replace, template};
 
@@ -154,6 +156,14 @@ impl Core {
                 registry.find(&id)?;
                 say(secrets::delete(&id, &name)?)
             }),
+            // --- Backups ---
+            "backup_settings" => say(store.get().backup),
+            "set_backup" => with!(args, |backup: Backup| say(self.set_backup(backup)?)),
+            "backups" => with!(args, |id: String| say(self.backups_of(&id)?)),
+            "back_up" => with!(args, |id: String| say(self.back_up(&id, Why::Asked)?)),
+            // For whoever is about to change something that every app's data depends on, such as Cell itself.
+            "back_up_all" => with!(args, |why: Why| say(self.back_up_all(why))),
+            "restore" => with!(args, |id: String, by: String, check: String| say(self.restore(&id, &by, &check)?)),
             // --- Settings ---
             "settings" => say(self.shown()),
             "change_settings" => with!(args, |place: Place, resume: bool, save_logs: bool, log_megabytes: u32| {

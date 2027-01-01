@@ -8,6 +8,7 @@ use cell_host::Place;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::backup::Backup;
 use crate::market::Source;
 use crate::{Answer, replace};
 
@@ -33,6 +34,8 @@ pub struct Settings {
     /// Where the marketplace looks, besides what comes with the manager.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<Source>,
+    #[serde(skip_serializing_if = "Backup::is_usual")]
+    pub backup: Backup,
     /// Settings of another version of Cell. They stay in the file for when that one runs again.
     #[serde(flatten)]
     pub others: Map<String, Value>,
@@ -40,7 +43,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { place: Place::Inside, resume: true, updates: true, save_logs: true, log_megabytes: 10, folded: false, storage: None, logs: None, sources: Vec::new(), others: Map::new() }
+        Self { place: Place::Inside, resume: true, updates: true, save_logs: true, log_megabytes: 10, folded: false, storage: None, logs: None, sources: Vec::new(), backup: Backup::default(), others: Map::new() }
     }
 }
 

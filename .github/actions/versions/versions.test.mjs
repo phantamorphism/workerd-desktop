@@ -41,4 +41,17 @@ test("a merge gets a version, and the same commit never gets two", () => {
   for (const v of ["1.0.0", "1.0.4"]) execFileSync("git", ["--git-dir", other, "tag", `v${v}`, "main"]);
   write("package.json", { name: "p", version: "0.2.0", follows: { tool: "github:me/tool#v1.0.0" } }); commit("follow"); assert(versionsRun("true", { UPDATES: "true", GITHUB_SERVER_URL: join(top, "site") }));
   assert.equal(read("package.json").follows.tool, "github:me/tool#v1.0.4"); assert.equal(read("package.json").version, "0.2.1"); assert.match(git("log", "-1", "--format=%s"), /^0\.2\.1: tool 1\.0\.4$/);
+
+  // Somebody merges while the tests run: what was tested gets its version, and the next run counts on from there.
+  const late = join(top, "late"); execFileSync("git", ["clone", "-q", "-b", "main", join(top, "origin.git"), late], { stdio: "ignore" });
+  const merge = (n) => `cd "${late}" && git pull -q && echo ${n} > other && git add . && git -c user.name=t -c user.email=t@t commit -qm late${n} && git push -q origin main`;
+  const again = () => { git("fetch", "-q"); git("reset", "-q", "--hard", "origin/main"); };
+  writeFileSync(join(work, "file"), "2"); commit("three"); assert(versionsRun(merge(1))); assert.equal(tags().at(-1), "v0.2.2"); assert.equal(git("show", "v0.2.2:file"), "2");
+  again(); assert.equal(read("package.json").version, "0.2.1"); assert(versionsRun()); assert.equal(tags().at(-1), "v0.2.3"); assert.equal(read("package.json").version, "0.2.3"); assert.equal(git("show", "v0.2.3:other"), "1");
+  // An update isn't lost that way: it waits.
+  execFileSync("git", ["--git-dir", other, "tag", "v1.0.5", "main"]); const site = { UPDATES: "true", GITHUB_SERVER_URL: join(top, "site") };
+  assert(versionsRun(merge(2), site)); assert.equal(tags().at(-1), "v0.2.3"); again(); git("tag", "-d", "v0.2.4");
+  assert(versionsRun("true", site)); assert.equal(tags().at(-1), "v0.2.4"); assert.equal(read("package.json").follows.tool, "github:me/tool#v1.0.5");
+  // Anything else that stops it is one.
+  writeFileSync(join(work, "file"), "4"); commit("four"); assert(!versionsRun(`git remote set-url --push origin "${join(top, "nowhere")}"`));
 });

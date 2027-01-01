@@ -1,5 +1,5 @@
 // The manager's own settings. Each change is saved as it's made.
-import { $, ask, bar, button, bytes, check, code, desktop, facts, field, folderForm, h, invoke, problem, title } from "./dom.js";
+import { $, ask, bar, button, bytes, check, code, desktop, facts, field, folderForm, h, icon, invoke, problem, title } from "./dom.js";
 
 let now = null, notice = null, cell = null;
 export const load = async () => { [now, cell] = await Promise.all([invoke("settings"), invoke("updates")]); };
@@ -37,16 +37,12 @@ async function moved(aside) {
 
 const part = (name, about, ...what) => h("section", { class: "split" }, h("header", {}, h("div", {}, h("h3", {}, name), h("small", {}, about))), h("div", { class: "ui-stack" }, what));
 
-const many = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
-/** What a newer version is called: by its number, or by how much there is in it. */
-export const named = (o) => o.version ? `Cell ${o.version}` : many(o.changes, "newer change");
-
 function update() {
-  const o = cell.offer, was = cell.last;
+  const o = cell.offer, was = cell.last, big = "This is a bigger step than usual, and your apps may need a change for it.";
   const breaks = `Every app then stops for a moment, and those that run now start again.${cell.jobs ? ` ${cell.jobs === 1 ? "1 job is running, and it ends" : `${cell.jobs} jobs are running, and they end`}.` : ""}`;
   const go = (command) => tell(() => invoke(command));
   const news = cell.doing ? `${cell.doing}. ${cell.doing === "Building" ? "Your apps go on, and this can take some minutes." : "The apps stop for a moment."}`
-    : o ? `${o.version ? `${named(o)} is out` : `There ${o.changes === 1 ? "is" : "are"} ${named(o)}`}.${o.blocked ? ` ${o.blocked} Sort that out, and then you can update.` : ""}`
+    : o ? `Cell ${o.version} is out.${o.blocked ? ` ${o.blocked} Sort that out, and then you can update.` : ""}`
     : cell.checked ? `Nothing newer on ${new Date(cell.checked).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.` : "It hasn't looked for anything newer yet.";
   const section = part("This Cell", cell.repo ? null : "It updates itself only where it runs from a clone of its repo, with the usual data.",
     facts(["Version", [cell.version, cell.commit && [", ", code(cell.commit)]]], cell.repo && ["From", code(cell.repo)]),
@@ -54,8 +50,9 @@ function update() {
       h("p", { role: "status", "data-key": "update/news" }, news),
       problem(cell.problem),
       problem(!cell.doing && was && (!was.done || was.note) && [!was.done && `${was.to} didn't work, so ${was.from} runs again: `, was.note]),
+      o?.big && !cell.doing && h("div", { class: "ui-notice ui-is-wait" }, icon("warn"), h("span", { class: "ui-grow" }, big)),
       h("div", { class: "ui-row" },
-        o && !o.blocked && button("Update", () => ask({ title: "Update Cell?", say: `The new version is built first, while your apps go on. ${breaks}`, yes: "Update", then: () => go("update") }), { class: "ui-main", disabled: !!cell.doing }),
+        o && !o.blocked && button("Update", () => ask({ title: `Update to Cell ${o.version}?`, say: `${o.big ? `${big} ` : ""}The new version is built first, while your apps go on. ${breaks}`, yes: "Update", then: () => go("update") }), { class: "ui-main", disabled: !!cell.doing }),
         button("Look now", () => go("look_for_update"), { disabled: !!cell.doing }),
         cell.back && button(`Go back to ${cell.back}`, () => ask({ title: `Go back to ${cell.back}?`, say: `Your clone and your data stay as they are. ${breaks}`, yes: "Go back", then: () => go("go_back") }), { disabled: !!cell.doing })),
       check("update/on", "Look for a newer one once a day", cell.on, (on) => tell(() => invoke("look_every_day", { on })))]);

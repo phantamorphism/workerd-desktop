@@ -22,6 +22,11 @@ Apps in the manager go on when its window closes.
   cell stop                    stops all of it
   cell start [folder]          starts it in the background, with no window
 
+  cell backup [app]            copies the data of one app, or of all, to the place for backups
+  cell backup --to <folder>    says where that is from now on, or "off"
+  cell copies <app>            lists an app's backups
+  cell restore <app> <backup>  puts its data back to how it was then
+
 With no window, for a container or a machine without a screen:
 
   cell [folder] --headless                the manager, for a browser, until Ctrl-C
@@ -30,7 +35,9 @@ With no window, for a container or a machine without a screen:
   --port <number>     where a browser finds it. The usual one is the first that's free from 4400
   --listen <address>  who can reach that port: 127.0.0.1, or 0.0.0.0 in a container
   --data <folder>     another set of apps and data, which can run beside the usual one
-  --name <name>       what to call it, when there are several`;
+  --name <name>       what to call it, when there are several
+  --every <hours>     with backup: how long from one to the next. The usual is 1
+  --days <number>     with backup: how long they're kept. The usual is 30`;
 
 const require = createRequire(import.meta.url);
 const here = dirname(fileURLToPath(import.meta.url)), repo = resolve(here, "../..");
@@ -125,7 +132,7 @@ function installed() {
 const flag = { type: "boolean" }, text = { type: "string" };
 let args;
 try {
-  args = parseArgs({ allowPositionals: true, options: { standalone: flag, headless: flag, port: text, listen: text, data: text, name: text, help: { ...flag, short: "h" }, version: { ...flag, short: "v" } } });
+  args = parseArgs({ allowPositionals: true, options: { standalone: flag, headless: flag, port: text, listen: text, data: text, name: text, to: text, every: text, days: text, help: { ...flag, short: "h" }, version: { ...flag, short: "v" } } });
 } catch (e) { stop(`${e.message}\n\n${HELP}`); }
 const { values, positionals } = args;
 if (values.help) { console.log(HELP); process.exit(0); }
@@ -135,16 +142,21 @@ for (const [option, variable] of [["port", "CELL_PORT"], ["listen", "CELL_LISTEN
 if (values.data) process.env.CELL_DATA = resolve(values.data);
 
 // A folder with one of these names still opens as ./start
-const command = ["start", "status", "stop"].includes(positionals[0]) ? positionals.shift() : null;
-if (positionals.length > (["status", "stop"].includes(command) ? 0 : 1)) stop(command === null || command === "start" ? "Name one app at a time." : `cell ${command} takes no app.`);
+const command = ["start", "status", "stop", "backup", "copies", "restore"].includes(positionals[0]) ? positionals.shift() : null;
+const [least, most, wrong] = { status: [0, 0, "cell status takes no app."], stop: [0, 0, "cell stop takes no app."], copies: [1, 1, "Name the app, for example: cell copies notes"], restore: [2, 2, "Name the app and the backup. `cell copies <app>` lists them."] }[command] ?? [0, 1, "Name one app at a time."];
+if (positionals.length < least || positionals.length > most) stop(wrong);
+const about = ["to", "every", "days"].filter((o) => values[o] !== undefined);
+if (about.length && command !== "backup") stop(`--${about[0]} goes with cell backup.`);
 if (command && (values.standalone || values.headless)) stop(`cell ${command} is for the manager's apps. An app that runs by itself ends with its own window or command.`);
 if (values.standalone && !positionals.length) stop("Name the app to run, for example: cell examples/notes --standalone");
 
-const app = positionals.map(appFolder);
+// These name an app in Cell's list, by its id or its name.
+const named = ["backup", "copies", "restore"].includes(command);
+const app = named ? [...positionals, ...about.flatMap((o) => [`--${o}`, values[o]])] : positionals.map(appFolder);
 const screen = process.platform === "darwin" || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 const headless = values.headless || !screen;
 const [program, ...first] = command ? ["cell-core", command] : !headless ? [values.standalone ? "shell" : "Cell"] : ["cell-core", values.standalone ? "run" : "open"];
-const { bin, env } = programs(program !== "cell-core" ? "all" : ["status", "stop"].includes(command) ? "nothing" : "core");
+const { bin, env } = programs(program !== "cell-core" ? "all" : command && command !== "start" ? "nothing" : "core");
 const child = spawn(join(bin, program), [...first, ...app], { stdio: "inherit", env: { ...process.env, ...env } });
 let ended = false;
 child.on("error", (e) => stop(e.message, 1));
