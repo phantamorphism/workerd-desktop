@@ -26,7 +26,7 @@ let hello = {};
 const open = new Map();
 
 async function refresh() {
-  [apps] = await Promise.all([invoke("apps"), internet.load()]);
+  apps = await invoke("apps");
   await art.load(apps);
 }
 const status = (id) => apps.find((a) => a.id === id)?.status ?? { state: "stopped" };
@@ -339,7 +339,6 @@ async function renderInside() {
 const drawInternet = () => internet.draw(apps.find((a) => a.id === current), { act, when });
 function renderInternet() {
   $("internet")?.replaceWith(drawInternet());
-  renderSide();
 }
 
 /** Leaves the rest of the page alone, so what's being typed there stays. */
@@ -779,7 +778,9 @@ await listen("schedules", ({ payload: id }) => id === current && tab === "worker
 await listen("outside", async () => {
   await internet.load();
   if (page === "settings") settings.redraw();
-  if (!waits(renderInternet)) renderInternet();
+  if (waits(renderStatus)) return;
+  renderInternet();
+  renderSide();
 });
 // A window opened, closed, moved or has a new title.
 await listen("windows", async () => {
@@ -827,7 +828,7 @@ window.addEventListener("focus", async () => {
 
 hello = await invoke("hello");
 if (hello.name) document.title = `${hello.name} · Cell`;
-await refresh();
+await Promise.all([refresh(), internet.load()]);
 await backups.load();
 $("shell").folded = folded = await invoke("folded");
 memory = await invoke("memory");
@@ -835,5 +836,5 @@ await view.load();
 // An app named on the command line, now or while the manager was open already.
 await listen("given", async ({ payload: id }) => { if (!id) return; await refresh(); await visit(id); });
 // Some of what happened got lost.
-await listen("again", async () => { await refresh(); await view.load(); renderStatus(); });
+await listen("again", async () => { await Promise.all([refresh(), internet.load()]); await view.load(); renderStatus(); });
 await select((apps.find((a) => a.id === location.hash.slice(1)) ?? apps[0])?.id ?? null);

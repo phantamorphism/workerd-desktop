@@ -3,6 +3,8 @@ import { ask, button, code, facts, field, glyph, h, invoke, oneOf } from "./dom.
 
 let now = null;
 export const load = async () => { now = await invoke("outside"); };
+/** Does something to what's shared, and knows how it is after that. */
+const change = async (what, given) => { const made = await invoke(what, given); await load(); return made; };
 const of = (id) => now?.apps.find((a) => a.id === id);
 export const shared = (id) => !!of(id)?.on;
 
@@ -34,7 +36,7 @@ function shareDialog(app, { act }) {
   ask({
     title: `Share ${app.name} on the internet?`, say: "Anyone can find its address, and only who has a pass gets in. It's there while Cell runs and this computer is awake.",
     more: [h("p", {}, reach(app, app.outside)), cloudflare && field("Its name at Cloudflare", host, "One that leads to your tunnel.")], yes: "Share",
-    then: () => act(app.id, () => invoke("share", { id: app.id, host: cloudflare ? host.value : null })),
+    then: () => act(app.id, () => change("share", { id: app.id, host: cloudflare ? host.value : null })),
   });
 }
 
@@ -60,7 +62,7 @@ async function passDialog(app, does) {
     more: h("div", { class: "grid" }, field("Who it's for", name), field("Good for", days)), yes: "Make it",
     then: async () => {
       let made;
-      if (await does.act(app.id, async () => { made = await invoke("make_pass", { id: app.id, name: name.value, days: +days.value }); })) shown(app, { ...made, name: name.value.trim() });
+      if (await does.act(app.id, async () => { made = await change("make_pass", { id: app.id, name: name.value, days: +days.value }); })) shown(app, { ...made, name: name.value.trim() });
     },
   });
 }
@@ -82,7 +84,7 @@ export function draw(app, does) {
     h("small", {}, [p.used ? `Last used ${when(p.used)}` : "Never used", p.calls > 0 && many(p.calls, "call"), p.open > 0 && `${p.open} open now`].filter(Boolean).join(" · ")),
     glyph("trash", `End the pass for ${p.name}`, () => ask({
       title: `End the pass for ${p.name}?`, say: "It opens nothing from then on, and what it has open closes.", yes: "End it", danger: true,
-      then: () => act(app.id, () => invoke("end_pass", { id: app.id, pass: p.id })),
+      then: () => act(app.id, () => change("end_pass", { id: app.id, pass: p.id })),
     })));
   return h("div", { id: "internet" }, [
     h("h2", { class: "part" }, "On the internet"),
@@ -91,7 +93,7 @@ export function draw(app, does) {
       h("p", { class: "state" }, going(a)),
       a.tunnel?.state === "asks" && toCopy(a.tunnel.link, "the address to allow it at"),
       a.address && toCopy(a.address, "the address")),
-    on ? button("Stop sharing", () => act(app.id, () => invoke("unshare", { id: app.id })), { class: "add" })
+    on ? button("Stop sharing", () => act(app.id, () => change("unshare", { id: app.id })), { class: "add" })
       : app.outside?.length !== 0 && button("Share", () => shareDialog(app, does), { class: "ui-main add" }),
     (on || passes.length > 0) && [
       h("h2", { class: "part" }, "Passes"),
