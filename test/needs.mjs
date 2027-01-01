@@ -57,6 +57,8 @@ try {
   await p.click("Start");
   await p.click("Run this and start");
   check("a yes brings it back", await p.sees("1 running", 20000) && times() === 2);
+  // It shows the app itself once that runs.
+  await p.until("inside", () => p.run(() => !!document.querySelector("#stage")));
   await p.tab("services");
   check("the settings say where the program comes from", await p.sees("app.json says how to get cell-test-tool: with echo Fetching it"));
   await p.click("Remove");
