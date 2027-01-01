@@ -604,8 +604,9 @@ impl Core {
                     if self.closed.load(Ordering::SeqCst) || went.next(set.every, now()) > now() {
                         continue;
                     }
-                    if let Err(e) = self.back_up(&entry.id, Why::Time) {
-                        eprintln!("backup of {}: {e}", entry.name);
+                    // Why is kept with the app's backups. It comes from elsewhere, so it isn't for a log.
+                    if self.back_up(&entry.id, Why::Time).is_err() {
+                        eprintln!("The backup of {} failed. `cell copies {}` says why.", entry.name, entry.id);
                     }
                 }
             }
