@@ -4,6 +4,8 @@
 //!   cell-core open [app folder]       shows an app in the core that runs, or serves it
 //!   cell-core run <app folder>        one app by itself, with no core
 //!   cell-core serve-login             the core with no port, as the system starts it when its user logs in
+//!   cell-core install <address> [--yes]   adds an app from a Git repository, and runs it
+//!   cell-core update [app] [--yes]        new versions of the apps that came from Git
 //!   cell-core status | stop
 //!   cell-core check                   says whether this build can start with that data, and changes nothing
 //!   cell-core backup [app] [--to <folder>|<bucket>|off] [--endpoint <address>] [--region <name>] [--every <hours>] [--days <number>]
@@ -13,12 +15,13 @@
 //! The environment has the rest: CELL_DATA, CELL_PORT, CELL_LISTEN, CELL_NAME, CELL_TOKEN, CELL_SECRETS.
 
 use std::collections::HashMap;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use cell_core::client::Client;
 use cell_core::{Answer, Hello, data_folder, serve};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 fn many(n: usize, what: &str) -> String {
@@ -42,6 +45,166 @@ fn open(apps: Vec<PathBuf>) -> Answer<()> {
     let Some(core) = Client::find(&data_folder()?) else { return serve::serve(apps, false) };
     open_all(&core, &apps)?;
     status()
+}
+
+/// The core, and a name for what it does for this command. What it prints on the way shows here, and Ctrl-C
+/// cancels it there too.
+fn with_job() -> Answer<(Client, String)> {
+    let core = Client::find_or_start(&data_folder()?, &std::env::current_exe().map_err(|e| e.to_string())?, |_| false)?;
+    let job = cell_host::random_hex()?;
+    let (happens, mine) = (core.watch()?, job.clone());
+    std::thread::spawn(move || {
+        for event in happens.filter(|e| e.event == "git" && e.payload["job"] == mine.as_str()) {
+            eprintln!("  {}", plain(event.payload["line"].as_str().unwrap_or_default()));
+        }
+    });
+    let (to, mine) = (core.clone(), job.clone());
+    serve::on_signal(move || {
+        let _ = to.ask::<Value>("git_drop", json!({ "job": mine }));
+        std::process::exit(130);
+    });
+    Ok((core, job))
+}
+
+/// Asks in the terminal. Where nobody can answer, `yes` has to come with the command.
+fn agrees(question: &str, yes: bool) -> Answer<bool> {
+    if yes {
+        return Ok(true);
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err("Nobody can answer here. Add --yes to go ahead.".into());
+    }
+    eprint!("{question} [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut said = String::new();
+    std::io::stdin().read_line(&mut said).map_err(|e| e.to_string())?;
+    Ok(["y", "yes"].contains(&said.trim().to_lowercase().as_str()))
+}
+
+/// Text from a repository. In a terminal it could otherwise wipe out what stands above it.
+use cell_core::plain;
+
+fn say_all(title: &str, lines: &[String]) {
+    if !lines.is_empty() {
+        println!("{title}");
+        lines.iter().for_each(|line| println!("  - {}", plain(line)));
+    }
+}
+
+#[derive(Deserialize)]
+struct Offer {
+    id: String,
+    name: String,
+    folder: String,
+    reach: Vec<String>,
+    secrets: Vec<String>,
+    data: bool,
+}
+
+fn install(address: &str, yes: bool) -> Answer<()> {
+    #[derive(Deserialize)]
+    struct Got {
+        address: String,
+        at: String,
+        apps: Vec<Offer>,
+        broken: Vec<String>,
+    }
+    // A folder is named from here, and the core is somewhere else.
+    let address = if address.starts_with('.') {
+        let (path, rest) = address.split_once('#').map_or((address, None), |(path, rest)| (path, Some(rest)));
+        let path = PathBuf::from(path).canonicalize().map_err(|e| format!("{path}: {e}"))?;
+        format!("{}{}", path.display(), rest.map_or(String::new(), |r| format!("#{r}")))
+    } else {
+        address.to_owned()
+    };
+    let (core, job) = with_job()?;
+    let drop_it = || core.ask::<Value>("git_drop", json!({ "job": job })).map(drop);
+    let got: Got = core.ask("git_look", json!({ "job": job, "address": address }))?;
+    say_all("These can't be read:", &got.broken);
+    let app = if got.apps.len() == 1 { got.apps.first() } else { got.apps.iter().find(|a| a.folder.is_empty()) };
+    let Some(app) = app else {
+        drop_it()?;
+        let at = address.split('#').next().unwrap_or_default();
+        let named = address.split_once('#').map_or("", |(_, r)| r.split(':').next().unwrap_or(""));
+        let all: Vec<_> = got.apps.iter().map(|a| format!("  {}: cell install '{at}#{named}:{}'", plain(&a.name), plain(&a.folder))).collect();
+        return Err(format!("There are {} there. Say which one:\n{}", many(got.apps.len(), "app"), all.join("\n")));
+    };
+    println!("{} {}, from {}", plain(&app.name), got.at, got.address);
+    say_all("What it does and can reach:", &app.reach);
+    if app.data {
+        println!("An app with the same id, {}, left data here. This one gets it, and the secrets saved for it.", app.id);
+    }
+    if !agrees("Install it?", yes).inspect_err(|_| drop(drop_it()))? {
+        return drop_it();
+    }
+    let id: String = core.ask("git_install", json!({ "job": job, "folder": app.folder, "agreed": true }))?;
+    if !app.secrets.is_empty() {
+        println!("{} is installed. It asks for secrets, so fill them in before you start it, in its settings in Cell.", app.name);
+        return status();
+    }
+    let dir: Value = core.ask::<Vec<Value>>("apps", json!({}))?.into_iter().find(|a| a["id"] == id.as_str()).map(|a| a["dir"].clone()).unwrap_or_default();
+    core.ask::<Value>("open", json!({ "dir": dir })).map_err(|e| format!("{} is installed, and didn't start. {e}", app.name))?;
+    println!("{} is installed, and runs.", app.name);
+    status()
+}
+
+fn update(named: Option<&str>, yes: bool) -> Answer<()> {
+    #[derive(Deserialize)]
+    struct Listed {
+        id: String,
+        name: String,
+        at: Option<String>,
+        newer: Option<String>,
+        large: bool,
+        git: Option<Value>,
+    }
+    #[derive(Deserialize)]
+    struct Change {
+        from: String,
+        to: String,
+        grown: Vec<String>,
+        lost: Vec<String>,
+        changed: Vec<String>,
+    }
+    let (core, job) = with_job()?;
+    let apps = || core.ask::<Vec<Listed>>("apps", json!({}));
+    let one = match named {
+        Some(named) => Some(apps()?.into_iter().find(|a| a.id == named || a.name.eq_ignore_ascii_case(named)).ok_or_else(|| format!("{named} isn't in the list"))?),
+        None => None,
+    };
+    if let Some(app) = one.as_ref().filter(|a| a.git.is_none()) {
+        return Err(format!("{} didn't come from Git. It runs from its own folder, so what's there counts from its next start.", app.name));
+    }
+    core.ask::<Value>("git_check", json!({ "id": one.as_ref().map(|a| &a.id) }))?;
+    let mut failed = false;
+    for app in apps()?.into_iter().filter(|a| a.git.is_some() && one.as_ref().is_none_or(|o| o.id == a.id)) {
+        let now = app.at.unwrap_or_default();
+        if app.newer.is_none() {
+            match app.git.as_ref().and_then(|g| g["problem"].as_str()) {
+                Some(problem) => { failed = true; eprintln!("{} {now}: {problem}", app.name) }
+                None => println!("{} {now} is the newest.", app.name),
+            }
+            continue;
+        }
+        let result = (|| -> Answer<()> {
+            let Some(change) = core.ask::<Option<Change>>("git_look_update", json!({ "job": job, "id": app.id }))? else { return Ok(()) };
+            println!("{} {}, from {}{}", app.name, change.to, change.from, if app.large { ". It may need attention: its maker calls it a large step" } else { "" });
+            say_all("New in what it does and can reach:", &change.grown);
+            say_all("Kept by the old version, and not used by this one. It stays on the disk:", &change.lost);
+            say_all("You changed these here, and the new version's take their place:", &change.changed);
+            if !agrees("Update it?", yes).inspect_err(|_| drop(core.ask::<Value>("git_drop", json!({ "job": job }))))? {
+                return core.ask::<Value>("git_drop", json!({ "job": job })).map(drop);
+            }
+            core.ask::<Value>("git_update", json!({ "job": job, "id": app.id, "agreed": true }))?;
+            println!("{} is at {} now.", app.name, change.to);
+            Ok(())
+        })();
+        if let Err(e) = result {
+            failed = true;
+            eprintln!("{}: {e}", app.name);
+        }
+    }
+    if failed { Err("Not all of it worked.".into()) } else { Ok(()) }
 }
 
 fn status() -> Answer<()> {
@@ -334,10 +497,15 @@ fn main() -> ExitCode {
     cell_host::init();
     let mut args = std::env::args_os().skip(1);
     let command = args.next().unwrap_or_default();
+    if command == "tend" {
+        return cell_core::tend::keep(args);
+    }
     let args: Vec<_> = args.collect();
-    let words: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    let apps: Vec<PathBuf> = args.into_iter().map(|a| std::path::absolute(&a).unwrap_or_else(|_| a.into())).collect();
-    let serves = ["serve", "serve-apart", "serve-login", "open", "run"].iter().any(|c| command == *c);
+    let mut words: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let git = ["install", "update"].iter().any(|c| command == *c);
+    let yes = git && words.iter().position(|w| w == "--yes").map(|i| words.remove(i)).is_some();
+    let apps: Vec<PathBuf> = args.into_iter().filter(|_| !git).map(|a| std::path::absolute(&a).unwrap_or_else(|_| a.into())).collect();
+    let serves = git || ["serve", "serve-apart", "serve-login", "open", "run"].iter().any(|c| command == *c);
     if serves {
         serve::hold_signals();
     }
@@ -348,13 +516,15 @@ fn main() -> ExitCode {
         ("open", _) => open(apps),
         ("run", [app]) => serve::run(app),
         ("start", _) => start(&apps),
+        ("install", _) if words.len() == 1 => install(&words[0], yes),
+        ("update", _) if words.len() < 2 => update(words.first().map(String::as_str), yes),
         ("status", []) => status(),
         ("stop", []) => stop(),
         ("check", []) => data_folder().and_then(|data| cell_core::check(&data)),
         ("backup", _) => backup(&words),
         ("copies", [_]) => copies(&words[0]),
         ("restore", [_, _]) => restore(&words[0], &words[1]),
-        _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, status, stop, check, backup, copies <app>, or restore <app> <copy>".into()),
+        _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, install <address>, update [app], status, stop, check, backup, copies <app>, or restore <app> <copy>".into()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

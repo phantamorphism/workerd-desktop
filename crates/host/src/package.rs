@@ -38,7 +38,7 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
     if !app.kinds.is_empty() {
         return Err(format!("{} is an extension of Cell, so it can't run on its own", app.name));
     }
-    build::build(&app, dir, &out.join(BUILD), esbuild)?;
+    build::build(&app, dir, &out.join(BUILD), esbuild, None)?;
     build::copy_assets(&app, dir, |name| out.join(BUILD).join("assets").join(name))?;
     let mut programs = BTreeMap::new();
     for (name, s) in &mut app.services {
@@ -64,6 +64,7 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
         j.command[0] = format!("./{shipped}");
     }
     app.schema = None;
+    app.build = None;
     let icon = app.icon.take().map(|i| dir.join(i));
     if let Some(icon) = icon.as_ref().filter(|i| !i.is_file()) {
         return Err(format!("{FILE}, icon: there is no file {}", icon.display()));

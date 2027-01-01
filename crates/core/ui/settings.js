@@ -10,7 +10,7 @@ async function change(edit) {
   notice = null;
   // At once, so that another change on the heels of this one doesn't undo it.
   const s = now.settings = { ...now.settings, ...edit };
-  try { await invoke("change_settings", { place: s.place, resume: s.resume, saveLogs: s.saveLogs, logMegabytes: s.logMegabytes }); } catch (e) { notice = String(e); }
+  try { await invoke("change_settings", { place: s.place, resume: s.resume, saveLogs: s.saveLogs, updates: s.updates, logMegabytes: s.logMegabytes }); } catch (e) { notice = String(e); }
   await again();
 }
 
@@ -46,7 +46,8 @@ function column() {
     problem(notice),
     part("Apps", null,
       desktop && field("Where apps open", where, "A window that you move goes on opening where you put it."),
-      yesOrNo("resume", "Start the apps that were running when Cell opens")),
+      yesOrNo("resume", "Start the apps that were running when Cell opens"),
+      yesOrNo("updates", "Look once a day for new versions of apps from Git")),
     part("Storage", "Every app's Durable Objects, as SQLite files.",
       folder("storage", now.storage, bytes(now.storageBytes),
         button("Move", () => folderForm({

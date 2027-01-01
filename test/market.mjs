@@ -28,9 +28,9 @@ try {
   check("the examples are there from the start", await p.until("five", async () => (await cards()).join() === [C, T, F, N, S].join()) && await p.sees("Comes with Cell"), await cards());
   check("each with its own picture", await p.until("drawn", () => p.run(() => [...document.querySelectorAll(".ui-card ui-avatar")].filter((a) => a.shadowRoot.querySelector("img")?.naturalWidth === 1024).length === 5)));
   await p.click("Extensions");
-  check("extensions can be shown alone", (await cards()).join() === [T, S].join());
+  check("extensions can be shown alone", await p.until("extensions", async () => (await cards()).join() === [T, S].join()));
   await p.click("Apps");
-  check("and apps", (await cards()).join() === [C, F, N].join());
+  check("and apps", await p.until("apps", async () => (await cards()).join() === [C, F, N].join()));
   await p.click("All");
   await p.type("[type=search]", "vault rust");
   check("search looks at what they do", (await cards()).join() === N && await p.run(() => document.activeElement.type === "search"));

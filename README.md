@@ -16,6 +16,8 @@ cell hello.ts                         # one worker, with no app.json
 cell examples/notes --standalone      # by itself, without the manager
 cell status                           # what runs, also with the window closed
 cell stop                             # stops all of it
+cell install someone/app              # adds an app from a Git repository, and runs it
+cell update                           # new versions of the apps that came from Git
 cell backup --to <folder>             # keeps copies of the apps' data there
 ```
 
@@ -59,7 +61,7 @@ needs only Node, Rust and a C compiler.
 - **Several side by side:** `--data <folder>` gives one its own apps, data and port, for example for each
   worktree. `--name` is what its page is called. `cell status --data <folder>` and `stop` find it again.
 - **The address ends in a token.** Whoever has it can do all that you can in the manager: start programs, read
-  and change files. The browser keeps it and never sends it along to an app or another site. Nothing else
+  and change files, and install apps from Git with your sign-in there. The browser keeps it and never sends it along to an app or another site. Nothing else
   opens the manager, and it listens on your own computer only, unless `--listen` says otherwise.
 - **Each app has an address of its own,** such as `dev.example.chat.<name>.cell.localhost`, so an app's page can't
   reach the manager, or another app's cookies. Browsers take names under `localhost` for your own computer.
@@ -89,7 +91,7 @@ knock too. Native services have to be built for Linux to run there.
   they were, with their pages and connections.
 - **The sidebar folds** to a strip of app icons. Rest the mouse on one for its name. A green dot says
   that the app runs.
-- **The plus** adds an app: from the marketplace, from a folder, or a new one. One from a folder first says what it can
+- **The plus** adds an app: from the marketplace, from a folder, from Git, or a new one. One from a folder first says what it can
   reach, and then starts. If it asks for secrets, it starts when you press **Start**.
 - **An app's own settings** are behind the sliders at the top right: its workers, windows, secrets,
   storage and logs, and Restart, Stop and Remove.
@@ -116,6 +118,21 @@ it can reach before it's in.
 - **An extension brings its app along** when that isn't installed yet and a source has it.
 - **`description` and `icon`** in an `app.json` are what the marketplace shows, and the sidebar has the icon
   too. Without one, an app gets its first letter.
+
+## Apps from Git
+
+**Install from Git**, in the marketplace or as `cell install <address>`, gets an app from a repository that anyone can
+name by its address. A private one works with the sign-in that Git on this computer has already, and Cell keeps none of it.
+
+- **Nothing of it runs until you say so.** Cell shows first what the app can reach and which commands get it ready, such
+  as `npm ci`. Those run as you, outside of the sandbox.
+- **New versions** are looked for once a day, unless Settings says not to, and show as a button: in the marketplace and
+  on top of the app. The new version is made ready while the old one runs. If it can reach more, that needs another yes.
+- **If a new version doesn't start,** the old one comes back, with its data as it was.
+- **Cell keeps the clone,** in `git` in its data folder, and deletes it with the app. The app's data stays.
+
+For a repository to work this way it needs an `app.json`, a `build` in it if something has to run first, and a tag such as
+`v1.2.0` for each version. [docs/git.md](docs/git.md) has all of it.
 
 ## An app
 
@@ -590,13 +607,14 @@ window of yours, as `crates/manager` does.
 | `crates/manager` | The manager's window |
 | `crates/palette` | Finds Palette where npm put it, for the pages of the core and the shell |
 | `Dockerfile` | The core in a container |
+| `docs` | What a repository needs for Cell to install an app from it |
 | `packages/sdk` | The npm package: the command, and the types that workers import |
 | `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, an extension of Chat, Files, in a bucket, and Shared bucket, an extension of Cell |
 
 ```sh
 npm test                 # the library, against real workerd processes
 npm run test:ui          # the manager and the shell in real windows. Linux only, see test/ui.sh
-npm run test:web         # the manager in Chrome, several cores, and who gets in. No screen and no webview
+npm run test:web         # the manager in Chrome, apps from Git, several cores, and who gets in. No screen and no webview
 npm run test:docker      # two worktrees in two containers, in Chrome
 npm run test:package     # a published app, away from this repo. Linux only
 npm run test:npm         # the npm packages, installed in an empty project. Linux only

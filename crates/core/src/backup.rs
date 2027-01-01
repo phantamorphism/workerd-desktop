@@ -471,6 +471,7 @@ impl Core {
     /// Puts an app's data back to how it was when a copy was made. Until all of that is here and whole, nothing
     /// happens to the app. What it had until now becomes a copy as well.
     pub(crate) fn restore(&self, id: &str, by: &str, check: &str) -> Answer<Restored> {
+        let _hold = self.hold_still(id)?;
         let entry = self.registry.find(id)?;
         let backups = &self.backups;
         let to = self.place()?;
