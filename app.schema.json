@@ -488,6 +488,19 @@
           ]
         },
         {
+          "description": "What this app is in the middle of, for Cell to wait for before it stops the app: always `true`.",
+          "type": "object",
+          "properties": {
+            "busy": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "busy"
+          ]
+        },
+        {
           "description": "A plain value. Text arrives as a string, anything else as parsed JSON.",
           "type": "object",
           "properties": {

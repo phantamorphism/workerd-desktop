@@ -5,7 +5,7 @@ import { createHmac } from "node:crypto";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { buckets, check, finish, nodeApp, nodeSays, queues, site, sleep, temp } from "./lib.mjs";
+import { buckets, check, finish, nodeApp, nodeSays, queues, site, sleep, temp, until } from "./lib.mjs";
 
 const wrangler = process.env.WRANGLER ? [process.env.WRANGLER] : ["npx", "--yes", "wrangler@4.177.0"];
 const env = { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" };
@@ -106,6 +106,15 @@ try {
   const calls = await (await fetch(`${l.origin}/calls`)).json(), known = JSON.parse(readFileSync("test/loader/expected.json"));
   const unlike = Object.keys(known).filter((k) => !isDeepStrictEqual(calls[k], known[k]));
   check("and loads it the same there", unlike.length === 0, unlike.map((k) => `${k} is ${JSON.stringify(calls[k])}`).join("\n"));
+
+  // Nobody there asks an app what it's in the middle of.
+  const busy = make("busy", "test/busy"), bz = await dev(busy, 8821, "dev-example-busy.jsonc");
+  stops.push(bz.stop);
+  // Wrangler starts the two workers in any order.
+  await until(async () => (await fetch(bz.origin + "/stopping").then((r) => r.text())) === "false");
+  const begun = [];
+  for (const path of ["/begin", "/say?what=x", "/stopping", "/end", "/write?ms=10"]) begun.push(await (await fetch(bz.origin + path)).json());
+  check("one that says what it's busy with goes on as usual there", deploys(busy) && isDeepStrictEqual(begun, [true, null, false, null, "written"]), JSON.stringify(begun));
 
   const job = make("job", "test/job");
   check("it says that jobs don't run there", job.said.includes("create() and get() throw"));

@@ -236,6 +236,15 @@ in the house without getting everything there.
 site can't be read in the worker, in the log, in an answer's headers or at any other site; an app gets only what another one
 offers to all, and a switch ends that at once; and someone who adds an app sees all of it first.
 
+## 26. An app that's busy
+
+An app says what it's in the middle of, and Cell waits for that before it stops the app, for whatever reason it does.
+
+**Works when** an app that says nothing stops as fast as before; whoever stops one sees what it waits for, in the window and in a
+terminal, and can go ahead or let it go on; what goes on can begin new work again; one that hangs, lies or crashes holds
+Cell up for no longer than it said it would; and a signal, a shutdown and a crash of Cell wait for nothing and leave
+nothing behind. On a Mac, Quit from the menu and the Dock hasn't been tried yet.
+
 ## Next
 
 - **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.

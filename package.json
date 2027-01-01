@@ -1,6 +1,6 @@
 {
   "name": "cell",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "private": true,
   "type": "module",
   "bin": {
@@ -16,9 +16,9 @@
     "cloudflare": "node scripts/cloudflare.mjs",
     "npm": "node scripts/npm.mjs",
     "build": "node scripts/prepare.mjs && cargo build --workspace --bins --examples",
-    "test": "npm run build && cargo test --workspace && node test/config.mjs && node test/cli.mjs && node test/bundle.mjs && tsc -p . && node test/host.mjs && node test/hold.mjs && node test/clock.mjs && node test/queues.mjs && node test/jobs.mjs && node test/loader.mjs && node test/names.mjs",
-    "test:ui": "npm run build && test/ui.sh test/manager.mjs && test/ui.sh test/inside.mjs && test/ui.sh test/shell.mjs && test/ui.sh test/open.mjs && test/ui.sh test/windows.mjs && test/ui.sh test/extensions.mjs && test/ui.sh test/market.mjs && test/ui.sh test/files.mjs && test/ui.sh test/kinds.mjs && test/ui.sh test/display-window.mjs && test/ui.sh test/frames.mjs",
-    "test:web": "cargo build -p cell-core -p notes-vault && node test/git.mjs && node test/gitweb.mjs && node test/gitmarket.mjs && node test/secret.mjs && node test/brings.mjs && node test/reach.mjs && node test/web.mjs && node test/platform.mjs && node test/takeover.mjs && node test/backup.mjs && node test/bucket-backup.mjs && node test/backup-page.mjs && node test/display.mjs",
+    "test": "npm run build && cargo test --workspace && node test/config.mjs && node test/cli.mjs && node test/bundle.mjs && tsc -p . && node test/host.mjs && node test/hold.mjs && node test/clock.mjs && node test/queues.mjs && node test/jobs.mjs && node test/loader.mjs && node test/names.mjs && node test/busy.mjs",
+    "test:ui": "npm run build && test/ui.sh test/manager.mjs && test/ui.sh test/inside.mjs && test/ui.sh test/shell.mjs && test/ui.sh test/busy-window.mjs && test/ui.sh test/open.mjs && test/ui.sh test/windows.mjs && test/ui.sh test/extensions.mjs && test/ui.sh test/market.mjs && test/ui.sh test/files.mjs && test/ui.sh test/kinds.mjs && test/ui.sh test/display-window.mjs && test/ui.sh test/frames.mjs",
+    "test:web": "cargo build -p cell-core -p notes-vault && node test/git.mjs && node test/gitweb.mjs && node test/gitmarket.mjs && node test/secret.mjs && node test/brings.mjs && node test/reach.mjs && node test/web.mjs && node test/platform.mjs && node test/takeover.mjs && node test/backup.mjs && node test/bucket-backup.mjs && node test/backup-page.mjs && node test/display.mjs && node test/busy-page.mjs",
     "test:docker": "node test/docker.mjs",
     "test:package": "npm run build && test/ui.sh test/package.mjs",
     "test:npm": "npm run npm && test/ui.sh test/npm.mjs",

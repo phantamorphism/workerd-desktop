@@ -1,0 +1,14 @@
+{
+  "id": "dev.example.busy",
+  "name": "Busy",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "src/web.js",
+      "objects": { "Desk": {} },
+      "bindings": { "BUSY": { "busy": true }, "DESK": { "object": "Desk" } }
+    }
+  },
+  "windows": { "main": {} },
+  "access": "local"
+}

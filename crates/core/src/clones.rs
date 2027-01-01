@@ -17,7 +17,7 @@ use cell_backup::Why;
 use cell_host::config::{self, Access, Container, FILE, Network};
 use cell_host::sites::covered;
 use cell_host::tend::{Cancel, Errand};
-use cell_host::{App, Host, STOPPED, Start, secrets};
+use cell_host::{App, Host, STOPPED, Start, StopsFor, secrets};
 use crate::apps;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -91,6 +91,8 @@ struct Job {
     runs: bool,
     since: Instant,
     stage: Option<Stage>,
+    /// The app that it updates.
+    of: Option<String>,
 }
 
 pub struct Clones {
@@ -421,15 +423,18 @@ impl Clones {
     }
 
     /// Ends what's under way by this name, and takes away what it got.
-    pub fn drop_job(&self, name: &str) {
+    /// Gives back the app that it was for, if it was an update.
+    pub fn drop_job(&self, name: &str) -> Option<String> {
         let mut jobs = self.jobs.lock().unwrap();
-        let Some(job) = jobs.get(name) else { return };
+        let job = jobs.get(name)?;
         job.cancel.cancel();
+        let of = job.of.clone();
         // One that runs still takes its own things away.
         if !job.runs && let Some(Job { stage: Some(stage), .. }) = jobs.remove(name) {
             drop(jobs);
             let _ = remove(&stage.clone);
         }
+        of
     }
 
     /// Does something that takes a while and can be cancelled by this name.
@@ -444,7 +449,7 @@ impl Clones {
                 }
                 job => job.and_then(|j| j.stage),
             };
-            jobs.insert(name.to_owned(), Job { cancel: cancel.clone(), runs: true, since: Instant::now(), stage: None });
+            jobs.insert(name.to_owned(), Job { cancel: cancel.clone(), runs: true, since: Instant::now(), stage: None, of: stage.as_ref().and_then(|s: &Stage| s.of.clone()) });
             (cancel, stage)
         };
         let done = what(&cancel, stage).and_then(|(said, stage)| match cancel.check() {
@@ -458,7 +463,7 @@ impl Clones {
         jobs.remove(name);
         let (said, stage) = done?;
         if stage.is_some() {
-            jobs.insert(name.to_owned(), Job { cancel: Arc::default(), runs: false, since: Instant::now(), stage });
+            jobs.insert(name.to_owned(), Job { cancel: Arc::default(), runs: false, since: Instant::now(), of: None, stage });
         }
         Ok(said)
     }
@@ -742,9 +747,14 @@ impl Core {
             return Ok(());
         }
         let home = self.clones.settle(stage, id)?;
-        let ready = app_folder(&home, origin.folder.as_deref().unwrap_or_default()).and_then(|dir| self.make(job, &home, &dir, cancel).and_then(|()| self.back_up_first(job, id, &copies, cancel)).map(|()| dir));
-        let dir = match ready {
-            Ok(dir) => dir,
+        let made = app_folder(&home, origin.folder.as_deref().unwrap_or_default()).and_then(|dir| self.make(job, &home, &dir, cancel).map(|()| dir));
+        // Only now that the new one is ready, it waits for what the old one is in the middle of.
+        let ready = made.and_then(|dir| {
+            let still = self.settle(std::slice::from_ref(&entry), StopsFor::Update)?;
+            self.back_up_first(job, id, &copies, cancel).map(|()| (dir, still))
+        });
+        let (dir, _still) = match ready {
+            Ok(ready) => ready,
             Err(e) => {
                 clear(&home);
                 return Err(e);
@@ -873,6 +883,7 @@ impl Core {
         let entry = self.registry.find(id)?;
         let busy = format!("{} is being updated. Try again when that's done.", entry.name);
         let _holds = (self.clones.hold(format!("app {id}"), &busy)?, self.clones.hold(format!("start {id}"), &busy)?);
+        let _ready = self.settle(std::slice::from_ref(&entry), StopsFor::Remove)?;
         self.forget_outside(id)?;
         self.host().stop(id);
         if App::load(&entry.dir).is_ok_and(|a| a.has_containers()) {
