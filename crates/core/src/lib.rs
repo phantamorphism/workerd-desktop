@@ -15,12 +15,12 @@ mod logs;
 mod market;
 mod markets;
 mod moved;
+mod needs;
 mod outside;
 pub mod programs;
 pub mod serve;
 mod settings;
 mod template;
-pub mod versions;
 mod web;
 
 use std::collections::{BTreeMap, HashSet};
@@ -38,6 +38,7 @@ use cell_host::{App, Host, Status, Tools};
 use serde::{Deserialize, Serialize};
 
 pub use access::Access;
+pub use cell_host::versions;
 pub use apps::{already, plain};
 pub use cell_host::data_folder;
 use cell_host::home;

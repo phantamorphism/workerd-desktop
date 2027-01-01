@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::clones::Origin;
+use crate::needs::Waits;
 use crate::display::Display;
 use crate::programs::{Needed, needs};
 use crate::{Answer, replace};
@@ -213,6 +214,8 @@ pub struct Listed {
     /// For one from Git: its version, and a newer one if there is one.
     at: Option<String>,
     newer: Option<String>,
+    /// Which one is out that only a newer Cell can run, in words.
+    waits: Option<String>,
     /// Whether its maker says that the newer one may ask something of whoever updates.
     large: bool,
     /// The programs that it can't start without and that aren't here.
@@ -230,9 +233,10 @@ impl Listed {
         }
         let (at, newer) = entry.git.as_ref().map_or((None, None), |g| (Some(g.at.label()), g.newer.as_ref().map(crate::git::At::label)));
         let large = entry.git.as_ref().is_some_and(|g| g.newer.as_ref().and_then(crate::git::At::version).zip(g.at.version()).is_some_and(|(to, from)| to.is_large(&from)));
+        let waits = entry.git.as_ref().and_then(|g| g.waits.as_ref()).filter(|w| w.still()).map(Waits::say);
         // What an app says nothing about may not be needed at once.
         let needs = app.as_ref().map(|a| needs(a, &entry.dir).into_iter().filter(|n| n.sure).collect()).unwrap_or_default();
-        Self { status, at, newer, large, needs, installed: cell_host::programs::installed(&entry.id), links: app.map(Links::of).unwrap_or_default(), entry }
+        Self { status, at, newer, waits, large, needs, installed: cell_host::programs::installed(&entry.id), links: app.map(Links::of).unwrap_or_default(), entry }
     }
 }
 

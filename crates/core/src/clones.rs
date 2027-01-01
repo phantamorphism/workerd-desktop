@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 
 use crate::apps::{Entry, Found, look, plain};
 use crate::git::{self, Address, At, Follows, apps_in, changed, inside};
+use crate::needs::{Waits, is_ahead};
 use crate::programs::{can, get, words};
 use crate::{Answer, Core, settings};
 
@@ -47,6 +48,9 @@ pub struct Origin {
     /// A newer one, from the last look.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newer: Option<At>,
+    /// One that's newer still, and for a newer Cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Waits>,
     /// When that look was, in milliseconds since 1970.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<i64>,
@@ -160,6 +164,8 @@ pub struct Got {
     follows: Follows,
     apps: Vec<Offer>,
     broken: Vec<String>,
+    /// Why this isn't the newest version, if it isn't.
+    waits: Option<String>,
 }
 
 /// What an update would change.
@@ -500,7 +506,20 @@ impl Core {
             had.into_iter().for_each(|s| drop(remove(&s.clone)));
             let refs = git::refs(&address.url, cancel)?;
             let (follows, folder) = refs.asked(&address)?;
-            let (clone, at) = self.clones.fetch(&address.url, &refs.now(&follows)?, cancel)?;
+            let (mut clone, mut at) = self.clones.fetch(&address.url, &refs.now(&follows)?, cancel)?;
+            let mut waits = None;
+            if app_folder(&clone, folder.as_deref().unwrap_or_default()).is_ok_and(|dir| is_ahead(&dir)) {
+                let older = self.newest_for_this(&address.url, &refs, &follows, None, folder.as_deref(), cancel).and_then(|(older, newer)| {
+                    Ok(older.map(|older| self.clones.fetch(&address.url, &older, cancel)).transpose()?.zip(newer))
+                });
+                // Without an older one that runs here, this one says what it needs.
+                if !matches!(older, Ok(None)) {
+                    let _ = remove(&clone);
+                }
+                if let Some(((its, older), newer)) = older? {
+                    (clone, at, waits) = (its, older, Some(newer.say()));
+                }
+            }
             let mut stage = Stage { clone, address: address.url.clone(), follows, at, of: None, shown: Vec::new() };
             let mut got = || -> Answer<Got> {
                 let folders = match &folder {
@@ -519,10 +538,13 @@ impl Core {
                 }
                 stage.shown = apps.iter().flat_map(Offer::steps).collect();
                 if apps.is_empty() {
-                    let why = if broken.is_empty() { format!("It has no {FILE}, at its top or in a folder near it.") } else { broken.join("\n") };
-                    return Err(format!("There's no app for Cell in {}. {why}", address.name()));
+                    return Err(if broken.is_empty() {
+                        format!("There's no app for Cell in {}. It has no {FILE}, at its top or in a folder near it.", address.name())
+                    } else {
+                        format!("There's no app in {} that this Cell can use. {}", address.name(), broken.join("\n"))
+                    });
                 }
-                Ok(Got { name: address.name().to_owned(), address: stage.address.clone(), at: stage.at.label(), follows: stage.follows.clone(), apps, broken })
+                Ok(Got { name: address.name().to_owned(), address: stage.address.clone(), at: stage.at.label(), follows: stage.follows.clone(), apps, broken, waits: waits.clone() })
             };
             match got() {
                 Ok(got) => Ok((got, Some(stage))),
@@ -608,7 +630,7 @@ impl Core {
                 folder: Some(folder.to_owned()).filter(|f| !f.is_empty()),
                 follows: stage.follows.clone(),
                 at: stage.at.clone(),
-                newer: None, checked: Some(now()), problem: None, before: None,
+                newer: None, waits: None, checked: Some(now()), problem: None, before: None,
                 made: changed(&home, &stage.at.commit).unwrap_or_default(), others: Map::new(),
             };
             self.registry.add(&dir, Some(origin))
@@ -632,11 +654,9 @@ impl Core {
         let (entry, origin) = self.origin(id)?;
         self.clones.work(job, |cancel, had| {
             had.into_iter().for_each(|s| drop(remove(&s.clone)));
-            let newer = git::refs(&origin.address, cancel)?.newer(&origin.follows, &origin.at)?;
-            let Some(newer) = newer else {
-                self.saw(id, &origin.at, None, Ok(()));
-                return Ok((None, None));
-            };
+            let found = self.newer(&origin, cancel)?;
+            self.saw(id, &origin.at, Ok(found.clone()));
+            let Some(newer) = found.0 else { return Ok((None, None)) };
             let (clone, at) = self.clones.fetch(&origin.address, &newer, cancel)?;
             let mut stage = Stage { clone, address: origin.address.clone(), follows: origin.follows.clone(), at, of: Some(id.to_owned()), shown: Vec::new() };
             match self.change(&entry, &origin, &stage) {
@@ -895,12 +915,18 @@ impl Core {
     }
 
     /// Notes how a look for a new version went.
-    fn saw(&self, id: &str, had: &At, newer: Option<At>, went: Answer<()>) {
+    /// What there is for an app that came from there: the next version, and one that waits for a newer Cell.
+    fn newer(&self, origin: &Origin, cancel: &Cancel) -> Answer<(Option<At>, Option<Waits>)> {
+        let refs = git::refs(&origin.address, cancel)?;
+        self.newest_for_this(&origin.address, &refs, &origin.follows, Some(&origin.at), origin.folder.as_deref(), cancel)
+    }
+
+    fn saw(&self, id: &str, had: &At, found: Answer<(Option<At>, Option<Waits>)>) {
         let _ = self.registry.edit(id, |e| {
             // It may have been updated meanwhile.
             let Some(g) = e.git.as_mut().filter(|g| g.at == *had) else { return };
-            match &went {
-                Ok(()) => (g.newer, g.checked, g.problem) = (newer.clone(), Some(now()), None),
+            match &found {
+                Ok((newer, waits)) => (g.newer, g.waits, g.checked, g.problem) = (newer.clone(), waits.clone(), Some(now()), None),
                 Err(e) => g.problem = Some(format!("The last look for a new version didn't work. {e}")),
             }
         });
@@ -916,10 +942,7 @@ impl Core {
         thread::scope(|scope| {
             for (entry, origin) in entries.iter().filter_map(|e| Some((e, e.git.as_ref()?))) {
                 self.clones.tried.lock().unwrap().insert(entry.id.clone(), Instant::now());
-                scope.spawn(move || match git::refs(&origin.address, &Cancel::default()).and_then(|r| r.newer(&origin.follows, &origin.at)) {
-                    Ok(newer) => self.saw(&entry.id, &origin.at, newer, Ok(())),
-                    Err(e) => self.saw(&entry.id, &origin.at, None, Err(e)),
-                });
+                scope.spawn(move || self.saw(&entry.id, &origin.at, self.newer(origin, &Cancel::default())));
             }
         });
         self.events.tell("apps", ());
@@ -934,7 +957,7 @@ impl Core {
         let due: Vec<_> = {
             let tried = self.clones.tried.lock().unwrap();
             let waited = |e: &Entry| tried.get(&e.id).is_none_or(|t| t.elapsed() > HOUR);
-            self.registry.all().into_iter().filter(|e| waited(e) && e.git.as_ref().is_some_and(|g| g.follows_on() && g.checked.is_none_or(|c| now() - c > day))).collect()
+            self.registry.all().into_iter().filter(|e| waited(e) && e.git.as_ref().is_some_and(|g| g.follows_on() && (g.checked.is_none_or(|c| now() - c > day) || g.waits.as_ref().is_some_and(|w| !w.still())))).collect()
         };
         if !due.is_empty() {
             self.check(&due);

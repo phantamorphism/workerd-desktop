@@ -139,6 +139,7 @@ function choose(got, x, job, does) {
   const open = () => { no(); close(); return does.open(here.id); }, one = here ? `${here.name} is here already` : `Install ${x.name}?`;
   show(got.apps.length > 1 ? `Install from ${got.name}` : one, { no, submit: here ? open : () => install(x, job, does, comes.chosen()) }, several,
     h("div", { class: "what" }, art.draw(x), h("div", {}, h("b", {}, x.name), h("small", {}, `${got.at} · ${shortly(got.address)}`))),
+    got.waits && h("p", { class: "ui-soft" }, `This is the newest version that runs here. ${got.waits}`),
     x.description && h("p", {}, x.description),
     // What it would take to install says nothing about the one that's here.
     here ? h("p", {}, `You have it ${here.git ? `from ${shortly(here.git.address)}` : `from the folder ${here.dir}`}. There's nothing to install, and nothing that you have to remove.`) : [
@@ -220,8 +221,9 @@ export function shelf(does) {
     h("div", { class: "rows" }, mine.map((a) => h("div", { class: "row mine", "data-mine": a.id },
       art.draw(a),
       h("div", {}, h("b", {}, a.name), h("small", {}, `${a.at} · ${shortly(a.git.address)}${a.git.folder ? `, ${a.git.folder}` : ""}`),
-        a.git.problem && h("details", { class: "ui-bad" }, h("summary", {}, a.git.problem.split("\n")[0]), h("pre", { class: "ui-code" }, a.git.problem.split("\n").slice(1).join("\n").trim()))),
-      updateButton(a, does) ?? h("small", {}, a.git.follows.tag ? "Stays at this version" : a.git.checked ? "Up to date" : ""),
+        a.git.problem && h("details", { class: "ui-bad" }, h("summary", {}, a.git.problem.split("\n")[0]), h("pre", { class: "ui-code" }, a.git.problem.split("\n").slice(1).join("\n").trim())),
+        a.waits && h("small", { class: "waits" }, a.waits)),
+      updateButton(a, does) ?? h("small", {}, a.git.follows.tag ? "Stays at this version" : a.waits ? "Newest that runs here" : a.git.checked ? "Up to date" : ""),
       button("Open", () => does.open(a.id), { "aria-label": `Open ${a.name}` })))));
 }
 
