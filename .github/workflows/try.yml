@@ -29,4 +29,9 @@ jobs:
           # Held back, as a browser's download would be.
           mkdir held && cp "$at" held/tool && xattr -w com.apple.quarantine "0083;00000000;Safari;" held/tool
           echo '{"id":"dev.test.held","name":"Held","compatibilityDate":"2026-12-01","workers":{"web":{"main":"a.js"}},"services":{"s":{"command":["tool","{socket}"]}},"programs":{"tool":[{"file":"tool"}]}}' > held/app.json
-          target/debug/cell-core get held --yes; test $? = 1
+          target/debug/cell-core get held --yes && exit 1
+          # A real command, with a short PATH as an app from the Dock has.
+          mkdir brewed && sed 's/dev.test.held/dev.test.brewed/; s/Held/Brewed/; s/"tool"/"versitygw"/g; s/{"file":"versitygw"}/{"run":"brew install versitygw"}/' held/app.json > brewed/app.json && cat brewed/app.json
+          export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          target/debug/cell-core get brewed --yes
+          target/debug/cell-core get brewed

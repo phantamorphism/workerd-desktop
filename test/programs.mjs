@@ -142,7 +142,7 @@ try {
   r = await get(folder("asks", [{ run: "read word < /dev/tty || read word || echo 'a password is required'; test -n \"$word\"" }]));
   check("one that asks for a password gets none, and the message says what to do", /administrator's password/.test(r.error), r.error);
   r = await get(folder("brewed", [{ run: "brew install cell-test-tool" }]));
-  check("one for Homebrew, where that isn't", existsSync("/opt/homebrew") || /needs Homebrew, which isn't on this computer/.test(r.error), r.error);
+  check("one for Homebrew, where that isn't", ["/opt/homebrew/bin/brew", "/usr/local/bin/brew", "/home/linuxbrew/.linuxbrew/bin/brew"].some((f) => existsSync(f)) || /needs Homebrew, which isn't on this computer/.test(r.error), r.error);
   r = await get(folder("idle", [{ run: "true" }]));
   check("one that installs nothing", /still no cell-test-tool/.test(r.error), r.error);
   const brew = folder("brew", [{ run: "no-such-installer install it" }, { on: "windows", ...one }]);

@@ -1,10 +1,10 @@
 // A service that wasn't written for Cell: how it's started, what it's told, and that it never outlives the app.
 import { execFileSync, spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { alive, check, finish, gone, host, sleep, temp, tree, until } from "./lib.mjs";
 
-const S = "dev.example.server", state = join(temp, "state"), data = join(state, S, "services/it");
+const S = "dev.example.server", state = join(realpathSync(temp), "state"), data = join(state, S, "services/it");
 process.env.PRIVATE_THING = "x";
 /** The fixture, with changes. */
 const app = (name, change = () => {}) => {
