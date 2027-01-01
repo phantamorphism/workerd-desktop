@@ -24,7 +24,7 @@ try {
   await p.sees("Update Cell?");
   await sleep(300);
   shot("update-ask");
-  await p.click("css:dialog button.main");
+  await p.click("css:dialog .ui-main");
   check("the old window goes, with its core", await gone([was, ...all]));
   await p.leave();
   const now = await until(async () => { const pid = await windowPid(); return pid !== was && pid; });

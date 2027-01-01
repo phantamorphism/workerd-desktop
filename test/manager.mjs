@@ -33,7 +33,7 @@ writeFileSync(join(probe, "src/web.js"), `export default { async fetch(req) {
   })()</script>\`, { headers: { "content-type": "text/html" } });
 } };`);
 
-const look = async (p, dir) => { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); };
+const look = async (p, dir) => { await p.click("Add app"); await p.fill("dialog .pick input", dir); await p.click("Add"); };
 const add = async (p, dir) => { await look(p, dir); await p.click("Add and start"); };
 const pidOf = (root, id) => tree(root).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
 const root = () => corePid(env.CELL_DATA);
@@ -42,6 +42,7 @@ let p;
 try {
   p = await launch(manager, [], env);
   check("it opens with nothing in it", await p.sees("No apps yet"));
+  check("in Palette's look and letters", await p.until("letters", () => p.run(() => customElements.get("ui-shell") && [...document.fonts].filter((f) => f.status === "loaded").length >= 2)));
   await look(p, join(temp, "nowhere"));
   check("a wrong folder is explained", await p.sees("nowhere: No such file"));
   await p.click("Cancel");
@@ -68,7 +69,7 @@ try {
   }));
   // Also in a box that is far too narrow for it.
   check("a size stays on one line", await p.run(() => {
-    const cell = document.querySelectorAll("td.num")[1], range = document.createRange();
+    const cell = document.querySelectorAll("td.ui-number")[1], range = document.createRange();
     const lines = () => { range.selectNodeContents(cell); return new Set([...range.getClientRects()].map((r) => r.top)).size; };
     const inTable = lines();
     cell.style.cssText = "display:block;width:10px";
@@ -79,7 +80,7 @@ try {
   // A second app, added while the first runs.
   await look(p, notes);
   await p.sees("It asks for secrets");
-  await p.click("css:dialog button.main");
+  await p.click("css:dialog .ui-main");
   check("one that asks for secrets doesn't start before it has them", await p.sees("AUTHOR") && await p.run(() => document.querySelector("#head").innerText.includes("Stopped")));
   check("a secret starts out unset", await p.sees("Not set"));
   await p.fill("[data-key='secret/AUTHOR']", "Ada");
@@ -105,6 +106,8 @@ try {
   await p.sees("Durable Object classes");
   shot("workers");
   await p.click("Add binding to unbound");
+  await p.css("[data-key='unbound/b/NEW/name']");
+  check("a new binding isn't a change until something is filled in", await p.run(() => !document.querySelector(".save")));
   await p.fill("[data-key='unbound/b/NEW/name']", "GREETING");
   await p.fill("[data-key='unbound/b/GREETING/to']", "hello");
   check("an edit isn't saved by itself", !readFileSync(join(notes, "app.json"), "utf8").includes("GREETING"));
@@ -116,27 +119,32 @@ try {
   const kind = "unbound/b/GREETING/kind";
   await p.click(`css:.choose[data-key='${kind}']`);
   check("each kind of binding says what it is", await p.run(() => {
-    const all = [...document.querySelectorAll(".choices:popover-open [role=option]")];
+    const all = [...document.querySelectorAll(".choices:popover-open [data-value]")];
     return all.length === 13 && all.every((o) => o.querySelector("small").textContent.length > 20);
   }) && await focused() === "Value");
   shot("kinds");
   const all = () => p.run(() => {
     const list = document.querySelector(".choices:popover-open"), r = list.getBoundingClientRect();
-    return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && list.scrollWidth <= list.clientWidth && [...list.children].every((o) => o.scrollWidth <= o.clientWidth);
+    return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && list.scrollWidth <= list.clientWidth && [...list.querySelectorAll("button")].every((o) => o.scrollWidth <= o.clientWidth);
   });
   check("the list fits in the window", await all());
   const [manager_, size] = [await windowNamed("Cell"), x("getwindowgeometry", "--shell", await windowNamed("Cell"))];
   x("windowsize", manager_, "760", "480"); await sleep(500);
-  check("and in the smallest one", await all() && await p.run(() => innerWidth <= 760 && innerHeight <= 480));
+  check("it closes when the window gets another size", await lists() === 0);
+  await p.click(`css:.choose[data-key='${kind}']`);
+  check("every tab is in sight there", await p.run(() => [...document.querySelectorAll("#tabs button")].every((b) => b.getBoundingClientRect().right < innerWidth - 8)));
+  check("and fits in the smallest one", await all() && await p.run(() => innerWidth <= 760 && innerHeight <= 480));
   shot("kinds-small");
   x("windowsize", manager_, size.match(/WIDTH=(\d+)/)[1], size.match(/HEIGHT=(\d+)/)[1]); await sleep(500);
   x("windowactivate", manager_); await sleep(300);
+  await p.click(`css:.choose[data-key='${kind}']`);
   await keys("Home"); const top = await focused();
   await keys("Down", "Down"); const third = await focused();
   await keys("b"); const typed = await focused();
   check("the keyboard goes through it", top === "Durable Object" && third === "Service" && typed === "Bucket", `${top}, ${third}, ${typed}`);
   await keys("Escape");
   check("Escape closes it and changes nothing", await lists() === 0 && await focused() === kind && await p.run((k) => document.querySelector(`[data-key='${k}']`).textContent, kind) === "Value");
+  await sleep(700); // until the letter from before is forgotten
   await keys("Down", "s", "e", "c", "Return");
   check("a kind can be chosen without the mouse", await lists() === 0 && await focused() === kind && await p.run((k) => document.querySelector(`[data-key='${k}']`).textContent, kind) === "Secret");
   // The field before it is left by the same click that opens the list, and that draws the page again.
@@ -153,7 +161,7 @@ try {
   shot("mistake");
   await p.fill("[data-key='web/main']", "src/web.ts");
   await p.fill("[data-key='web/name']", "site");
-  await p.until("ready", async () => p.run(() => !document.querySelector(".save .main")?.disabled));
+  await p.until("ready", async () => p.run(() => !document.querySelector(".save .ui-main")?.disabled));
   await p.click("Save and restart");
   await p.until("saved", async () => json(notes).workers.site !== undefined);
   const a = json(notes);
@@ -171,7 +179,7 @@ try {
   await p.click("Discard");
   await p.until("discarded", async () => p.run(() => !document.querySelector(".save")));
   await p.run(() => { const t = document.querySelector("textarea"); t.value = t.value.replace('"hello"', '"hi"'); t.dispatchEvent(new Event("input")); });
-  await p.until("ready", async () => p.run(() => document.querySelector(".save .main")?.disabled === false));
+  await p.until("ready", async () => p.run(() => document.querySelector(".save .ui-main")?.disabled === false));
   const other = json(notes);
   other.name = "Notes from elsewhere";
   writeFileSync(join(notes, "app.json"), JSON.stringify(other));
@@ -182,7 +190,7 @@ try {
   // A new app, and one that tries to reach the manager.
   await p.click("Add app");
   await p.click("New app");
-  await p.fill("dialog label:first-of-type input", "My First App");
+  await p.fill("dialog ui-field:not(.pick) input", "My First App");
   await p.fill("dialog .pick input", temp);
   await p.click("Create");
   check("a new app is made", await p.sees("My First App") && existsSync(join(temp, "my-first-app/src/web.js")));
@@ -210,7 +218,7 @@ try {
   check("the one that was stopped doesn't", await p.sees("isn't running"));
   await p.tab();
   await p.click("Remove");
-  await p.click("css:dialog button.main");
+  await p.click("css:dialog .ui-main");
   check("removing an app leaves its folder", await p.until("removed", async () => !(await p.text()).includes("Probe")) && existsSync(join(probe, "app.json")));
   await p.quit("Cell");
 } catch (e) {

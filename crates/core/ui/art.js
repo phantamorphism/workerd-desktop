@@ -13,18 +13,13 @@ export async function load(apps, again = false) {
   }));
 }
 
-export function draw(x) {
-  const url = x.icon && pictures.get(x.dir);
-  if (url) return h("img", { class: "art", src: url, alt: "" });
-  const letter = h("span", { class: "art", "aria-hidden": true }, [...x.name.trim()][0]?.toUpperCase() ?? "?");
-  letter.style.setProperty("--hue", [...x.id].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 360, 7));
-  return letter;
-}
+const picture = (x) => (x.icon && pictures.get(x.dir)) || null;
+export const draw = (x) => h("ui-avatar", { name: x.name, kind: "app", src: picture(x) });
 
 const drawn = new Map();
 /** The same element each time for one place on the page, since a new picture blinks when it's drawn. */
 export function keep(place, x) {
-  const key = `${place}/${x.id}`, looks = JSON.stringify([x.name, x.icon && pictures.get(x.dir)]);
+  const key = `${place}/${x.id}`, looks = JSON.stringify([x.name, picture(x)]);
   if (drawn.get(key)?.looks !== looks) drawn.set(key, { looks, element: draw(x) });
   return drawn.get(key).element;
 }

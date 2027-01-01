@@ -1,5 +1,6 @@
 // How the page reaches Cell in a browser: over HTTP, with the token that came with its address. Each app
 // shows in a frame here, where the desktop window has a webview. A frame stays as it is while others show.
+import { h } from "./palette/palette.js";
 
 const KEY = "token";
 
@@ -20,25 +21,19 @@ async function call(command, args = {}) {
 }
 
 /** In place of everything else, since nothing works without Cell. */
-function instead(title, text, ...more) {
-  const box = document.createElement("div"), h2 = document.createElement("h2"), p = document.createElement("p");
-  box.className = "instead";
-  h2.textContent = title;
-  p.textContent = text;
-  box.append(h2, p, ...more);
-  document.body.replaceChildren(box);
-}
+const instead = (title, text, ...more) => document.body.replaceChildren(h("main", { class: "ui-empty instead" }, h("h1", { class: "ui-head" }, title), h("p", {}, text), more));
 
 function signIn() {
-  const input = document.createElement("input"), form = document.createElement("form");
-  Object.assign(input, { type: "password", placeholder: "http://cell.localhost:4400/#…", ariaLabel: "Address" });
-  form.append(input);
-  form.onsubmit = (e) => {
+  const input = h("input", { class: "ui-input", type: "password", placeholder: "http://cell.localhost:4400/#…", "aria-label": "Address", autocomplete: "off", autofocus: true });
+  const onsubmit = (e) => {
     e.preventDefault();
     localStorage.setItem(KEY, input.value.trim().split("#").at(-1));
     location.reload();
   };
-  instead("Open Cell with its whole address", "It ends in a # and a long code. The command cell status shows it.", form);
+  instead("Open Cell with its whole address", ["It ends in a # and a long code. The command ", h("code", { class: "ui-mono" }, "cell status"), " shows it."], h("form", { onsubmit }, input, h("button", { class: "ui-button ui-main" }, "Open")));
+  input.focus();
+  // The whole address, pasted over this one, is the same page to a browser.
+  addEventListener("hashchange", () => location.reload());
 }
 
 let gone = false, build = null;
@@ -51,8 +46,7 @@ function lost() {
 
 // --- Windows, as frames ---
 
-const frames = document.createElement("div");
-frames.id = "frames";
+const frames = h("div", { id: "frames" });
 /** Each app's open windows, by id and then by name. */
 const open = new Map();
 
@@ -94,15 +88,16 @@ const own = {
     if (!w) return;
     w.frame?.classList.remove("away");
     if (!w.frame) {
-      w.frame = document.createElement("iframe");
-      w.frame.title = w.title;
+      w.frame = h("iframe", { title: w.title });
       // All but leading this page somewhere else.
       w.frame.sandbox = "allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-pointer-lock";
       w.frame.allow = "clipboard-read; clipboard-write; fullscreen";
       w.frame.src = await address(which[0], w.path);
       frames.append(w.frame);
     }
-    Object.assign(frames.style, { left: `${margins.left}px`, top: `${margins.top}px`, right: `${margins.right}px`, bottom: `${margins.bottom}px` });
+    // The margins count from the edges of the page, and the frames lie in the sheet.
+    const sheet = frames.parentNode.getBoundingClientRect();
+    Object.assign(frames.style, { left: `${margins.left - sheet.left}px`, top: `${margins.top - sheet.top}px`, right: `${margins.right - innerWidth + sheet.right}px`, bottom: `${margins.bottom - innerHeight + sheet.bottom}px` });
     if (focus) w.frame.focus();
   },
 };
@@ -145,7 +140,7 @@ export function connect() {
     localStorage.setItem(KEY, location.hash.slice(1));
     history.replaceState(null, "", location.pathname);
   }
-  document.body.append(frames);
+  document.getElementById("sheet").append(frames);
   watch();
   return { invoke, listen };
 }

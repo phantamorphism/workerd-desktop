@@ -1,6 +1,6 @@
 // The marketplace: every source and what it has, or one app with all that it says about itself.
 import * as art from "./art.js";
-import { $, ask, button, folderForm, h, invoke } from "./dom.js";
+import { $, ask, bar, button, code, crumb, empty, facts, folderForm, h, icon, invoke, oneOf, problem, title } from "./dom.js";
 
 let shelves = [], kind = "all", query = "", notice = null;
 /** The folder of the one that's open, or nothing for the whole list. */
@@ -27,19 +27,20 @@ const list = (l) => l.join(", ");
 
 const nameOf = (id) => all().find((y) => y.id === id)?.name ?? id;
 /** What it adds and what it can reach. `app` is the one it extends, if that's known. */
-export function facts(x, app) {
+export function reach(x, app) {
   const adds = {};
   for (const a of x.extends?.adds ?? []) (adds[a.to] ??= []).push(called(a));
   const refused = (p) => app && !app.accepts.includes(p) ? ` (${app.name} doesn't accept this)` : "";
-  return h("dl", { class: "facts" },
-    x.kinds.map((k) => [h("dt", {}, "Adds to Cell"), h("dd", {}, `${k.name}, a kind of binding that any app can use. ${k.about}`)]),
-    x.shares.length > 0 && [h("dt", {}, "Shares"), h("dd", {}, `${list(x.shares.map((s) => s.name))}, with every app that uses the same name in ${list([...new Set(x.shares.map((s) => all().flatMap((y) => y.kinds).find((k) => k.from === s.from)?.name ?? s.from))])}`)],
-    Object.entries(adds).map(([p, l]) => [h("dt", {}, `Adds ${p}`), h("dd", {}, list(l) + refused(p))]),
-    x.extends && [h("dt", {}, "Can call"), h("dd", {}, x.uses.length ? `${list(x.uses)} from ${app?.name ?? x.extends.app}` : "Nothing in the app")],
-    x.follows.length > 0 && [h("dt", {}, "Follows"), h("dd", {}, list(x.follows.map((f) => { const [id, topic] = f.split("/"); return `${topic} from ${nameOf(id)}`; })) + ". It gets every event there")],
-    h("dt", {}, "Network"), h("dd", {}, { public: "The public internet", all: "The internet and your local network", none: "None" }[x.network]),
-    x.secrets.length > 0 && [h("dt", {}, "Asks for"), h("dd", {}, `Secrets: ${list(x.secrets)}`)],
-    x.services.length > 0 && [h("dt", {}, "Runs"), h("dd", { class: "bad" }, `${list(x.services)}. A native program can do anything that you can on this computer.`)]);
+  const sharedBy = () => [...new Set(x.shares.map((s) => all().flatMap((y) => y.kinds).find((k) => k.from === s.from)?.name ?? s.from))];
+  return facts(
+    ...x.kinds.map((k) => ["Adds to Cell", `${k.name}, a kind of binding that any app can use. ${k.about}`]),
+    x.shares.length > 0 && ["Shares", `${list(x.shares.map((s) => s.name))}, with every app that uses the same name in ${list(sharedBy())}`],
+    ...Object.entries(adds).map(([p, l]) => [`Adds ${p}`, list(l) + refused(p)]),
+    x.extends && ["Can call", x.uses.length ? `${list(x.uses)} from ${app?.name ?? x.extends.app}` : "Nothing in the app"],
+    x.follows.length > 0 && ["Follows", `${list(x.follows.map((f) => { const [id, topic] = f.split("/"); return `${topic} from ${nameOf(id)}`; }))}. It gets every event there`],
+    ["Network", { public: "The public internet", all: "The internet and your local network", none: "None" }[x.network]],
+    x.secrets.length > 0 && ["Asks for", `Secrets: ${list(x.secrets)}`],
+    x.services.length > 0 && ["Runs", `${list(x.services)}. A native program can do anything that you can on this computer.`, { class: "ui-bad" }]);
 }
 
 // --- Drawing. `does` is what the rest of the page can do ---
@@ -51,7 +52,7 @@ const what = (x, does) => x.extends ? `Extension for ${host(x, does)?.name ?? x.
 function action(x, does, install) {
   const here = does.apps().find((a) => a.id === x.id);
   if (here) return button(x.windows ? "Open" : "Manage", () => does.open(x.id), { "aria-label": `${x.windows ? "Open" : "Manage"} ${x.name}` });
-  return button(busy === x.dir ? "Installing" : "Install", install, { class: "main", disabled: busy !== null, "aria-label": `Install ${x.name}` });
+  return button(busy === x.dir ? "Installing" : "Install", install, { class: "ui-main", disabled: busy !== null, "aria-busy": busy === x.dir || null, "aria-label": `Install ${x.name}` });
 }
 
 /** What it needs comes along, when that isn't installed but is in the marketplace: the app that an
@@ -75,7 +76,7 @@ function askFirst(x, does) {
   ask({
     title: `Install ${x.name}${app ? ` in ${app.name}` : x.kinds.length ? " in Cell" : ""}?`,
     say: other ? `${other.name} isn't installed yet, so you get both.` : x.extends && !app ? `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.` : null,
-    more: [facts(x, app), other && [h("h3", {}, other.name), facts(other)]],
+    more: [reach(x, app), other && [h("h3", { class: "ui-title" }, other.name), reach(other)]],
     yes: other ? "Install both" : "Install",
     then: () => install(x, does),
   });
@@ -83,11 +84,10 @@ function askFirst(x, does) {
 
 function card(x, does) {
   const here = does.apps().find((a) => a.id === x.id);
-  return h("article", { class: "card", "data-item": x.id },
-    art.draw(x),
-    h("div", {}, h("h4", {}, button(x.name, () => { at = x.dir; does.render(); }, { class: "title" })), h("small", {}, what(x, does))),
-    h("p", {}, x.description),
-    h("footer", {}, h("small", {}, here && h("span", { class: "tick" }, here.dir === x.dir ? "Installed" : "Another copy")), action(x, does, () => askFirst(x, does))));
+  return h("article", { class: "ui-card", "data-item": x.id },
+    h("div", { class: "what" }, art.draw(x), h("div", {}, h("button", { type: "button", class: "ui-cover ui-title", onclick: () => { at = x.dir; does.render(); } }, x.name), h("small", { class: "ui-faint" }, what(x, does)))),
+    h("p", { class: "ui-soft" }, x.description),
+    h("footer", { class: "ui-row" }, h("small", { class: "ui-grow ui-faint" }, here && [icon("check"), here.dir === x.dir ? "Installed" : "Another copy"]), action(x, does, () => askFirst(x, does))));
 }
 
 function shelf(s, does) {
@@ -99,20 +99,18 @@ function shelf(s, does) {
     title: `Remove the source ${s.name}?`, say: "What you installed from it stays, and so does the folder.", yes: "Remove",
     then: async () => { await invoke("remove_source", { source: s.source }); await load(); does.render(); },
   });
-  return h("section", { class: "shelf", "data-source": s.name },
-    h("header", {}, h("div", {}, h("h3", {}, s.name), h("small", {}, s.builtIn ? "Comes with Cell" : s.source.folder ?? "")),
-      !s.builtIn && button("Remove source", remove, { class: "plain", "aria-label": `Remove the source ${s.name}` })),
-    s.problem ? h("p", { class: "bad" }, `This source can't be read. ${s.problem}`)
-      : found.length ? h("div", { class: "cards" }, found.map((x) => card(x, does))) : h("p", { class: "dim" }, "Nothing here now."),
-    s.broken.length > 0 && h("details", {}, h("summary", {}, s.broken.length > 1 ? `${s.broken.length} apps can't be read` : "1 app can't be read"), s.broken.map((b) => h("p", { class: "mono" }, b))));
+  return h("section", { "data-source": s.name },
+    h("header", {}, h("div", {}, h("h3", {}, s.name), h("small", {}, s.builtIn ? "Comes with Cell" : s.source.folder && code(s.source.folder))),
+      !s.builtIn && button("Remove source", remove, { class: "ui-plain", "aria-label": `Remove the source ${s.name}` })),
+    s.problem ? h("p", { class: "ui-bad" }, `This source can't be read. ${s.problem}`)
+      : found.length ? h("div", { class: "ui-grid" }, found.map((x) => card(x, does))) : h("p", { class: "ui-soft" }, "Nothing here now."),
+    s.broken.length > 0 && h("details", { class: "broken" }, h("summary", {}, s.broken.length > 1 ? `${s.broken.length} apps can't be read` : "1 app can't be read"), s.broken.map((b) => h("pre", { class: "ui-code" }, b))));
 }
 
 function shown(does) {
   const some = shelves.map((s) => shelf(s, does)).filter(Boolean);
-  return h("div", { id: "shelves" }, some.length ? some : h("div", { class: "empty" },
-    h("h2", {}, shelves.length ? "Nothing matches" : "No sources yet"),
-    !shelves.length && h("p", { class: "dim" }, "A source is a folder with apps and extensions in it."),
-    !shelves.length && h("div", {}, button("Add source", () => addSource(does), { class: "main" }))));
+  return h("div", { id: "shelves" }, some.length ? some : shelves.length ? empty("Nothing matches")
+    : empty("No sources yet", "A source is a folder with apps and extensions in it.", button("Add source", () => addSource(does), { class: "ui-main" })));
 }
 
 function addSource(does) {
@@ -123,38 +121,31 @@ function addSource(does) {
   });
 }
 
-const problem = () => notice && h("div", { class: "problem", role: "alert" }, notice);
+const page = (top, ...what) => [bar(top), h("div", { id: "scroll" }, h("div", { class: "column wide", id: "market" }, what))];
 
 function drawList(does) {
   const again = () => $("shelves").replaceWith(shown(does));
-  const kinds = h("div", { class: "kinds", role: "group", "aria-label": "Show" }, Object.entries(KINDS).map(([k, [name]]) =>
-    button(name, () => { kind = k; does.render(); }, { "aria-pressed": k === kind, "data-kind": k })));
-  return h("div", { class: "body", id: "market" },
-    h("header", {}, h("h2", {}, "Marketplace"), button("Add source", () => addSource(does))),
-    h("div", { class: "find" }, kinds,
-      h("input", { type: "search", placeholder: "Search", "aria-label": "Search the marketplace", "data-key": "market/search", spellcheck: "false", value: query, oninput: (e) => { query = e.target.value; again(); } })),
-    problem(), shown(does));
+  const search = h("input", { type: "search", class: "ui-input", placeholder: "Search", "aria-label": "Search the marketplace", "data-key": "market/search", spellcheck: "false", value: query, oninput: (e) => { query = e.target.value; again(); } });
+  return page([title("Marketplace"), search, button("Add source", () => addSource(does))],
+    h("header", { class: "top" }, h("h1", { class: "ui-head" }, "Marketplace"), oneOf("Show", Object.entries(KINDS).map(([k, [name]]) => [k, name]), kind, (k) => { kind = k; does.render(); })),
+    problem(notice), shown(does));
 }
 
 function drawOne(x, does) {
   const here = does.apps().find((a) => a.id === x.id), other = along(x, does), from = shelves.find((s) => s.items.includes(x));
   const extensions = all().filter((y) => y.extends?.app === x.id);
-  return h("div", { class: "body", id: "market" },
-    button("Marketplace", () => { [at, notice] = [null, null]; does.render(); }, { class: "plain back" }),
-    h("div", { class: "hero" }, art.draw(x),
-      h("div", {}, h("h2", {}, x.name), h("small", {}, what(x, does)), h("p", {}, x.description)),
-      h("div", { class: "buttons" }, here && button("Remove", () => does.remove(here), { class: "plain" }), action(x, does, () => install(x, does)))),
-    problem(),
-    other && !here && h("p", { class: "about" }, `${other.name} isn't installed yet, so you get both.`),
-    here && here.dir !== x.dir && h("p", { class: "about" }, `The one you have installed is in ${here.dir}.`),
-    h("section", {}, h("h3", {}, isExtension(x) ? "What it adds and can reach" : "What it can reach"), facts(x, host(x, does)),
-      other && !here && [h("h4", {}, other.name), facts(other)]),
-    extensions.length > 0 && h("section", {}, h("h3", {}, `Extensions for ${x.name}`), h("div", { class: "cards" }, extensions.map((y) => card(y, does)))),
-    h("section", {}, h("h3", {}, "About"), h("dl", { class: "facts" },
-      x.version && [h("dt", {}, "Version"), h("dd", {}, x.version)],
-      h("dt", {}, "Source"), h("dd", {}, from.name),
-      h("dt", {}, "Id"), h("dd", {}, h("code", {}, x.id)),
-      h("dt", {}, "Folder"), h("dd", {}, h("code", {}, x.dir)))));
+  return page([crumb("Marketplace", () => { [at, notice] = [null, null]; does.render(); }), title(x.name)],
+    h("header", { class: "top hero" }, art.draw(x),
+      h("div", {}, h("h1", { class: "ui-head" }, x.name), h("small", { class: "ui-faint" }, what(x, does))),
+      h("div", { class: "ui-row" }, here && button("Remove", () => does.remove(here), { class: "ui-plain" }), action(x, does, () => install(x, does)))),
+    problem(notice),
+    x.description && h("p", { class: "says" }, x.description),
+    other && !here && h("p", { class: "ui-soft" }, `${other.name} isn't installed yet, so you get both.`),
+    here && here.dir !== x.dir && h("p", { class: "ui-soft" }, `The one you have installed is in ${here.dir}.`),
+    h("section", {}, h("h3", {}, isExtension(x) ? "What it adds and can reach" : "What it can reach"), reach(x, host(x, does)),
+      other && !here && [h("h4", {}, other.name), reach(other)]),
+    extensions.length > 0 && h("section", {}, h("h3", {}, `Extensions for ${x.name}`), h("div", { class: "ui-grid" }, extensions.map((y) => card(y, does)))),
+    h("section", {}, h("h3", {}, "About"), facts(x.version && ["Version", x.version], ["Source", from.name], ["Id", code(x.id)], ["Folder", code(x.dir)])));
 }
 
 export function draw(does) {

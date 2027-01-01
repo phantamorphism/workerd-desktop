@@ -27,7 +27,7 @@ It isn't on npm yet. Once it is, `npx @phantamorphism/cell .` runs a project wit
 clone nor Rust. Until then, this builds it from GitHub, and needs what a clone needs:
 
 ```sh
-npx github:phantamorphism/workerd-desktop .      # npm 12 also wants --allow-git=root, after npx
+npx github:phantamorphism/workerd-desktop .      # npm 12 also wants --allow-git=all, after npx
 ```
 
 - **Apps go on when you close the window.** On a Mac, Cell then stays in the Dock: click it for the window, or
@@ -95,7 +95,7 @@ knock too. Native services have to be built for Linux to run there.
 - **Open in new window** moves an app's window out of the manager without loading its page again. Closing that
   window, or **Bring back inside**, puts it back. The app runs either way.
 - **Windows that a worker opens** get a window of their own.
-- **The gear** in the sidebar has Cell's own settings: where apps open, where their data and logs go, and
+- **Settings** at the foot of the sidebar are Cell's own: where apps open, where their data and logs go, and
   which workerd runs them. It can move the data to another folder: the apps stop for that, and start again.
 - **Logs** are saved in one file for each app, in `~/Library/Logs/cell` on a Mac and
   `~/.local/share/cell/logs` on Linux.
@@ -503,6 +503,10 @@ browser ---------+- core -- supervisor -- workerd, app 1 -- its native services
   carry in a cookie, and every app has its own cookie store.
 - **An app inside the manager** is a webview of its own over the manager's page, not a frame in it.
   Tauri's commands are allowed for the manager's page by name, so an app can call none of them.
+- **The pages are made with [Palette](https://github.com/phantamorphism/palette),** a UI library of plain CSS and a few
+  elements. It's a package in `package.json`, at one version, and the build puts its files in the programs. Nothing of
+  it is copied here. New versions come in as [Release](#release) says. Its licences are in the page too, under
+  `/palette/licenses/`.
 
 ## Use it as a library
 
@@ -530,6 +534,7 @@ window of yours, as `crates/manager` does.
 | `crates/desktop` | App windows, on Tauri |
 | `crates/shell` | Runs one app as a program of its own |
 | `crates/manager` | The manager's window |
+| `crates/palette` | Finds Palette where npm put it, for the pages of the core and the shell |
 | `Dockerfile` | The core in a container |
 | `packages/sdk` | The npm package: the command, and the types that workers import |
 | `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, an extension of Chat, Files, in a bucket, and Shared bucket, an extension of Cell |

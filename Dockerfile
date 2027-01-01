@@ -1,16 +1,22 @@
 # Cell with no window, for a container: its manager opens in a browser. See "In a container" in the README.
+FROM node:22-bookworm-slim AS packages
+WORKDIR /opt/cell
+COPY package.json package-lock.json .npmrc ./
+COPY packages/sdk packages/sdk
+RUN npm ci --omit=dev --no-audit --no-fund
+
 FROM rust:1.92-slim-bookworm AS build
 WORKDIR /cell
 COPY . .
+# The library that the pages are made with. The program holds them.
+COPY --from=packages /opt/cell/node_modules/@phantamorphism/palette node_modules/@phantamorphism/palette
 RUN cargo build --release --locked -p cell-core
 
 FROM node:22-bookworm-slim
 # For apps that call other sites.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 WORKDIR /opt/cell
-COPY package.json package-lock.json ./
-COPY packages/sdk packages/sdk
-RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+COPY --from=packages /opt/cell .
 COPY --from=build /cell/target/release/cell-core bin/
 COPY examples /examples
 # The same command as elsewhere. It finds the core where npm would have put it.

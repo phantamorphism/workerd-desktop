@@ -31,6 +31,7 @@ use cell_host::{Host, Status, Tools};
 use serde::{Deserialize, Serialize};
 
 pub use access::Access;
+pub use web::PAGES;
 use apps::{Entry, Registry};
 pub use events::Event;
 use events::Events;
