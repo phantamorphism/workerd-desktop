@@ -28,6 +28,11 @@ pub struct App {
     /// For the marketplace and a published app: a square PNG, 1024 pixels wide or more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// What makes the app ready to run after it's fetched from Git, such as `npm ci`. Each line is run by `sh` in the
+    /// app's folder, once whoever installs it agrees. Without this, that's `npm ci` if there is a package-lock.json
+    /// beside app.json, and nothing otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<Vec<String>>,
     /// The worker that answers the app's windows. Not needed when there is only one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
@@ -518,6 +523,12 @@ impl App {
         self.outside.as_ref().is_none_or(|paths| paths.iter().any(below))
     }
 
+    /// What to run in `dir`, the app's folder, after it was fetched from Git.
+    pub fn build_steps(&self, dir: &Path) -> Vec<String> {
+        let usual = || if dir.join("package-lock.json").is_file() { vec!["npm ci".to_owned()] } else { Vec::new() };
+        self.build.clone().unwrap_or_else(usual)
+    }
+
     /// The worker that answers the app's windows.
     pub fn entry(&self) -> &str {
         self.entry.as_ref().or_else(|| self.workers.keys().next()).map_or("", String::as_str)
@@ -569,6 +580,11 @@ impl App {
         all.sort_unstable();
         all.dedup();
         all
+    }
+
+    /// The commands of the native programs that it runs. Those can do anything that its user can.
+    pub fn programs(&self) -> Vec<&[String]> {
+        self.services.values().map(|s| s.command.as_slice()).chain(self.jobs.values().map(|j| j.command.as_slice())).collect()
     }
 
     pub fn has_queues(&self) -> bool {
@@ -650,6 +666,9 @@ impl App {
             && (v.split('.').count() != 3 || !v.split('.').all(|n| n.parse::<u16>().is_ok()))
         {
             return err("version".into(), "use three numbers, like 1.2.0".into());
+        }
+        if let Some(i) = self.build.iter().flatten().position(|line| line.trim().is_empty() || line.chars().any(char::is_control)) {
+            return err(format!("build[{i}]"), "give one command on one line".into());
         }
         if self.workers.is_empty() {
             return err("workers".into(), "an app needs at least one worker".into());
@@ -996,6 +1015,8 @@ mod tests {
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"web.Notes"}}}}}"#, "same storage as"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"../x"}}}}}"#, "in storageKey"),
             (r#"{"version":"1.2"}"#, "app.json, version:"),
+            (r#"{"build":["npm ci"," "]}"#, "app.json, build[1]: give one command"),
+            (r#"{"build":["npm ci\nrm x"]}"#, "app.json, build[0]: give one command"),
             (r#"{"services":{"v":{"command":["x"],"cloudflare":{"main":"v.ts","bindings":{"K":{"worker":"api"}}}}}}"#, "app.json, services.v.cloudflare.bindings.K: there is no worker"),
             (r#"{"accepts":["a b"]}"#, "app.json, accepts:"),
             (r#"{"public":["/files/","/"]}"#, "app.json, public: give a folder of the app, like /files/, not \"/\""),

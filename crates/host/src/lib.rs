@@ -56,6 +56,8 @@ pub use swap::{Replaced, STAYS};
 use supervisor::{Order, Report, Spec};
 
 const SUPERVISE: &str = "--cell-host-supervise";
+/// What starting an app says when someone told it to stop meanwhile.
+pub const STOPPED: &str = "it was stopped while starting";
 const START: Duration = Duration::from_secs(30);
 const LOG_LINES: usize = 2000;
 /// The longest pause before an app that fell over starts again. The first is a second, and each one after it is
@@ -178,6 +180,20 @@ pub enum Event {
     Schedules { id: String },
 }
 
+/// What to start, and on what terms.
+#[derive(Debug, Clone, Default)]
+pub struct Start {
+    /// The app's folder.
+    pub dir: PathBuf,
+    /// The folder with its native programs, for a published app.
+    pub programs: Option<PathBuf>,
+    /// The folder that all of its code has to be in, for an app that someone else wrote.
+    pub within: Option<PathBuf>,
+    /// Whether it counts as started only once its first window's page has an answer that isn't an error. Until then
+    /// no schedule of it runs. For a new version, which may have to give way to the old one.
+    pub proves: bool,
+}
+
 #[derive(Default)]
 struct Running {
     status: Option<Status>,
@@ -188,8 +204,10 @@ struct Running {
     session: Option<String>,
     logs: VecDeque<LogLine>,
     lines: u64,
-    /// Where it last started from: its folder, and the one with its programs if it's a published app.
-    from: Option<(PathBuf, Option<PathBuf>)>,
+    /// How it last started.
+    from: Option<Start>,
+    /// Why it was told to stop, when it wasn't by someone who wanted that.
+    refused: Option<String>,
     /// Counts starts and stops, so that whoever waits to start it again can tell that someone else did something.
     turn: u64,
     up_since: Option<Instant>,
@@ -325,6 +343,21 @@ fn ask(port: u16, method: &str, path: &str, session: &str, body: &str, patience:
     Ok((status, answer.split_once("\r\n\r\n").map_or("", |(_, body)| body).to_owned()))
 }
 
+/// What an app's first window gets: the status, and nothing of the page.
+fn first_page(app: &App, port: u16, session: &str) -> Result<u16, String> {
+    let path = app.windows.values().find(|w| w.open).or_else(|| app.windows.values().next()).map_or("/", |w| w.path.as_str());
+    let ask = || -> std::io::Result<String> {
+        let mut s = TcpStream::connect(("127.0.0.1", port))?;
+        s.set_read_timeout(Some(START / 2))?;
+        write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: host-session={session}\r\nConnection: close\r\n\r\n")?;
+        let mut first = String::new();
+        BufReader::new(s).read_line(&mut first)?;
+        Ok(first)
+    };
+    let said = ask().map_err(|e| format!("its page {path} doesn't answer: {e}"))?;
+    said.split(' ').nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| format!("its page {path} doesn't answer"))
+}
+
 impl Inner {
     fn apps(&self) -> MutexGuard<'_, HashMap<String, Running>> {
         self.apps.lock().unwrap()
@@ -372,6 +405,31 @@ impl Inner {
                 return self.log(id, "host", format!("the app's gate didn't answer: {other:?}"));
             }
         }
+        let (app, proves, session) = {
+            let apps = self.apps();
+            let it = &apps[id];
+            (it.app.clone(), it.from.as_ref().is_some_and(|f| f.proves), it.session.clone().unwrap_or_default())
+        };
+        if let Some(app) = app.filter(|app| proves && !app.windows.is_empty()) {
+            let refused = match first_page(&app, port, &session) {
+                Ok(status) if status < 500 => None,
+                Ok(status) => Some(format!("its first page answers with the error {status}")),
+                Err(e) => Some(e),
+            };
+            if let Some(why) = refused {
+                self.log(id, "host", why.clone());
+                {
+                    let mut apps = self.apps();
+                    let it = apps.get_mut(id).unwrap();
+                    // Someone may have stopped it meanwhile, and then that's why.
+                    if it.status == Some(Status::Starting) {
+                        it.refused = Some(why);
+                    }
+                }
+                let _ = self.order(&Order::Stop { id: id.to_owned() });
+                return;
+            }
+        }
         // It may have been told to stop meanwhile.
         let app = {
             let mut apps = self.apps();
@@ -387,7 +445,7 @@ impl Inner {
         }
         self.set(id, Status::Running { pid, port });
         let from = self.apps().get(id).and_then(|a| a.from.clone());
-        if let (Some(app), Some((dir, programs))) = (&app, from) {
+        if let (Some(app), Some(Start { dir, programs, .. })) = (&app, from) {
             self.jobs.follow(app, programs.as_deref().unwrap_or(&dir), &self.state.join(id));
         }
         self.look();
@@ -544,8 +602,8 @@ impl Inner {
             }
             let from = apps[&id].from.clone();
             drop(apps);
-            let Some((dir, programs)) = from.filter(|_| ours(&inner, turn)) else { return };
-            if let Err(reason) = inner.run(&dir, programs.as_deref())
+            let Some(from) = from.filter(|_| ours(&inner, turn)) else { return };
+            if let Err(reason) = inner.run(&Start { proves: false, ..from }, Some(turn))
                 && ours(&inner, turn + 1)
             {
                 inner.start_again(id, reason);
@@ -676,14 +734,15 @@ impl Inner {
     }
 
     /// Starts an app because someone asked for it.
-    fn start(&self, dir: &Path, programs: Option<&Path>) -> Result<String, String> {
-        let id = self.run(dir, programs)?;
+    fn start(&self, from: &Start) -> Result<String, String> {
+        let id = self.run(from, None)?;
         self.apps().get_mut(&id).unwrap().falls = 0;
         Ok(id)
     }
 
-    fn run(&self, dir: &Path, programs: Option<&Path>) -> Result<String, String> {
-        let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    /// With `after`, only if nobody has started or stopped it since that turn. If someone has, there's nothing to do.
+    fn run(&self, from: &Start, after: Option<u64>) -> Result<String, String> {
+        let dir = from.dir.canonicalize().map_err(|e| format!("{}: {e}", from.dir.display()))?;
         let app = App::load(&dir)?;
         let id = app.id.clone();
         {
@@ -691,25 +750,30 @@ impl Inner {
             // Someone reads or replaces its data.
             apps = self.changed.wait_while(apps, |apps| apps.get(&id).is_some_and(|a| a.hold == Some(Hold::Off))).unwrap();
             let running = apps.entry(id.clone()).or_default();
+            if after.is_some_and(|turn| turn != running.turn) {
+                return Ok(id);
+            }
             if matches!(running.status, Some(Status::Starting | Status::Running { .. } | Status::Stopping)) {
                 return Err(format!("{id} is already running"));
             }
             running.status = Some(Status::Starting);
             running.turn += 1;
-            running.from = Some((dir.clone(), programs.map(Path::to_owned)));
+            running.from = Some(Start { dir: dir.clone(), ..from.clone() });
+            running.refused = None;
             running.app = Some(Arc::new(app.clone()));
         }
         self.set(&id, Status::Starting);
-        let spec = self.prepare(&app, &dir, programs).and_then(|spec| self.order(&Order::Start(Box::new(spec))));
+        let spec = self.prepare(&app, &dir, from).and_then(|spec| self.order(&Order::Start(Box::new(spec))));
         if let Err(reason) = spec {
             self.log(&id, "host", reason.clone());
             self.set(&id, Status::failed(reason.clone()));
             return Err(reason);
         }
-        match self.wait(&id, START, |s| *s != Status::Starting) {
+        // One that someone stops is down before this says so.
+        match self.wait(&id, START, |s| !matches!(s, Status::Starting | Status::Stopping)) {
             Some(Status::Running { .. }) => Ok(id),
             Some(Status::Failed { reason, .. }) => Err(reason),
-            Some(_) => Err("it was stopped while starting".into()),
+            Some(_) => Err(STOPPED.into()),
             None => {
                 self.stop(&id);
                 Err("it didn't start in time".into())
@@ -717,11 +781,11 @@ impl Inner {
         }
     }
 
-    fn prepare(&self, app: &App, dir: &Path, programs: Option<&Path>) -> Result<Spec, String> {
+    fn prepare(&self, app: &App, dir: &Path, from: &Start) -> Result<Spec, String> {
         let state = self.state.join(&app.id);
         let mut services: std::collections::BTreeMap<_, _> = app.services.iter().map(|(name, s)| (name.clone(), s.command.clone())).collect();
-        let config = match programs {
-            None => build::build(app, dir, &state.join("build"), &self.tools.esbuild)?,
+        let config = match &from.programs {
+            None => build::build(app, dir, &state.join("build"), &self.tools.esbuild, from.within.as_deref())?,
             Some(programs) => {
                 fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
                 for command in services.values_mut() {
@@ -732,7 +796,7 @@ impl Inner {
         };
         let mut assets = std::collections::BTreeMap::new();
         for (name, a) in app.workers.iter().filter_map(|(name, w)| Some((name, w.assets.as_ref()?))) {
-            assets.insert(name.clone(), match programs {
+            assets.insert(name.clone(), match from.programs {
                 None => build::assets(name, a, dir)?,
                 Some(_) => dir.join(package::BUILD).join("assets").join(name),
             });
@@ -815,15 +879,16 @@ impl Inner {
             // Back to Asked says that it was still until now.
             Report::Released { id, still } => self.note_hold(&id, Hold::Still, if still { Hold::Asked } else { Hold::Broken }),
             Report::Stopped { id, reason } => {
-                let was_up = {
+                let (was_up, refused) = {
                     let mut apps = self.apps();
                     let app = apps.entry(id.clone()).or_default();
                     (app.session, app.pid) = (None, 0);
                     if matches!(app.hold, Some(Hold::Asked | Hold::Still)) {
                         app.hold = Some(Hold::Broken);
                     }
-                    matches!(app.status, Some(Status::Running { .. }))
+                    (matches!(app.status, Some(Status::Running { .. })), app.refused.take())
                 };
+                let reason = reason.or(refused);
                 self.clock.leave(&id);
                 self.jobs.leave(&id);
                 match reason {
@@ -1024,12 +1089,35 @@ impl Host {
 
     /// Builds the app in `dir`, starts it and waits until it answers. Gives back its id.
     pub fn start(&self, dir: &Path) -> Result<String, String> {
-        self.inner.start(dir, None)
+        self.inner.start(&Start { dir: dir.to_owned(), ..Start::default() })
+    }
+
+    /// The same, on other terms.
+    pub fn start_as(&self, from: &Start) -> Result<String, String> {
+        self.inner.start(from)
+    }
+
+    /// Whether the app in `dir` can be built, without running any of it. This leaves an app with the same id alone.
+    pub fn try_build(&self, dir: &Path, within: Option<&Path>) -> Result<(), String> {
+        let out = socket_dir()?;
+        let made = App::load(dir).and_then(|app| build::build(&app, dir, &out, &self.inner.tools.esbuild, within));
+        let _ = fs::remove_dir_all(&out);
+        made.map(drop)
+    }
+
+    /// Whether an app that runs gives its first window a page that isn't an error.
+    pub fn shows(&self, id: &str) -> bool {
+        let Status::Running { port, .. } = self.status(id) else { return false };
+        let (app, session) = match self.inner.apps().get(id) {
+            Some(Running { app: Some(app), session: Some(session), .. }) => (app.clone(), session.clone()),
+            _ => return false,
+        };
+        first_page(&app, port, &session).is_ok_and(|status| status < 500)
     }
 
     /// Starts a published app: what `package::write` made, with its native programs in `programs`.
     pub fn start_published(&self, dir: &Path, programs: &Path) -> Result<String, String> {
-        self.inner.start(dir, Some(programs))
+        self.inner.start(&Start { dir: dir.to_owned(), programs: Some(programs.to_owned()), ..Start::default() })
     }
 
     /// Stops an app and waits for it. The other apps go on as they were.
@@ -1041,6 +1129,14 @@ impl Host {
     /// from. Requests wait meanwhile. One that doesn't run can't start until this is over.
     pub fn hold(&self, id: &str) -> Result<Held, String> {
         self.inner.hold(id)
+    }
+
+    /// Holds an app that was stopped, once nothing that it started runs any more.
+    pub fn at_rest(&self, id: &str) -> Result<Held, String> {
+        if !self.inner.jobs.over(id) {
+            return Err(format!("a program that {id} started doesn't end"));
+        }
+        self.hold(id).and_then(|held| if held.runs() { Err(format!("{id} is running")) } else { Ok(held) })
     }
 
     /// Where the new data for an app is made ready: fill any other folder in here, and rename it to `new` when it's

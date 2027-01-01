@@ -22,6 +22,8 @@ Apps in the manager go on when its window closes.
   cell stop                    stops all of it
   cell start [folder]          starts it in the background, with no window
 
+  cell install <address>       adds an app from a Git repository, and runs it
+  cell update [app]            gets new versions of the apps that came from Git
   cell backup [app]            copies the data of one app, or of all, to the place for backups
   cell backup --to <place>     says where that is from now on: a folder, s3://<bucket>,
                                r2://<account>/<bucket>, or off
@@ -48,6 +50,7 @@ With no window, for a container or a machine without a screen:
   --listen <address>  who can reach that port: 127.0.0.1, or 0.0.0.0 in a container
   --data <folder>     another set of apps and data, which can run beside the usual one
   --name <name>       what to call it, when there are several
+  --yes               with install and update: go ahead without asking
   --region <name>     with backup: where an S3 bucket is, such as eu-west-1
   --endpoint <url>    with backup: the address of another server that speaks S3
   --every <hours>     with backup: how long from one to the next. The usual is 1
@@ -134,7 +137,7 @@ function installed() {
 const flag = { type: "boolean" }, text = { type: "string" };
 let args;
 try {
-  args = parseArgs({ allowPositionals: true, options: { standalone: flag, headless: flag, port: text, listen: text, data: text, name: text, to: text, endpoint: text, region: text, every: text, days: text, help: { ...flag, short: "h" }, version: { ...flag, short: "v" } } });
+  args = parseArgs({ allowPositionals: true, options: { standalone: flag, headless: flag, yes: flag, port: text, listen: text, data: text, name: text, to: text, endpoint: text, region: text, every: text, days: text, help: { ...flag, short: "h" }, version: { ...flag, short: "v" } } });
 } catch (e) { stop(`${e.message}\n\n${HELP}`); }
 const { values, positionals } = args;
 if (values.help) { console.log(HELP); process.exit(0); }
@@ -145,17 +148,18 @@ if (values.data) process.env.CELL_DATA = resolve(values.data);
 
 // A folder with one of these names still opens as ./start
 const SHARING = ["share", "unshare", "pass", "end-pass", "tunnel"];
-const command = ["start", "status", "stop", "backup", "copies", "restore", ...SHARING].includes(positionals[0]) ? positionals.shift() : null;
-const [least, most, wrong] = { status: [0, 0, "cell status takes no app."], stop: [0, 0, "cell stop takes no app."], copies: [1, 1, "Name the app, for example: cell copies notes"], restore: [2, 2, "Name the app and the backup. `cell copies <app>` lists them."] }[command] ?? (SHARING.includes(command) ? [0, 3, "That's more than it takes. `cell --help` shows how."] : null) ?? [0, 1, "Name one app at a time."];
+const command = ["start", "status", "stop", "install", "update", "backup", "copies", "restore", ...SHARING].includes(positionals[0]) ? positionals.shift() : null;
+const [least, most, wrong] = { status: [0, 0, "cell status takes no app."], stop: [0, 0, "cell stop takes no app."], install: [1, 1, "Give the address of a Git repository, for example: cell install https://github.com/someone/app"], copies: [1, 1, "Name the app, for example: cell copies notes"], restore: [2, 2, "Name the app and the backup. `cell copies <app>` lists them."] }[command] ?? (SHARING.includes(command) ? [0, 3, "That's more than it takes. `cell --help` shows how."] : null) ?? [0, 1, "Name one app at a time."];
 if (positionals.length < least || positionals.length > most) stop(wrong);
-const about = ["to", "endpoint", "region", "every", "days"].filter((o) => values[o] !== undefined);
+const about = ["to", "endpoint", "region", "every", "days"].filter((o) => values[o] !== undefined), git = ["install", "update"].includes(command);
 if (about.length && command !== "backup") stop(`--${about[0]} goes with cell backup.`);
+if (values.yes && !git) stop("--yes is for cell install and cell update.");
 if (command && (values.standalone || values.headless)) stop(`cell ${command} is for the manager's apps. An app that runs by itself ends with its own window or command.`);
 if (values.standalone && !positionals.length) stop("Name the app to run, for example: cell examples/notes --standalone");
 
-// These name an app in Cell's list, by its id or its name.
-const named = ["backup", "copies", "restore", ...SHARING].includes(command);
-const app = named ? [...positionals, ...about.flatMap((o) => [`--${o}`, values[o]])] : positionals.map(appFolder);
+// These name an app in Cell's list, by its id or its name, or an address.
+const named = git || ["backup", "copies", "restore", ...SHARING].includes(command);
+const app = named ? [...positionals, ...about.flatMap((o) => [`--${o}`, values[o]]), ...(values.yes ? ["--yes"] : [])] : positionals.map(appFolder);
 const screen = process.platform === "darwin" || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 const headless = values.headless || !screen;
 const [program, ...first] = command ? ["cell-core", command] : !headless ? [values.standalone ? "shell" : "Cell"] : ["cell-core", values.standalone ? "run" : "open"];

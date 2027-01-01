@@ -20,6 +20,16 @@
       "$ref": "#/$defs/Access",
       "default": "windows"
     },
+    "build": {
+      "description": "What makes the app ready to run after it's fetched from Git, such as `npm ci`. Each line is run by `sh` in the\napp's folder, once whoever installs it agrees. Without this, that's `npm ci` if there is a package-lock.json\nbeside app.json, and nothing otherwise.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
     "compatibilityDate": {
       "type": "string"
     },

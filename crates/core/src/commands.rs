@@ -99,14 +99,19 @@ impl Core {
                 say(registry.all().into_iter().map(|e| { let status = host.status(&e.id); Listed::of(e, status) }).collect::<Vec<_>>())
             }
             "look" => with!(args, |dir: PathBuf| say(apps::look(&dir)?)),
-            "add" => with!(args, |dir: PathBuf| say(registry.add(&dir)?)),
-            "create" => with!(args, |dir: PathBuf, name: String| say(registry.add(&template::write(&dir, &name)?)?)),
-            // Its folder and its data stay.
-            "forget" => with!(args, |id: String| {
-                self.forget_outside(&id)?;
-                self.host().stop(&id);
-                say(registry.change(|all| { all.retain(|e| e.id != id); Ok(()) })?)
-            }),
+            "add" => with!(args, |dir: PathBuf| say(registry.add(&dir, None)?)),
+            "create" => with!(args, |dir: PathBuf, name: String| say(registry.add(&template::write(&dir, &name)?, None)?)),
+            // Its data stays, and so does its folder, unless that's a clone of Cell's own.
+            "forget" => with!(args, |id: String| say(self.forget(&id)?)),
+            // --- Apps from Git. `job` is a name that whoever asks makes up, to go on with or to cancel it by ---
+            "git_look" => with!(args, |job: String, address: String| say(self.git_look(&job, &address)?)),
+            "git_install" => with!(args, |job: String, folder: String, agreed: bool| say(self.git_install(&job, &folder, agreed)?)),
+            "git_look_update" => with!(args, |job: String, id: String| say(self.git_look_update(&job, &id)?)),
+            "git_update" => with!(args, |job: String, id: String, agreed: bool| say(self.git_update(&job, &id, agreed)?)),
+            "git_drop" => with!(args, |job: String| { self.clones.drop_job(&job); say(()) }),
+            "git_changed" => with!(args, |id: String| say(self.git_changed(&id)?)),
+            // Looks for new versions now, of one app or of all.
+            "git_check" => with!(args, |id: Option<String>| { self.git_check(id.as_deref()); say(()) }),
             // Shows an app, and starts it. With no folder, whoever shows apps comes to the front.
             "open" => with!(args, |dir: Option<PathBuf>| say(self.open(dir.as_deref())?)),
             // The same, but only adds it, so that it can be shown from the start.
@@ -170,8 +175,9 @@ impl Core {
             "restore" => with!(args, |id: String, by: String, check: String| say(self.restore(&id, &by, &check)?)),
             // --- Settings ---
             "settings" => say(self.shown()),
-            "change_settings" => with!(args, |place: Place, resume: bool, save_logs: bool, log_megabytes: u32| {
-                store.change(|s| (s.place, s.resume, s.save_logs, s.log_megabytes) = (place, resume, save_logs, log_megabytes))?;
+            // A page from before an update of Cell may still be open, and doesn't know of `updates`.
+            "change_settings" => with!(args, |place: Place, resume: bool, save_logs: bool, updates: Option<bool>, log_megabytes: u32| {
+                store.change(|s| (s.place, s.resume, s.save_logs, s.updates, s.log_megabytes) = (place, resume, save_logs, updates.unwrap_or(s.updates), log_megabytes))?;
                 self.follow();
                 say(())
             }),
@@ -207,9 +213,15 @@ impl Core {
             "make_pass" => with!(args, |id: String, name: String, days: Option<u32>| say(self.make_pass(&id, &name, days)?)),
             "end_pass" => with!(args, |id: String, pass: String| say(self.end_pass(&id, &pass)?)),
             // --- The marketplace ---
-            "market" => say(market::market(store)),
+            "market" => say(market::market(store, &self.markets)),
+            // Git may take a while, so the job has a name to cancel it by, as with apps.
+            "add_market" => with!(args, |job: String, address: String| say(self.add_market(&job, &address)?)),
+            "look_at_market" => with!(args, |address: String| {
+                self.look_at_market(&address);
+                say(())
+            }),
             "add_source" => with!(args, |dir: PathBuf| say(market::add_source(&dir, store)?)),
-            "remove_source" => with!(args, |source: market::Source| say(market::remove_source(&source, store)?)),
+            "remove_source" => with!(args, |source: market::Source| say(market::remove_source(&source, store, &self.markets)?)),
             "icon" => with!(args, |dir: PathBuf| market::read_icon(&dir).map(Reply::Bytes)),
             // --- For whoever shows windows ---
             "app" => with!(args, |id: String| say(App::load(&registry.find(&id)?.dir)?)),

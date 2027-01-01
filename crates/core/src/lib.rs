@@ -5,16 +5,21 @@ mod access;
 mod apps;
 mod backup;
 pub mod client;
+mod clones;
 mod commands;
 mod events;
+mod git;
 mod login;
 mod logs;
 mod market;
+mod markets;
 mod moved;
 mod outside;
 pub mod serve;
 mod settings;
+pub mod tend;
 mod template;
+pub mod versions;
 mod web;
 
 use std::collections::BTreeMap;
@@ -32,9 +37,12 @@ use cell_host::{Host, Status, Tools};
 use serde::{Deserialize, Serialize};
 
 pub use access::Access;
+pub use apps::plain;
 pub use web::PAGES;
 use apps::{Entry, Registry};
 use backup::Backups;
+use clones::Clones;
+use markets::Markets;
 pub use events::Event;
 use events::Events;
 use login::Login;
@@ -134,6 +142,8 @@ pub struct Core {
     name: Option<String>,
     build: String,
     registry: Registry,
+    clones: Clones,
+    markets: Markets,
     store: Store,
     logs: Arc<Mutex<Logs>>,
     /// The host that runs the apps. Another one takes its place when the storage moves.
@@ -168,9 +178,12 @@ impl Core {
         login.refresh();
         let (logs, events) = (Arc::new(Mutex::new(Logs::default())), Arc::new(Events::default()));
         let host = new_host(&storage, &logs, &events)?;
+        let registry = Registry::load(data.join("apps.json"))?;
         Backups::sweep(&storage);
         let core = Self {
-            registry: Registry::load(data.join("apps.json"))?,
+            markets: Markets::load(data.join("markets.json")),
+            clones: Clones::open(data.join("git"), &registry.all(), &registry.unread())?,
+            registry,
             outside: Outside::load(data.join("outside.json")),
             build: client::build_of(&std::env::current_exe().map_err(|e| e.to_string())?)?,
             hosting: RwLock::new(host),
@@ -209,7 +222,11 @@ impl Core {
 
     fn run(&self, entry: &Entry) -> Answer<()> {
         let host = self.host();
-        let id = host.start(&entry.dir)?;
+        if let Some(before) = entry.git.as_ref().and_then(|g| g.before.as_ref()).filter(|_| !self.is_up(&entry.id)) {
+            self.try_out(entry, before)?;
+            return self.registry.set_on(&entry.id, true);
+        }
+        let id = host.start_as(&self.start_of(entry))?;
         if id != entry.id {
             host.stop(&id);
             return Err(format!("app.json, id: it was {} when the app was added, and names its data", entry.id));
@@ -324,7 +341,7 @@ impl Core {
 
     /// Whether anyone would miss it if it ended now.
     fn in_use(&self) -> bool {
-        self.kept.load(Ordering::Relaxed) || self.events.watched() || self.backups.busy() || self.registry.all().iter().any(|e| self.is_up(&e.id) || self.comes_back(&e.id))
+        self.kept.load(Ordering::Relaxed) || self.events.watched() || self.clones.busy() || self.backups.busy() || self.registry.all().iter().any(|e| self.is_up(&e.id) || self.comes_back(&e.id))
     }
 }
 

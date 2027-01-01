@@ -35,8 +35,9 @@ fn list(items: impl IntoIterator<Item = String>) -> String {
 }
 
 /// Bundles one worker with esbuild: TypeScript, npm packages, and text files as strings. Gives back
-/// the names that it exports.
-pub(crate) fn bundle(esbuild: &Path, dir: &Path, main: &str, out: &Path) -> Result<Vec<String>, String> {
+/// the names that it exports. With `within`, every file in it has to be in that folder: what someone else wrote
+/// could name a file of yours, and carry it off in the bundle.
+pub(crate) fn bundle(esbuild: &Path, dir: &Path, main: &str, out: &Path, within: Option<&Path>) -> Result<Vec<String>, String> {
     let entry = dir.join(main);
     if !entry.is_file() {
         return Err(format!("{main}: there is no such file in {}", dir.display()));
@@ -56,20 +57,29 @@ pub(crate) fn bundle(esbuild: &Path, dir: &Path, main: &str, out: &Path) -> Resu
     if !run.status.success() {
         return Err(String::from_utf8_lossy(&run.stderr).trim().to_owned());
     }
-    let read = || -> Option<Vec<String>> {
-        let meta: Value = serde_json::from_slice(&fs::read(&meta).ok()?).ok()?;
+    let told: Option<Value> = fs::read(&meta).ok().and_then(|m| serde_json::from_slice(&m).ok());
+    let _ = fs::remove_file(&meta);
+    let read = |meta: &Value| -> Option<Vec<String>> {
         let output = meta["outputs"].as_object()?.values().next()?;
         Some(output["exports"].as_array()?.iter().filter_map(|e| e.as_str().map(str::to_owned)).collect())
     };
-    let exports = read().ok_or("esbuild didn't say what it made")?;
-    let _ = fs::remove_file(&meta);
-    Ok(exports)
+    let told = told.ok_or("esbuild didn't say what it made")?;
+    if let Some(within) = within {
+        // A package's file that's left out in a browser has nothing in it.
+        let used = told["inputs"].as_object().into_iter().flatten().map(|(file, _)| file).filter(|f| !f.starts_with("(disabled):"));
+        if let Some(other) = used.into_iter().find(|f| !dir.join(f).canonicalize().is_ok_and(|f| f.starts_with(within))) {
+            // What was made has that file in it.
+            let _ = fs::remove_file(out);
+            return Err(format!("{main}: it takes in {other}, which isn't in the app's own repository"));
+        }
+    }
+    read(&told).ok_or_else(|| "esbuild didn't say what it made".into())
 }
 
 /// Bundles one of an app's workers, and checks that it exports its Durable Object classes.
-pub(crate) fn worker(app: &App, dir: &Path, name: &str, out: &Path, esbuild: &Path) -> Result<(), String> {
+pub(crate) fn worker(app: &App, dir: &Path, name: &str, out: &Path, esbuild: &Path, within: Option<&Path>) -> Result<(), String> {
     let w = &app.workers[name];
-    let exports = bundle(esbuild, dir, &w.main, out)?;
+    let exports = bundle(esbuild, dir, &w.main, out, within)?;
     match w.objects.keys().find(|class| !exports.contains(class)) {
         Some(class) => Err(format!("{}, workers.{name}.objects.{class}: {} doesn't export this class", crate::config::FILE, w.main)),
         None => Ok(()),
@@ -80,11 +90,11 @@ pub(crate) fn worker(app: &App, dir: &Path, name: &str, out: &Path, esbuild: &Pa
 pub(crate) const CONFIG: &str = "workerd.capnp";
 
 /// Writes the workers and the workerd config into `out`, and returns the config's path.
-pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path) -> Result<PathBuf, String> {
+pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path, within: Option<&Path>) -> Result<PathBuf, String> {
     let io = |e: std::io::Error| format!("{}: {e}", out.display());
     fs::create_dir_all(out).map_err(io)?;
     for (name, _) in app.workers.iter().filter(|(_, w)| !w.main.is_empty()) {
-        worker(app, dir, name, &out.join(format!("{name}.js")), esbuild)?;
+        worker(app, dir, name, &out.join(format!("{name}.js")), esbuild, within)?;
     }
     fs::write(out.join(".gate.js"), include_str!("gate.js")).map_err(io)?;
     fs::write(out.join(".windows.js"), include_str!("../../../packages/sdk/windows.desktop.js")).map_err(io)?;

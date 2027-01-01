@@ -95,6 +95,16 @@ section > header small { color: var(--ui-faint); font-size: var(--ui-size-small)
 #market .hero { flex-wrap: nowrap; gap: var(--ui-space-4); margin-bottom: var(--ui-space-4) } .hero ui-avatar { --ui-avatar: 64px } .hero > div:not(.ui-row) { flex: 1; min-width: 0 } .hero .ui-row { flex: none } .says { max-width: 60ch; font-size: calc(var(--ui-size-read) + 1px); text-wrap: pretty } .says + p { margin-top: var(--ui-space-2) }
 .broken { margin-top: var(--ui-space-3); color: var(--ui-soft) } .broken pre { margin-top: var(--ui-space-2); white-space: pre-wrap; overflow-wrap: anywhere } #shelves > .ui-empty { margin-top: 10vh }
 
+/* ---- Apps from Git ---- */
+.ui-card .from { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .broken.old { margin: 0 0 var(--ui-space-3) }
+.count { flex: none; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--ui-accent); color: var(--ui-on-accent); font-size: 11px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums }
+[data-side=strip] #side .count { position: absolute; inset: 2px 2px auto auto; min-width: 16px; line-height: 16px } .update { flex: none }
+.row.mine { grid-template-columns: 32px minmax(0, 1fr) auto auto; gap: var(--ui-space-3); padding: 10px 0; border-bottom: 1px solid var(--ui-line) } .row.mine ui-avatar { --ui-avatar: 32px } .row.mine b, .ui-dialog .what b { font-weight: var(--ui-weight-strong) } .row.mine > div { overflow-wrap: anywhere }
+.ui-dialog .what small { display: block; color: var(--ui-faint); overflow-wrap: anywhere } .several { max-height: 190px; overflow: auto } .ui-dialog [role=alert] > .ui-code { max-height: 200px }
+.ui-dialog .ui-code, .row.mine .ui-code { white-space: pre-wrap; overflow-wrap: anywhere } details > .ui-code { margin-top: var(--ui-space-2) } details > summary { cursor: pointer }
+.steps { height: 180px; border-radius: var(--ui-round); background: color-mix(in srgb, var(--ui-text) 3%, transparent); box-shadow: inset 0 0 0 1px var(--ui-line); color: var(--ui-soft); font-size: 12px } .steps div { white-space: pre-wrap; overflow-wrap: anywhere }
+progress { width: 100%; height: 4px; accent-color: var(--ui-focus) } ul.plain { margin: 0; padding-inline-start: 18px; display: grid; gap: 4px }
+
 /* ---- Nothing to show, and dialogs ---- */
 .ui-empty { max-width: 560px } .ui-empty > .ui-head { --ui-size-head: 28px } .ui-empty > p { max-width: 44ch } .ui-empty > ui-avatar { --ui-avatar: 52px; margin-bottom: var(--ui-space-2) } #stage > .ui-empty { min-width: 0; max-height: 100%; overflow: auto }
 .wrong { max-width: 100%; margin: var(--ui-space-2) 0 0; text-align: start; color: var(--ui-bad) }

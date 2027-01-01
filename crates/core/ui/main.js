@@ -3,6 +3,7 @@ import * as backups from "./backups.js";
 import { choose, opened, reopen } from "./choose.js";
 import * as cfg from "./config.js";
 import { $, ask, bar, button, bytes, check, closeDialog, code, crumb, desktop, dialog, empty, facts, field, folderForm, glyph, h, icon, invoke, listen, oneOf, problem, title } from "./dom.js";
+import * as git from "./git.js";
 import * as internet from "./internet.js";
 import * as jobs from "./jobs.js";
 import * as market from "./market.js";
@@ -140,6 +141,29 @@ const shop = {
   render: () => render(),
   install: async (found) => { if (!(await install(found))) await visit(found.at(-1).id); },
   remove: (app) => removeDialog(app, render),
+  /** An app from Git is here now. It runs at once, as that's what someone got it for. */
+  came: async (id, x) => {
+    await refresh();
+    if (!market.isExtension(x)) {
+      if (!git.asksFirst(x)) return shop.open(id);
+      await visit(id);
+      return settle("secrets");
+    }
+    await start(id);
+    await select(id);
+  },
+  /** There is another source. It's the last one. */
+  sourced: async () => {
+    await market.load();
+    render();
+    $("shelves").lastElementChild?.scrollIntoView();
+  },
+  /** Something about the apps from Git is different, such as what version one is. */
+  changed: async (id) => {
+    await refresh();
+    if (id && open.has(id)) await load(id);
+    render();
+  },
   open: async (id) => {
     await visit(id);
     if (!running(id) && !busy(id)) await launch(id);
@@ -537,11 +561,12 @@ function renderSide() {
   const row = (a) => h("li", {}, h("button", { type: "button", class: `ui-item ${a.status.state}${hosted(a) ? " extension" : ""}`, "aria-current": !page && a.id === current, "data-app": a.id, "data-key": `app/${a.id}`, title: says(a), onclick: () => visit(a.id) },
     art.keep("side", a), h("span", { class: "ui-item-text" }, a.name), view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && icon("out"), internet.shared(a.id) && icon("globe"), h("small", { "data-memory": a.id }), dot(a)));
   const behind = backups.late(apps).length > 0 && "Some backups fail";
-  const go = (name, drawing, label, wrong) => h("li", {}, h("button", { type: "button", class: "ui-item", "data-page": name, "data-key": `page/${name}`, "aria-current": page === name, title: [label, wrong].filter(Boolean).join(" · "), onclick: () => turnTo(name) }, icon(drawing), h("span", { class: "ui-item-text" }, label), wrong && h("i", { class: "ui-dot ui-is-wait", role: "img", "aria-label": wrong })));
+  const go = (name, drawing, label, wrong, count) => h("li", {}, h("button", { type: "button", class: "ui-item", "data-page": name, "data-key": `page/${name}`, "aria-current": page === name, title: [label, wrong].filter(Boolean).join(" · "), onclick: () => turnTo(name) }, icon(drawing), h("span", { class: "ui-item-text" }, label), wrong && h("i", { class: "ui-dot ui-is-wait", role: "img", "aria-label": wrong }), count));
+  const newer = apps.filter((a) => a.newer).length, news = newer === 1 ? "1 app has a new version" : `${newer} apps have a new version`;
   keepFocus($("side"), () => $("side").replaceChildren(
     h("header", {}, h("h1", { class: "ui-title ui-grow ui-wide" }, hello.name ?? "Cell"), glyph("plus", "Add app", () => addDialog()), glyph("side", folded ? "Open the sidebar" : "Fold the sidebar", null, { "data-ui-fold": "", "data-key": "fold" })),
     h("nav", { "aria-label": "Apps" }, h("ul", { class: "ui-list" }, nested().map(row))),
-    h("footer", {}, h("small", { id: "total", class: "ui-wide" }), h("ul", { class: "ui-list" }, go("market", "shop", "Marketplace"), go("settings", "gear", "Settings", behind)))));
+    h("footer", {}, h("small", { id: "total", class: "ui-wide" }), h("ul", { class: "ui-list" }, go("market", "shop", "Marketplace", null, newer > 0 && h("span", { class: "count", title: news, "aria-label": news, role: "img" }, newer)), go("settings", "gear", "Settings", behind)))));
   renderMemory();
 }
 
@@ -612,7 +637,7 @@ function renderHead() {
   const sliders = glyph("sliders", `${app.name} settings`, () => (setup ? visit(id) : settle()), { "data-setup": id, "data-key": "setup", "aria-pressed": setup });
   keepFocus($("main"), () => $("bar").replaceWith(bar(art.keep("bar", app), setup
     ? [crumb(app.name, () => visit(id), { "aria-label": `Back to ${app.name}`, "data-key": "back" }), title("Settings")]
-    : [title(app.name), h("div", { class: "ui-grow" }, view.strip(app, doc, does)), view.out(app, doc, does)], sliders)));
+    : [title(app.name), h("div", { class: "ui-grow" }, view.strip(app, doc, does)), git.updateButton(app, shop), view.out(app, doc, does)], sliders)));
   if (!setup) return $("problem").replaceChildren(...[view.covers(app, doc) && problem(doc.notice)].filter(Boolean));
   const head = $("head");
   keepFocus(head, () => head.replaceChildren(...[
@@ -621,8 +646,9 @@ function renderHead() {
       running(id) || s.state === "stopping"
         ? button("Stop", () => stop(id), { disabled: busy(id), "data-key": "stop" })
         : button("Start", () => launch(id), { class: "ui-main", disabled: busy(id), "data-key": "start" }),
+      git.updateButton(app, shop),
       button("Remove", () => removeDialog(app, () => visit(apps[0]?.id ?? null)), { class: "ui-plain", "data-key": "remove" }))),
-    h("p", { class: "where" }, dot(app), h("span", {}, s.state === "running" ? `Running on port ${s.port}` : LABEL[s.state]), h("code", { class: "ui-mono", title: app.dir }, app.dir)),
+    h("p", { class: "where" }, dot(app), h("span", {}, s.state === "running" ? `Running on port ${s.port}` : LABEL[s.state]), h("code", { class: "ui-mono", title: app.dir }, app.git ? `${app.at} · ${git.shortly(app.git.address)}` : app.dir)),
     problem(wrong(app, doc)),
   ].filter(Boolean)));
 }
@@ -691,18 +717,20 @@ const added = async (id) => {
   await refresh();
   await visit(id);
 };
-/** Every way to get another app: from the marketplace, from a folder, or a new one. */
+/** Every way to get another app: from the marketplace, from a folder, from Git, or a new one. */
 function addDialog(way = "folder") {
   const name = h("input", { class: "ui-input", autocomplete: "off" }), named = field("Name", name);
-  const label = { folder: "The app.json of an app or extension, or its folder", new: "Make its folder in" }, yes = { folder: "Add", new: "Create" };
+  const label = { folder: "The app.json of an app or extension, or its folder", git: "The address of a repository", new: "Make its folder in" }, yes = { folder: "Add", git: "Continue", new: "Create" };
+  const like = { folder: "/path/to/app.json", git: "https://github.com/someone/app", new: "/path/to/folder" };
   const turn = (to) => {
     way = to;
     named.hidden = way !== "new";
     name.required = way === "new";
-    const at = dialog(), dir = at.querySelector(".pick input");
+    const at = dialog(), dir = at.querySelector(".pick input"), browse = at.querySelector(".pick .ui-button");
+    if (browse) browse.hidden = way === "git";
     at.querySelector(".pick label").textContent = label[way];
     at.querySelector("footer .ui-main").textContent = yes[way];
-    dir.placeholder = way === "new" ? "/path/to/folder" : "/path/to/app.json";
+    dir.placeholder = like[way];
     (way === "new" ? name : dir).focus();
   };
   const shopping = h("button", { type: "button", class: "ui-item shopping", onclick: async () => { closeDialog(); await turnTo("market"); } },
@@ -712,8 +740,9 @@ function addDialog(way = "folder") {
     await added(next);
     if (way === "new") await launch(next);
   };
-  folderForm({ title: "Add an app", top: [shopping, oneOf("How", [["folder", "From a folder"], ["new", "New app"]], way, turn)], extra: named, label: label[way], action: yes[way], appFile: () => way !== "new", then: done, run: async (dir) => {
+  folderForm({ title: "Add an app", top: [shopping, oneOf("How", [["folder", "From a folder"], ["git", "From Git"], ["new", "New app"]], way, turn)], extra: named, label: label[way], action: yes[way], appFile: () => way !== "new", then: done, run: async (dir) => {
     if (way === "new") return invoke("create", { dir, name: name.value });
+    if (way === "git") return () => git.look(dir, shop);
     const found = await invoke("look", { dir });
     return apps.some((a) => a.id === found.id) ? invoke("add", { dir }) : () => installDialog(found);
   } });
@@ -752,10 +781,11 @@ async function install(found) {
   } finally { await refresh(); }
   return up;
 }
-function removeDialog(app, then) {
+async function removeDialog(app, then) {
+  const goes = app.git ? await git.removal(app) : "It stops and leaves this list. Its folder and its data stay where they are.";
   const users = apps.filter((a) => a.shares.some((s) => app.kinds.some((k) => k.from === s.from))).map((a) => a.name);
   ask({
-    title: `Remove ${app.name}?`, say: `It stops and leaves this list. Its folder and its data stay where they are.${users.length ? ` What it gives ${users.join(", ")} stops working until it's back.` : ""}`, yes: "Remove",
+    title: `Remove ${app.name}?`, say: `${goes}${users.length ? ` What it gives ${users.join(", ")} stops working until it's back.` : ""}`, yes: "Remove",
     then: async () => { await invoke("forget", { id: app.id }); open.delete(app.id); await refresh(); await then(); },
   });
 }
@@ -772,6 +802,21 @@ await listen("status", async ({ payload: [id, s] }) => {
   }
   await refreshTab();
   render();
+});
+/** Draws at once, or when the dialog that's open has gone. */
+const whenClear = (draw) => (dialog() ? dialog().addEventListener("close", () => setTimeout(() => whenClear(draw)), { once: true }) : draw());
+/** Apps came, went or changed version, or there is a newer one. */
+await listen("apps", async () => {
+  const had = new Map(apps.map((a) => [a.id, a.dir]));
+  await refresh();
+  for (const a of apps) if (open.has(a.id) && had.get(a.id) !== a.dir) await load(a.id);
+  if (page === "market") whenClear(render); else renderStatus();
+});
+/** A list in Git was looked at again. */
+await listen("market", async () => {
+  if (page !== "market") return;
+  await market.again();
+  whenClear(render);
 });
 await listen("schedules", ({ payload: id }) => id === current && tab === "workers" && renderGoing());
 // Something is shared, or no longer, or its tunnel has news.

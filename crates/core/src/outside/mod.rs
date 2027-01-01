@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use cell_host::random_hex;
+use cell_host::{App, random_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -257,6 +257,14 @@ fn plain(name: &str) -> Answer<String> {
     Ok(name)
 }
 
+/// The paths for others that `new` has and `old` doesn't.
+fn more_paths(old: &App, new: &App) -> Option<String> {
+    old.outside.as_ref()?;
+    let Some(paths) = &new.outside else { return Some("everything in it, and not only what it has for others".into()) };
+    let more: Vec<_> = paths.iter().filter(|p| !old.is_outside(p)).map(String::as_str).collect();
+    (!more.is_empty()).then(|| more.join(", "))
+}
+
 impl Core {
     /// Opens and closes doors and tunnels, so that they are as the settings say.
     pub(crate) fn settle_outside(self: &Arc<Self>) {
@@ -478,6 +486,13 @@ impl Core {
         Ok(())
     }
 
+    /// What whoever has a pass for an app can reach in a new version of it, and can't in this one.
+    pub(crate) fn more_outside(&self, id: &str, old: &App, new: &App) -> Option<String> {
+        let shared = self.outside.kept.lock().unwrap().apps.get(id).is_some_and(|a| a.on || !a.passes.is_empty());
+        let more = more_paths(old, new).filter(|_| shared)?;
+        Some(crate::apps::plain(&format!("From the internet, whoever has a pass can reach {more}")))
+    }
+
     pub(crate) fn make_pass(&self, id: &str, name: &str, days: Option<u32>) -> Answer<Made> {
         let name = plain(name)?;
         let days = days.unwrap_or(DAYS.0);
@@ -519,6 +534,15 @@ impl Core {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_new_version_says_what_more_others_can_reach() {
+        let app = |outside: &str| App::parse(&format!(r#"{{"id":"a.b","name":"A","compatibilityDate":"2026-12-01","workers":{{"web":{{"main":"a.js"}}}}{outside}}}"#)).unwrap();
+        let (all, some, none) = (app(""), app(r#","outside":["/a","/b/"]"#), app(r#","outside":[]"#));
+        assert_eq!(more_paths(&some, &app(r#","outside":["/a/x","/b","/c"]"#)).as_deref(), Some("/b, /c"));
+        assert!(more_paths(&some, &all).is_some_and(|m| m.starts_with("everything")));
+        assert!([(&all, &some), (&all, &all), (&some, &some), (&some, &none)].iter().all(|(old, new)| more_paths(old, new).is_none()));
+    }
 
     #[test]
     fn a_pass_is_for_one_app_while_it_lasts() {
