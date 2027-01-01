@@ -13,8 +13,8 @@ test("what may come in by itself", () => {
 });
 test("which tags are versions", () => assert.deepEqual(versions("a1\trefs/tags/v0.2.0\nb2\trefs/tags/v0.3.0-beta\nc3\trefs/tags/trial-v9.9.9\nd4\trefs/tags/nightly", "v"), ["0.2.0"]));
 test("only his own projects are followed", () => assert.deepEqual(
-  used({ dependencies: { a: "github:me/a#v1.0.0", x: "github:other/x#v1.0.0", y: "^1.0.0" }, devDependencies: { b: "github:me/b#v0.1.0", c: "github:me/c#abcdef1" } }, "me", "v"),
-  [{ name: "a", repo: "me/a", version: "1.0.0", flag: "--save-prod" }, { name: "b", repo: "me/b", version: "0.1.0", flag: "--save-dev" }]));
+  used({ dependencies: { a: "github:me/a#v1.0.0", x: "github:other/x#v1.0.0", y: "^1.0.0" }, devDependencies: { b: "github:me/b#v0.1.0", c: "github:me/c#abcdef1" }, follows: { d: "github:me/d#v2.0.0" } }, "me", "v"),
+  [{ name: "a", repo: "me/a", version: "1.0.0", flag: "--save-prod" }, { name: "b", repo: "me/b", version: "0.1.0", flag: "--save-dev" }, { name: "d", repo: "me/d", version: "2.0.0", flag: "" }]));
 
 test("a merge gets a version, and the same commit never gets two", () => {
   const top = mkdtempSync(join(tmpdir(), "versions-")), work = join(top, "work"), git = (...a) => execFileSync("git", a, { cwd: work, encoding: "utf8" }).trim();
@@ -22,8 +22,9 @@ test("a merge gets a version, and the same commit never gets two", () => {
   git("init", "-qb", "main"); git("config", "user.name", "t"); git("config", "user.email", "t@t"); git("remote", "add", "origin", join(top, "origin.git"));
   const write = (file, o) => writeFileSync(join(work, file), `${JSON.stringify(o, null, 2)}\n`), read = (file) => JSON.parse(readFileSync(join(work, file), "utf8"));
   write("package.json", { name: "p", version: "0.1.0" }); write("app.json", { name: "P", version: "0.1.0", workers: { w: { version: "kept" } } }); write("package-lock.json", { name: "p", version: "0.1.0", lockfileVersion: 3, requires: true, packages: { "": { name: "p", version: "0.1.0" } } });
+  mkdirSync(join(work, "example")); write("example/app.json", { name: "E", version: "9.0.0" });
   const commit = (m) => { git("add", "-A"); git("commit", "-qm", m); git("push", "-q", "origin", "main"); };
-  const versionsRun = (TEST = "true") => { try { execFileSync(process.execPath, [join(import.meta.dirname, "versions.mjs")], { cwd: work, stdio: "pipe", env: { ...process.env, TEST, OWNER: "me", PREFIX: "v", UPDATES: "false", GITHUB_REF_NAME: "main" } }); return true; } catch { git("checkout", "-q", "."); return false; } };
+  const versionsRun = (TEST = "true", more = {}) => { try { execFileSync(process.execPath, [join(import.meta.dirname, "versions.mjs")], { cwd: work, stdio: "pipe", env: { ...process.env, INSTALL: "true", BUMP: 'npm version "$VERSION" --no-git-tag-version --allow-same-version', TEST, GITHUB_OUTPUT: "", OWNER: "me", PREFIX: "v", UPDATES: "false", GITHUB_REF_NAME: "main", ...more } }); return true; } catch { git("checkout", "-q", "."); return false; } };
   const tags = () => execFileSync("git", ["--git-dir", join(top, "origin.git"), "tag"], { encoding: "utf8" }).trim().split("\n");
 
   commit("one"); assert(versionsRun()); assert.deepEqual(tags(), ["v0.1.0"]);
@@ -33,4 +34,11 @@ test("a merge gets a version, and the same commit never gets two", () => {
   assert.equal(read("package.json").version, "0.1.1"); assert.deepEqual(read("app.json"), { name: "P", version: "0.1.1", workers: { w: { version: "kept" } } });
   write("package.json", { name: "p", version: "0.2.0" }); commit("more than a fix"); assert(versionsRun()); assert.deepEqual(tags(), ["v0.1.0", "v0.1.1", "v0.2.0"]);
   assert.equal(git("show", "origin/main:app.json").includes('"version": "0.2.0"'), true);
+  assert.equal(read("example/app.json").version, "9.0.0");
+
+  // One that it gets by itself, from a repository of somebody else's that has a small new version and a bigger one.
+  const other = join(top, "site/me/tool.git"); execFileSync("git", ["clone", "-q", "--bare", join(top, "origin.git"), other], { stdio: "ignore" });
+  for (const v of ["1.0.0", "1.0.4"]) execFileSync("git", ["--git-dir", other, "tag", `v${v}`, "main"]);
+  write("package.json", { name: "p", version: "0.2.0", follows: { tool: "github:me/tool#v1.0.0" } }); commit("follow"); assert(versionsRun("true", { UPDATES: "true", GITHUB_SERVER_URL: join(top, "site") }));
+  assert.equal(read("package.json").follows.tool, "github:me/tool#v1.0.4"); assert.equal(read("package.json").version, "0.2.1"); assert.match(git("log", "-1", "--format=%s"), /^0\.2\.1: tool 1\.0\.4$/);
 });

@@ -14,6 +14,13 @@ and for the apps it installs from Git, so a library, an app and Cell itself all 
 version by hand, name it: `npm install --allow-git=all "<name>@github:<owner>/<repo>#v<version>"`. Changing the line in
 `package.json` isn't enough, since npm then keeps the commit that its lock file has.
 
+A project that gets another one by itself, and not with npm, says which version in `"follows"` at the top of its
+`package.json`, in the same form, and reads it from there:
+
+```json
+"follows": { "artifacts": "github:phantamorphism/artifacts#v0.3.0" }
+```
+
 **Making versions** is one file, `.github/workflows/versions.yml`:
 
 ```yaml
@@ -43,6 +50,10 @@ jobs:
   `package.json` in the same pull request: `0.3.4` becomes `0.4.0`. That one never comes in by itself. Each project that
   uses it gets an issue that says what is new.
 - **If the tests fail**, nothing changes, and an issue links to what failed.
+
+The number is in `package.json`. Every `app.json` that had the same number gets the new one too, and Cell reads it there.
+A project that says its version in more places, or doesn't use npm, sets `bump` and `install`: see `action.yml`. A private
+repository can leave out `push`, so that a day's merges make one version and use fewer of the minutes that GitHub gives.
 
 From `1.0.0` on, the first number is the one that waits. Tags never move.
 

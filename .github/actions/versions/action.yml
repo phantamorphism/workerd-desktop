@@ -4,6 +4,12 @@ inputs:
   test:
     description: What has to pass before anything gets a version
     required: true
+  install:
+    description: Gets what the project needs
+    default: npm ci --no-audit --no-fund
+  bump:
+    description: Writes $VERSION wherever the project says it, apart from app.json
+    default: npm version "$VERSION" --no-git-tag-version --allow-same-version
   owner:
     description: Whose projects are followed. Every other package is left alone
     default: ${{ github.repository_owner }}
@@ -15,12 +21,19 @@ inputs:
     default: ""
   token:
     default: ${{ github.token }}
+outputs:
+  tag:
+    description: The tag that was made, or nothing
+    value: ${{ steps.versions.outputs.tag }}
 runs:
   using: composite
   steps:
-    - shell: bash
+    - id: versions
+      shell: bash
       run: node "$GITHUB_ACTION_PATH/versions.mjs"
       env:
+        INSTALL: ${{ inputs.install }}
+        BUMP: ${{ inputs.bump }}
         TEST: ${{ inputs.test }}
         OWNER: ${{ inputs.owner }}
         UPDATES: ${{ inputs.updates || github.event_name != 'push' }}
