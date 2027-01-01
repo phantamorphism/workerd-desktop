@@ -199,6 +199,16 @@ An app says which extensions come with it, and they're added with it and start a
 Git and for an app that a command opens; and one Restart runs the new code of the app and of its extensions, where a
 mistake in the app stops nothing and one in an extension leaves that one running as it was.
 
+## 22. Links and frames of other sites
+
+A link to another site opens in the person's own browser. An app's window shows a page that another site has for being
+shown, if `app.json` names the site.
+
+**Works when** a frame of a named site shows in Cell's window, in a window of its own and in an app that runs by itself; one
+of another site stays empty, also when a named site leads there; the window itself stays at the app; a link on the page or in a frame opens in the browser after a click and never without
+one; and someone who adds
+the app, or an update that names another site, sees which.
+
 ## Next
 
 - **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.
