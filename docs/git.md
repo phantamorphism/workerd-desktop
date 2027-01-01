@@ -119,6 +119,8 @@ with a button to install it. It needs one file at its top, `market.json`:
   repository. It can be 1 MB, and name 1000 apps.
 - **Cell looks once a day** for a new list, and keeps the last one for when there's no network. The list has versions in
   the same way as an app: with version tags, the newest one counts, and otherwise the main branch.
+- **An app that you have from a folder** shows as being there when the folder is a clone of the same repository. Cell reads
+  that in the clone. It can't tell for another folder, and then says so after a look, before anything is installed.
 - **A path on your computer** in someone else's list is left out. So is what Cell can't read, and the marketplace says so.
 
 It's added with the same addresses, so a list can be on a branch or in a folder: `someone/apps#:lists/small`. A private one

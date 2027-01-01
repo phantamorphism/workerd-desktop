@@ -7,6 +7,7 @@ mod backup;
 pub mod client;
 mod clones;
 mod commands;
+mod display;
 mod events;
 mod git;
 mod login;
@@ -37,7 +38,7 @@ use cell_host::{App, Host, Status, Tools};
 use serde::{Deserialize, Serialize};
 
 pub use access::Access;
-pub use apps::plain;
+pub use apps::{already, plain};
 pub use cell_host::data_folder;
 use cell_host::home;
 pub use web::PAGES;
