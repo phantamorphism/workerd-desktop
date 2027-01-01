@@ -425,6 +425,7 @@ name = "cell-core"
 version = "0.1.0"
 dependencies = [
  "cell-host",
+ "cell-palette",
  "libc",
  "serde",
  "serde_json",
@@ -458,6 +459,10 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
 ]
+
+[[package]]
+name = "cell-palette"
+version = "0.1.0"
 
 [[package]]
 name = "cesu8"
@@ -3316,6 +3321,7 @@ version = "0.1.0"
 dependencies = [
  "cell-desktop",
  "cell-host",
+ "cell-palette",
  "tauri",
  "tauri-build",
 ]

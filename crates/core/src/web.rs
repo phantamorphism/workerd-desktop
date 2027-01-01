@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use cell_host::http::{Forward, Head, Stream, answer, forward};
 use cell_host::{Host, Status};
+use cell_palette::Files;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -27,10 +28,12 @@ const BEAT: Duration = Duration::from_secs(15);
 macro_rules! page {
     ($($name:literal),+) => { &[$(($name, include_bytes!(concat!("../ui/", $name)))),+] };
 }
-const PAGE: &[(&str, &[u8])] = page!(
-    "index.html", "style.css", "main.js", "art.js", "choose.js", "config.js", "desktop.js", "dom.js", "market.js", "settings.js", "view.js", "web.js",
-    "gear.svg", "left.svg", "out.svg", "plus.svg", "shop.svg", "side.svg", "sliders.svg"
+const PAGE: Files = page!(
+    "index.html", "style.css", "main.js", "art.js", "choose.js", "config.js", "desktop.js", "dom.js", "market.js", "settings.js", "view.js", "web.js"
 );
+
+/// Cell's page, and the library that it's made with. The desktop window shows the same files.
+pub const PAGES: &[Files] = &[PAGE, cell_palette::FILES];
 
 /// Scripts come from here alone, and nobody can put the page in a frame. Apps show in frames on it.
 const POLICY: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; \
@@ -132,13 +135,15 @@ fn from_browser(s: &Stream, inside: &impl Inside) -> io::Result<()> {
 
 fn file(s: &Stream, path: &str) -> io::Result<()> {
     let name = if path == "/" { "index.html" } else { path.trim_start_matches('/') };
-    let Some((_, bytes)) = PAGE.iter().find(|(n, _)| *n == name) else {
+    let Some((_, bytes)) = PAGES.iter().copied().flatten().find(|(n, _)| *n == name) else {
         return say(s, 404, "There is no such page.");
     };
     let kind = match name.rsplit('.').next() {
         Some("html") => "text/html; charset=utf-8",
         Some("js") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
+        Some("woff2") => "font/woff2",
+        Some("txt") => "text/plain; charset=utf-8",
         _ => "image/svg+xml",
     };
     answer(s, 200, &[

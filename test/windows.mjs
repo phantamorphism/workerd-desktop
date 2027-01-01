@@ -22,7 +22,7 @@ const app = (n, port) => {
   const call = async (...args) => (await fetch(`http://127.0.0.1:${port}/call`, { method: "POST", body: JSON.stringify(args) })).json();
   return { dir, call };
 };
-const add = async (p, dir) => { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); await p.sees("isn't running"); };
+const add = async (p, dir) => { await p.click("Add app"); await p.fill("dialog .pick input", dir); await p.click("Add"); await p.sees("isn't running"); };
 const shown = (name) => windowNamed(name, 300).then((w) => w !== null);
 
 let p;

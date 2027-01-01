@@ -374,7 +374,7 @@ fn main() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(tauri::generate_context!(assets = cell_desktop::Page(cell_core::PAGES)))
         .expect("start Tauri");
     app.run(|app, event| match event {
         // Quit stops everything, unlike closing the window.

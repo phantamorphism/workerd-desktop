@@ -4,6 +4,7 @@
 //! hosts many apps, its [`Home`]. It can move between the two while it's open, and its page goes on
 //! as it was.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,10 +16,28 @@ pub use cell_host::Place;
 use cell_host::{Host, WindowCall};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::{PlatformWebview, WebviewBuilder};
 use tauri::window::WindowBuilder;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Webview, WebviewUrl, WindowEvent, Wry};
+use tauri::{AppHandle, Assets, LogicalPosition, LogicalSize, Manager, Rect, Runtime, Webview, WebviewUrl, WindowEvent, Wry};
+
+/// The pages of a program's own: lists of files that it holds, by the names that its pages ask for.
+pub struct Page(pub &'static [&'static [(&'static str, &'static [u8])]]);
+
+impl<R: Runtime> Assets<R> for Page {
+    fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
+        let name = key.as_ref().trim_start_matches('/');
+        self.0.iter().copied().flatten().find(|(n, _)| *n == name).map(|(_, bytes)| Cow::Borrowed(*bytes))
+    }
+    fn iter(&self) -> Box<AssetsIter<'_>> {
+        Box::new(self.0.iter().copied().flatten().map(|(name, bytes)| (Cow::Borrowed(*name), Cow::Borrowed(*bytes))))
+    }
+    /// The pages have no scripts or styles between their lines.
+    fn csp_hashes(&self, _: &AssetKey) -> Box<dyn Iterator<Item = CspHash<'_>> + '_> {
+        Box::new(std::iter::empty())
+    }
+}
 
 /// Enough for any app, and few enough that one in a loop can't bury the screen.
 const MOST_WINDOWS: usize = 32;

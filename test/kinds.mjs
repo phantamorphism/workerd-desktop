@@ -33,10 +33,10 @@ const shows = () => p.until("the picture", yellow);
 
 try {
   await launched();
-  for (const { dir } of [camera, album]) { await p.click("Add app"); await p.fill("dialog input", dir); await p.click("Add"); await p.sees("isn't running"); }
+  for (const { dir } of [camera, album]) { await p.click("Add app"); await p.fill("dialog .pick input", dir); await p.click("Add"); await p.sees("isn't running"); }
   await p.tab("workers");
   await p.click("css:.choose[data-key='web/b/FILES/kind']");
-  const kinds = () => p.run(() => [...document.querySelectorAll(".choices:popover-open [role=option]")].map((o) => o.innerText.trim().replace(/\s*\n\s*/g, ": ")));
+  const kinds = () => p.run(() => [...document.querySelectorAll(".choices:popover-open [data-value]")].map((o) => o.innerText.trim().replace(/\s*\n\s*/g, ": ")));
   const before = await kinds();
   check("the list has Cell's own kinds at first", before.length === 9 && !before.some((k) => k.startsWith("Shared")), before.length);
   x("windowactivate", await windowNamed("Cell")); await sleep(200); x("key", "Escape");
@@ -45,7 +45,7 @@ try {
   await p.click("Install Shared bucket");
   check("the extension says what it adds to Cell first", await p.sees("Install Shared bucket in Cell?") && await p.sees("a kind of binding that any app can use"));
   shot("kinds-install");
-  await p.click("css:dialog button.main");
+  await p.click("css:dialog .ui-main");
   check("it runs once it's in", await p.sees("1 running", 15000));
 
   const share = async (which, others) => {
@@ -59,7 +59,7 @@ try {
     await p.fill("[data-key='web/b/FILES/to']", "photos");
     if (others) check("it says who has the same one", await p.sees(`Shared with ${others}`));
     shot(`kinds-chosen-${which.id.split(".").at(-1)}`);
-    await p.until("ready", async () => p.run(() => document.querySelector(".save .main")?.disabled === false));
+    await p.until("ready", async () => p.run(() => document.querySelector(".save .ui-main")?.disabled === false));
     await p.click("Save");
     await p.until("saved", async () => which.bucket().from === from);
     return now;
@@ -107,7 +107,7 @@ try {
   await p.tab("workers");
   await p.click("Remove");
   check("removing the extension says who uses it", await p.sees("What it gives Camera, Album stops working until it's back."));
-  await p.click("css:dialog button.main");
+  await p.click("css:dialog .ui-main");
   await p.until("gone", () => p.run((id) => !document.querySelector(`#side [data-app="${id}"]`), S));
   await p.click(`css:#side [data-app="${album.id}"]`);
   await p.tab("workers");

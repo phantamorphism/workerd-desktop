@@ -59,6 +59,8 @@ try {
   check("a command isn't a link", (await ask(portA, "/api/quit", { headers: auth })).status === 405 && alive(a.pid));
   check("localhost leads to its own name", (await ask(portA, "/", { host: `localhost:${portA}` })).headers.location === `http://cell.localhost:${portA}/`);
   check("nobody can frame the page", /frame-ancestors 'none'/.test((await ask(portA, "/")).headers["content-security-policy"]));
+  const letters = await ask(portA, "/palette/fonts/Geist.woff2");
+  check("the page's library comes with it, and its licences", letters.status === 200 && letters.headers["content-type"] === "font/woff2" && (await ask(portA, "/palette/licenses/geist.txt")).text.includes("OPEN FONT LICENSE"));
   check("the file with the token is for this user only", (spawnSync("stat", ["-c", "%a", join(temp, "one/access.json")]).stdout + "").trim() === "600");
   const chat = `dev.example.chat.feature-a.cell.localhost:${portA}`;
   for (let i = 0; i < 100 && (await ask(portA, "/", { host: chat })).status === 503; i++) await sleep(100);
@@ -95,7 +97,7 @@ try {
   writeFileSync(join(notes, "app.json"), JSON.stringify(made));
   await p.click("Add app");
   check("there is no folder dialog that could open elsewhere", await p.run(() => ![...document.querySelectorAll("dialog button")].some((b) => b.textContent === "Browse")));
-  await p.fill("dialog input", notes); await p.click("css:dialog button.main");
+  await p.fill("dialog .pick input", notes); await p.click("css:dialog .ui-main");
   check("an app can be added", await p.sees("Notes isn't running"));
   await p.tab("secrets");
   check("secrets are in a file here, and the page says so", await p.sees("a file that only Cell's user can read"));
@@ -108,13 +110,13 @@ try {
   await p.tab("workers");
   await p.click("Add binding to web");
   await p.fill("[data-key='web/b/NEW/to']", "hello");
-  await p.until("ready", () => p.run(() => document.querySelector(".save .main")?.disabled === false));
+  await p.until("ready", () => p.run(() => document.querySelector(".save .ui-main")?.disabled === false));
   await p.click("Save and restart");
   check("a change is saved, and the app comes back in its frame", await p.until("saved", async () => readFileSync(join(temp, "chat-a/app.json"), "utf8").includes("NEW")) && await p.sees("2 running"));
   await p.click("Back to Chat");
   check("with what it had", await p.inside(() => p.sees("from a browser")));
 
-  await p.click("Add app"); await p.fill("dialog input", sly); await p.click("css:dialog button.main");
+  await p.click("Add app"); await p.fill("dialog .pick input", sly); await p.click("css:dialog .ui-main");
   await p.click("Start Sly");
   await p.sees("3 running");
   const said = JSON.parse(await p.inside(async () => { await p.until("said", () => p.run(() => document.getElementById("said")?.textContent)); return p.run(() => document.getElementById("said").textContent); }));
