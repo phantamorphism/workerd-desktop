@@ -58,6 +58,13 @@
         }
       ]
     },
+    "folders": {
+      "description": "Folders of whoever uses the app that it wants to reach. Which ones those are is up to them, and the app gets\nnothing until they choose. So this says what each is for, and never where it is.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Folder"
+      }
+    },
     "icon": {
       "description": "For the marketplace and a published app: a square PNG, 1024 pixels wide or more.",
       "type": [
@@ -340,6 +347,19 @@
           ]
         },
         {
+          "description": "One of this app's `folders`, to read and write files in.",
+          "type": "object",
+          "properties": {
+            "folder": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "folder"
+          ]
+        },
+        {
           "description": "Something else that an extension of Cell adds, to `fetch()`.",
           "type": "object",
           "properties": {
@@ -459,6 +479,24 @@
       "additionalProperties": false,
       "required": [
         "app"
+      ]
+    },
+    "Folder": {
+      "description": "A folder that someone chooses for the app, on the computer that Cell runs on.",
+      "type": "object",
+      "properties": {
+        "about": {
+          "description": "What the app wants it for, in a few words, such as \"The pictures to show\". Whoever chooses reads this.",
+          "type": "string"
+        },
+        "write": {
+          "description": "Whether the app also wants to change and delete what's in it. Otherwise it only reads.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "about"
       ]
     },
     "Gives": {

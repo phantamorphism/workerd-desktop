@@ -191,9 +191,20 @@ An app's secrets can be set without a window, which a container and an app that 
 **Works when** a value that's typed never shows, one from another program arrives whole, neither is in a command, a log or
 a list of processes, and the app has it from its next start, in Cell and by itself.
 
+## 21. A folder of someone's own
+
+An app asks for a folder on the computer, someone chooses which one, and its worker reads and writes files there.
+
+**Works when** an app gets only the folder that was chosen, and runs without one; `..`, encoded paths and links, also one that
+takes a folder's place at the wrong moment, lead nowhere; an app that asks for one, or for more than before, says so before
+it's installed or updated and gets nothing by itself; and the folder can be changed, held to reading and taken away while
+the app runs.
+
 ## Next
 
-- **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.
+- **A folder on another computer,** over SSH. The app stays as it is, and whoever chooses its folder says where that is.
+- **Folders for an app that runs by itself,** and for a published one.
+- **More kinds from extensions of Cell:** buckets on a storage server that speaks S3.
   MinIO, the first idea for a server, isn't maintained any more. A server that wasn't written for Cell
   needs `services` to give it a port or a socket, a folder for its data and a key.
 

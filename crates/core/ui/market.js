@@ -1,6 +1,7 @@
 // The marketplace: every source and what it has, or one app with all that it says about itself.
 import * as art from "./art.js";
 import { $, ask, bar, button, code, crumb, dialog, empty, facts, folderForm, h, icon, invoke, oneOf, problem, title } from "./dom.js";
+import * as folders from "./folders.js";
 import * as git from "./git.js";
 
 let shelves = [], kind = "all", query = "", notice = null;
@@ -48,6 +49,7 @@ export function reach(x, app) {
     x.open && ["Open to", "Anything on this computer can call it"],
     x.public.length > 0 && ["Open to all", `${list(x.public)}. Whoever reaches its address can ask for what's there, with no need to be one of its windows. The app decides what they get.`],
     x.secrets.length > 0 && ["Asks for", `Secrets: ${list(x.secrets)}`],
+    ...x.folders.map((f) => ["Asks for a folder", folders.wish(f)]),
     x.services.length > 0 && ["Runs", `${list(x.services)}. A native program can do anything that you can on this computer.`, { class: "ui-bad" }]);
 }
 

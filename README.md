@@ -162,8 +162,8 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
   `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports, and `assets`
   a [folder of files](#a-folder-of-files) that it serves.
-- **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `job`, `bucket`, `queue`,
-  `topic`, `secret`, `assets`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
+- **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `job`, `bucket`, `folder`,
+  `queue`, `topic`, `secret`, `assets`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
   reach nothing it isn't bound to, apart from the public internet, which `"network": "none"` turns off.
 - **Secrets:** app.json holds their names. The values are in the system's keychain. Set them in the app's settings, or
   from a terminal: `cell secret <app> <name>` asks for the value without showing it, or reads it from another program,
@@ -175,6 +175,7 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
 - **`jobs`:** native programs that run once for each call, such as one that transcribes a recording. See
   [Jobs](#jobs).
 - **`windows`:** what opens with the app, and where in the app each one starts.
+- **`folders`:** folders of whoever uses the app, which they choose. See [A folder of someone's own](#a-folder-of-someones-own).
 - **`access`:** by default only the app's own windows can call it. `"local"` lets in anything on this
   computer, and whoever `--listen` lets in. `port` fixes the port.
 - **`public`:** folders, like `["/files/"]`, that answer without being asked by one of the app's windows. See
@@ -360,6 +361,7 @@ when its schedules ran. What isn't:
 - **Secrets.** A backup has only their names, and `restore` says which ones you have to set. What an app saves itself
   is in it, also if that's a token.
 - **The app.** Its code and its `app.json` are in your own folder.
+- **Folders that you chose for it.** They're yours, and stay as they are when its data is put back. So does the choice.
 - **What a page keeps in the browser,** such as `localStorage`, and what a native service keeps somewhere else.
 - **Apps that run with `--standalone`,** and published ones.
 
@@ -390,6 +392,49 @@ const cat = await env.PHOTOS.get("2026/cat.jpg", { range: req.headers });
 - **A new bucket** needs only its name in `app.json`: it's made, empty, when the app starts.
 
 To see it, install Files from the marketplace, or run `examples/files`.
+
+## A folder of someone's own
+
+An app can ask for a folder on the computer, such as one with notes or pictures. It says what for, and never where:
+
+```json
+"bindings": { "TEXTS": { "folder": "texts" } }
+```
+```json
+"folders": { "texts": { "about": "The text files to open and change", "write": true } }
+```
+
+Whoever uses the app chooses the folder, under **Choose folder** in the app's bar or in its settings under **Folders**,
+where they can also change it or take it away. All of that counts at once, with no restart.
+
+```ts
+const folder = await env.TEXTS.info();                   // { name, write, available }, or null if none is chosen
+const { entries, cursor } = await env.TEXTS.list("2026"); // [{ name, kind, size, modified, etag }], 1000 at a time
+const text = await (await env.TEXTS.read("2026/may.md"))?.text();          // a Response, or null
+const part = await env.TEXTS.read("talk.mp4", { range: req.headers });     // for a player that asks for parts
+await env.TEXTS.write("2026/june.md", "...");            // whole or not at all, with the folders on the way
+await env.TEXTS.delete("2026/june.md");                  // for good, or a folder with nothing in it
+```
+
+- **Without a folder** the app runs all the same. `info()` is `null` and the other calls throw, so a page can say what's missing.
+- **What an app asks for shows before it's in,** from the marketplace, a folder or Git, and when a new version asks for more.
+  Adding an app gives it no folder, also with `cell <folder>`, which adds it without asking.
+- **It reads, and writes only if both say so:** `"write": true` in `app.json`, and whoever chose the folder. An app that starts to
+  ask for it later still only reads, until someone allows it in its settings.
+- **Nothing outside of it is in reach.** A path with `..` is refused, and one that's encoded is only an odd name. Links in the folder
+  aren't followed, wherever they lead. The app learns the folder's own name, and not where it is. Native programs of an
+  app aren't held to any of this: they can do all that you can.
+- **Some can't be chosen:** your home folder and what it's in, the system's own, and any folder that has Cell's data, its logs or its backups
+  in it or is in there, where they are now. Where other apps of Cell run from, an app that may write could change them, so Cell asks once more.
+- **A file's type isn't told.** `read()` always says `application/octet-stream`. Someone else may have made what's in
+  there, so think before you show it as a page.
+- **It's on the computer that Cell runs on,** also when you use Cell from a browser somewhere else. In a container, only what's in
+  there or in a volume can be chosen.
+- **Backups leave it out,** since it isn't the app's. Removing the app leaves it as it is, and forgets the choice.
+- **On Cloudflare** there are no such folders, so the same app gets what it gets here without one. Use a bucket for files there.
+  An app that runs with `--standalone`, or that you publish, can't ask for its folders yet either.
+
+To see it, install Plain text from the marketplace, or run `cell examples/plain-text`.
 
 ## Pictures in a sandboxed frame
 
@@ -615,7 +660,7 @@ window of yours, as `crates/manager` does.
 | `Dockerfile` | The core in a container |
 | `docs` | What a repository needs for Cell to install an app from it |
 | `packages/sdk` | The npm package: the command, and the types that workers import |
-| `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, an extension of Chat, Files, in a bucket, and Shared bucket, an extension of Cell |
+| `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, an extension of Chat, Files, in a bucket, Plain text, in a folder that you choose, and Shared bucket, an extension of Cell |
 
 ```sh
 npm test                 # the library, against real workerd processes

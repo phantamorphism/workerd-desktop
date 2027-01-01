@@ -1,10 +1,12 @@
 //! Drives a host from a script, without windows: one command per line on stdin, one JSON answer per
 //! line on stdout. The tests in `test/` use it. Usage: drive <workerd> <esbuild> <state folder>
 
+use std::collections::HashMap;
 use std::io::{Write, stdin, stdout};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
-use cell_host::{Host, Tools};
+use cell_host::{Chosen, Host, Tools};
 use serde_json::json;
 
 fn main() {
@@ -18,6 +20,9 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let chosen = Arc::new(Mutex::new(HashMap::<(String, String), Chosen>::new()));
+    let now = chosen.clone();
+    host.on_folders(move |id, name| now.lock().unwrap().get(&(id.to_owned(), name.to_owned())).cloned());
     println!("{}", json!({ "ok": true }));
     let mut held = None;
     for line in stdin().lines().map_while(Result::ok) {
@@ -69,6 +74,17 @@ fn main() {
                 Ok(old) => json!({ "old": old }),
                 Err(e) => json!({ "error": e }),
             },
+            // A folder's name in app.json, r or w, and its path. Without a path it's taken away.
+            "folder" => {
+                let mut words = b.splitn(3, ' ');
+                let (key, how) = ((a.to_owned(), words.next().unwrap_or("").to_owned()), words.next().unwrap_or(""));
+                let mut chosen = chosen.lock().unwrap();
+                match words.next() {
+                    Some(path) => chosen.insert(key, Chosen { path: path.into(), write: how == "w", refused: None }),
+                    None => chosen.remove(&key),
+                };
+                json!({})
+            }
             "memory" => json!(host.memory()),
             _ => json!({ "error": "unknown command" }),
         };

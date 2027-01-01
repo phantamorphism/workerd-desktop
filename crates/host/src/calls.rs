@@ -54,6 +54,8 @@ pub(crate) enum Route {
     Json(Value),
     /// It's about one of the app's jobs.
     Job,
+    /// It's about one of the folders that someone chose for the app.
+    Folder,
     Refuse(u16, String),
     /// Pass it on to a worker of another app.
     Forward { port: u16, session: String, worker: String, path: String, by: String },
@@ -63,6 +65,8 @@ pub(crate) trait Calls: Send + Sync + 'static {
     fn route(self: &Arc<Self>, pid: u32, head: &Head) -> Route;
     /// Answers what a worker asks of its app's jobs. Files stream in and out.
     fn job(self: &Arc<Self>, pid: u32, head: &Head, from: BufReader<&Stream>) -> io::Result<()>;
+    /// The same for its folders.
+    fn folder(&self, pid: u32, head: &Head, from: BufReader<&Stream>) -> io::Result<()>;
     fn window(&self, pid: u32, call: WindowCall) -> Result<Value, String>;
 }
 
@@ -82,6 +86,7 @@ fn handle(s: &Stream, calls: &Arc<impl Calls>) -> io::Result<()> {
             }
         }
         Route::Job => calls.job(pid, &head, from),
+        Route::Folder => calls.folder(pid, &head, from),
         Route::Json(value) => say(200, &value.to_string()),
         Route::Refuse(status, why) => say(status, &why),
         // The host alone says who is calling.

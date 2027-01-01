@@ -85,6 +85,13 @@ try {
   const threw = await (await fetch(`${j.origin}/WORK/create`, { method: "POST", body: "{}" })).json();
   check("and a worker that starts one hears why", /native programs don't run on Cloudflare/.test(threw.threw), JSON.stringify(threw));
 
+  const folder = make("folder", "test/folder");
+  check("it says that there are no folders there", folder.said.includes("There are no folders of anyone's computer there"));
+  const f = await dev(folder, 8891, "dev-example-folder.jsonc");
+  stops.push(f.stop);
+  const told = async (call, ...args) => (await fetch(`${f.origin}/FILES/${call}`, { method: "POST", body: JSON.stringify(args) })).json();
+  check("and a worker can tell, as it can here before one is chosen", (await told("info")) === null && /no folder is chosen/.test((await told("list")).threw) && /no folder is chosen/.test((await told("delete", "x")).threw));
+
   const n = await dev(notes, 8831, "dev-example-notes.jsonc");
   stops.push(n.stop);
   const post = (path, body) => fetch(n.origin + path, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json());

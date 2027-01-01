@@ -1,0 +1,85 @@
+// The folders of someone's own that an app asks for: what app.json says about each, and which one it got.
+import { free, renameFolder } from "./config.js";
+import { ask, button, check, code, desktop, field, folderForm, h, invoke, problem } from "./dom.js";
+
+/** What an app says that it's for. Those are its own words, so they're set apart from Cell's. */
+const quoted = (f) => `"${f.about.replace(/[\s.]+$/, "")}"`;
+/** The same before an install, with what it could do there. */
+export const wish = (f) => `${quoted(f)}. You choose which folder, and it gets no other. ${f.write ? "It asks to change and delete files in it too." : "It only reads there."}`;
+
+/** Those that nobody chose a folder for yet. */
+export const open = (app) => app.folders.filter((f) => !app.picked?.[f.name]);
+
+/** Where what's in a folder could go from this app. */
+function leaves(doc) {
+  const app = doc?.app;
+  if (!app) return null;
+  if (Object.keys(app.services ?? {}).length || Object.keys(app.jobs ?? {}).length) return "It also runs native programs, which can reach all that you can.";
+  // Its page can, whatever app.json says of its workers.
+  return "It can reach the internet, so it could send files there.";
+}
+
+/** An app that can change what other apps do needs one more yes. */
+const giveAfter = (app, write, programs, give) => !write || !programs.length ? give() : ask({
+  title: `Let ${app.name} change programs?`,
+  say: `${programs.join(", ")} ${programs.length > 1 ? "run" : "runs"} from in there. ${app.name} could change what ${programs.length > 1 ? "they do" : "it does"}, and so run anything on this computer.`,
+  yes: "Let it", danger: true, then: give,
+});
+
+/** Asks which folder, and gives the app that one. `then` runs after that. */
+export function choose(app, f, doc, then) {
+  // One that someone held to reading stays that way with another folder.
+  let write = f.write && (app.picked?.[f.name] ? !!app.picked[f.name].write : true);
+  folderForm({
+    title: `Choose a folder for ${app.name}`,
+    say: `It asks for one with ${quoted(f)}. It gets all that's in the folder, and nothing outside of it. ${leaves(doc) ?? ""}`.trim(),
+    extra: f.write && check("folder/write", "Let it change and delete files in there", write, (on) => { write = on; }),
+    label: desktop ? "Folder" : "Folder, on the computer that Cell runs on", action: "Choose",
+    run: (dir) => invoke("look_at_folder", { dir }),
+    then: ({ folder, programs }) => giveAfter(app, write, programs, async () => { await invoke("pick_folder", { id: app.id, name: f.name, dir: folder, write }); await then(); }),
+  });
+}
+
+/** In the bar of an app that has no folder yet. */
+export const chooseButton = (app, doc, then, settings) => {
+  const all = open(app);
+  return all.length > 0 && button("Choose folder", () => (all.length > 1 ? settings("folders") : choose(app, all[0], doc, then)), { "data-key": "choose-folder", "aria-label": `Choose a folder for ${app.name}` });
+};
+
+/** Which folder an app got, and what can be done about it. `now` is what Cell says of it, for the file as it's saved. */
+export function chosen(name, { id, now, app, doc, act, again }) {
+  const f = now?.find((x) => x.name === name), el = (...what) => h("div", { class: "chosen", "data-chosen": name }, what);
+  if (!f) return el(h("p", { class: "ui-soft" }, "Save first, and then choose a folder."));
+  const pick = () => choose(app, f, doc, again);
+  const tell = async (command, more) => { await act(id, () => invoke(command, { id, name, ...more })); await again(); };
+  if (!f.picked) return el(h("div", { class: "ui-card place" }, h("div", { class: "ui-grow ui-soft" }, "No folder yet, so the app has none."), button("Choose", pick, { class: "ui-main", "aria-label": `Choose the folder for ${name}` })));
+  return el(
+    h("div", { class: "ui-card place" },
+      h("div", { class: "ui-grow" }, code(f.picked.folder), h("small", {}, f.picked.write ? "It can read, change and delete what's in there" : "It can only read what's in there")),
+      h("div", { class: "ui-row" },
+        button("Change", pick, { "aria-label": `Change the folder for ${name}` }),
+        button("Take away", () => tell("drop_folder"), { class: "ui-plain", title: "The app can't reach it any more. What's in it stays as it is.", "aria-label": `Take away the folder for ${name}` }))),
+    f.write && check(`f/${name}/allow`, "Let it change and delete files in there", f.picked.write, async (on) => {
+      await giveAfter(app, on, f.programs, () => tell("pick_folder", { dir: f.picked.folder, write: on }));
+      // After a no the box says what holds.
+      await again();
+    }),
+    problem(f.problem),
+    f.picked.write && f.programs.length > 0 && h("p", { class: "hint" }, `${f.programs.join(", ")} ${f.programs.length > 1 ? "run" : "runs"} from in there, so this app could change what ${f.programs.length > 1 ? "they do" : "it does"}.`));
+}
+
+export function draw(app, does) {
+  const { input, edit, remove } = does;
+  return [
+    h("p", { class: "hint" }, "Folders of your own that this app asks for. You choose which ones it gets, it reaches nothing outside of them, and links in them lead nowhere. Cell's backups leave them out."),
+    Object.entries(app.folders ?? {}).map(([name, f]) => h("section", { "data-folder-of": name },
+      h("header", {}, h("h3", {}, f.about?.trim() || name), remove(`folder ${name}`, (a) => { delete a.folders[name]; })),
+      chosen(name, does),
+      h("h4", {}, "What the app asks for"),
+      h("div", { class: "grid" },
+        field("Name", input(`f/${name}/name`, name, (a, v, el) => { if (!renameFolder(a, name, v)) el.value = name; })),
+        field("What it's for", input(`f/${name}/about`, f.about, (a, v) => { a.folders[name].about = v; })),
+        check(`f/${name}/write`, "Changes and deletes files", f.write, (on) => edit((a) => { a.folders[name].write = on || undefined; }))))),
+    button("Add folder", () => edit((a) => { const all = (a.folders ??= {}); all[free(all, "folder")] = { about: "" }; })),
+  ];
+}

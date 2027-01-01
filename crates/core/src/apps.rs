@@ -7,10 +7,12 @@ use std::sync::Mutex;
 
 use cell_host::config::{Access, Added, Extends, FILE, Gives, Network};
 use cell_host::{App, Place, Status};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::clones::Origin;
+use crate::folders::Picked;
 use crate::{Answer, replace};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,8 +24,11 @@ pub struct Entry {
     /// Whether it was running when Cell last ended. If so, it starts again with it.
     pub on: bool,
     /// Windows that someone moved, and where to. The others go where the settings say.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "known_places")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "known")]
     pub places: BTreeMap<String, Place>,
+    /// What someone chose for the folders that it asks for, by their names in app.json.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "known")]
+    pub picked: BTreeMap<String, Picked>,
     /// Where it came from, if Cell got it from Git. Then its folder is Cell's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<Origin>,
@@ -32,9 +37,10 @@ pub struct Entry {
     pub others: Map<String, Value>,
 }
 
-fn known_places<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, Place>, D::Error> {
+/// Those that this version of Cell can read.
+fn known<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> Result<BTreeMap<String, T>, D::Error> {
     let all = BTreeMap::<String, Value>::deserialize(from)?;
-    Ok(all.into_iter().filter_map(|(name, place)| Some((name, serde_json::from_value(place).ok()?))).collect())
+    Ok(all.into_iter().filter_map(|(name, one)| Some((name, serde_json::from_value(one).ok()?))).collect())
 }
 
 /// The list of apps, kept in one file.
@@ -85,6 +91,11 @@ impl Registry {
         self.all().into_iter().find(|e| e.id == id).ok_or_else(|| format!("{id} isn't in the list"))
     }
 
+    /// The same for one of its folders. It's asked at every call of an app, so this copies nothing else.
+    pub fn picked(&self, id: &str, name: &str) -> Option<Picked> {
+        self.entries.lock().unwrap().iter().find(|e| e.id == id)?.picked.get(name).cloned()
+    }
+
     pub fn edit(&self, id: &str, f: impl Fn(&mut Entry)) -> Answer<()> {
         self.change(|all| {
             all.iter_mut().filter(|e| e.id == id).for_each(f);
@@ -127,7 +138,7 @@ impl Registry {
                     format!("{} has the same id, {}. Two apps with one id would share their data.", same.dir.display(), app.id)
                 });
             }
-            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), git, others: Map::new() });
+            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), picked: BTreeMap::new(), git, others: Map::new() });
             Ok(app.id)
         })
     }
@@ -163,8 +174,24 @@ pub struct Links {
     /// Its topics that other apps can follow, and those of others that it follows, as `<app>/<topic>`.
     topics: Vec<String>,
     follows: Vec<String>,
+    folders: Vec<Asked>,
     /// Whether it has a picture of its own.
     icon: bool,
+}
+
+/// A folder that an app asks for. Someone chooses which one it gets.
+#[derive(Debug, Clone, Serialize)]
+pub struct Asked {
+    pub name: String,
+    pub about: String,
+    /// Whether it also wants to change and delete what's in it.
+    pub write: bool,
+}
+
+impl Asked {
+    pub fn all(app: &App) -> Vec<Self> {
+        app.folders.iter().map(|(name, f)| Self { name: name.clone(), about: plain(f.about.trim()), write: f.write }).collect()
+    }
 }
 
 /// A kind of binding that an extension adds, as the list of kinds shows it.
@@ -184,7 +211,8 @@ impl Links {
         let kinds = app.kinds.iter().map(|(id, k)| NewKind { from: format!("{}/{id}", app.id), name: k.name.clone(), about: k.about.clone(), gives: k.gives }).collect();
         let topics = app.shares().map(str::to_owned).collect();
         let follows = app.follows().into_iter().map(|(id, topic)| format!("{id}/{topic}")).collect();
-        Self { topics, follows, uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
+        let folders = Asked::all(&app);
+        Self { topics, follows, folders, uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
     }
 }
 

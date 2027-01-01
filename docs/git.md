@@ -70,7 +70,9 @@ So for an app that people update:
   due as soon as there is a process, and a queue hands out its messages. If the old version comes back after that, so
   do they. They can come twice on Cloudflare too.
 - **Only the app's own data is copied.** What it changed somewhere else stays changed: in a bucket that apps share, in
-  a service on the web, or in files of a native program.
+  a service on the web, in files of a native program, or in a folder that someone chose for it.
+- **A folder that it starts to ask for isn't there at first.** Whoever updates chooses one afterwards, or lets it write in
+  the one that it only read. The new version has to work without, or say what it needs.
 
 Going back later is possible with `someone/app#v1.1.0` after removing the app, and then the old version gets the data as
 it is by then. Cell keeps no older copy itself. Where `cell backup --to <folder>` says where backups go, each update makes

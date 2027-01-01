@@ -275,6 +275,13 @@ fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<Strin
     if !secrets.is_empty() {
         all.push(format!("It asks for these secrets: {}", secrets.join(", ")));
     }
+    for (name, f) in &new.folders {
+        match old_app.and_then(|o| o.folders.get(name)) {
+            None => all.push(format!("It asks for a folder of yours, {}: {name}, \"{}\". It has none until you choose one", if f.write { "to read and to change what's in it" } else { "to read" }, f.about.trim())),
+            Some(had) if f.write && !had.write => all.push(format!("It asks to change and delete what's in the folder for {name}. It still only reads there, until you allow that in its settings")),
+            _ => {}
+        }
+    }
     if let Some(to) = &new.extends {
         let same = old_app.filter(|o| o.extends.as_ref().is_some_and(|e| e.app == to.app));
         let uses: Vec<_> = new.uses().into_iter().filter(|u| !same.is_some_and(|o| o.uses().contains(u))).collect();
@@ -855,6 +862,18 @@ mod tests {
         assert!(grown(Some((&new, here)), (&old, here)).is_empty() && grown(Some((&old, here)), (&old, here)).is_empty());
         assert_eq!(grown(None, (&old, here)).len(), 2);
         assert_eq!(kept_as(&old)[0].1, "web.Room");
+    }
+
+    #[test]
+    fn a_folder_that_it_asks_for_shows() {
+        let here = Path::new("/nowhere");
+        let of = |folders: &str| app(&format!(r#","workers":{{"web":{{"main":"a.js","network":"none"}}}},"folders":{{{folders}}}"#));
+        let (none, reads, writes) = (of(""), of(r#""photos":{"about":"The pictures"}"#), of(r#""photos":{"about":"The pictures","write":true}"#));
+        let said = |old, new| grown(old, (new, here)).join("|");
+        assert_eq!(said(None, &reads), "It asks for a folder of yours, to read: photos, \"The pictures\". It has none until you choose one");
+        assert!(said(Some((&none, here)), &writes).contains("to read and to change"));
+        assert!(said(Some((&reads, here)), &writes).contains("asks to change and delete what's in the folder for photos"));
+        assert!(said(Some((&writes, here)), &reads).is_empty() && said(Some((&reads, here)), &reads).is_empty());
     }
 
     #[test]
