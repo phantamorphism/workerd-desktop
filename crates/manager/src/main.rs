@@ -245,9 +245,24 @@ fn happened(handle: &AppHandle, windows: &Arc<Windows>, core: &Core, event: &str
             }
         }
         "window-call" => {
-            let (n, app, call): (u64, App, WindowCall) = serde_json::from_value(payload)?;
+            let (n, mut app, call): (u64, App, WindowCall) = serde_json::from_value(payload)?;
             let (windows, core) = (windows.clone(), core.clone());
-            thread::spawn(move || core.ask::<Value>("answer", json!({ "n": n, "answer": windows.answer(&app, call) })));
+            thread::spawn(move || {
+                // A new window has the name that the app goes by here, which its host doesn't know.
+                if matches!(call, WindowCall::Open { .. }) && let Ok(named) = core.ask::<App>("app", json!({ "id": app.id })) {
+                    app.name = named.name;
+                }
+                core.ask::<Value>("answer", json!({ "n": n, "answer": windows.answer(&app, call) }))
+            });
+        }
+        // One of them may go by another name.
+        "apps" => {
+            for id in core.running().keys() {
+                if let Ok(app) = core.ask::<App>("app", json!({ "id": id })) {
+                    windows.rename(id, &app.name);
+                }
+            }
+            tell(handle, event, payload);
         }
         "quit" => {
             if !handle.state::<Leaves>().0.swap(true, Ordering::SeqCst) {
