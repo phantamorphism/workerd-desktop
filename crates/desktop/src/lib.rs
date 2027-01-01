@@ -7,18 +7,20 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cell_host::config::{App, Window, is_name, is_path};
 pub use cell_host::Place;
+use cell_host::sites::Site;
 use cell_host::{Host, WindowCall};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
 use tauri::utils::config::BackgroundThrottlingPolicy;
-use tauri::webview::{PlatformWebview, WebviewBuilder};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, PlatformWebview, WebviewBuilder};
 use tauri::window::WindowBuilder;
 use tauri::{AppHandle, Assets, LogicalPosition, LogicalSize, Manager, Rect, Runtime, Webview, WebviewUrl, WindowEvent, Wry};
 
@@ -136,6 +138,33 @@ struct State {
     margins: Margins,
 }
 
+/// A link to another site can't lead a window or a frame there, so it's as if it asked for a window of its own, which
+/// [`outside`] then gets.
+const LINKS: &str = r#"addEventListener("click", (e) => {
+  const a = e.composedPath().find((n) => n.localName === "a" && n.href);
+  if (e.defaultPrevented || !a || a.hasAttribute("download") || !/^https?:$/.test(a.protocol) || a.origin === location.origin || !["", "_self", "_parent", "_top"].includes(a.target)) return;
+  e.preventDefault();
+  open(a.href, "_blank", "noopener");
+});"#;
+/// A click opens one page. What a page asks for so soon after another isn't one.
+const ONE_CLICK: Duration = Duration::from_millis(400);
+
+/// Shows a page in the person's own browser. Cell's own addresses aren't for pages to open: a browser may be signed in there.
+fn outside(app: &str, to: &tauri::Url) {
+    let of_cell = |host: &str| host == "cell.localhost" || host.ends_with(".cell.localhost");
+    if !matches!(to.scheme(), "http" | "https") || to.host_str().is_none_or(|h| of_cell(h.trim_end_matches('.'))) {
+        return eprintln!("{app}: a page asked for {}, which isn't opened in a browser", to.origin().ascii_serialization());
+    }
+    let mut browser = Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+    browser.arg(to.as_str());
+    let app = app.to_owned();
+    std::thread::spawn(move || match browser.status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => eprintln!("{app}: can't open a link in the browser: {status}"),
+        Err(e) => eprintln!("{app}: can't open a link in the browser: {e}"),
+    });
+}
+
 /// The windows of every app that runs.
 pub struct Windows {
     handle: AppHandle,
@@ -143,6 +172,8 @@ pub struct Windows {
     apps: Box<dyn Apps>,
     // Never held while Tauri is called, which may wait for the main thread.
     state: Mutex<State>,
+    /// The sites whose frames each app can show, as its app.json has them now.
+    frames: Arc<Mutex<BTreeMap<String, Vec<Site>>>>,
     count: AtomicU64,
 }
 
@@ -167,6 +198,7 @@ impl Windows {
             home,
             apps,
             state: Mutex::new(State { views: BTreeMap::new(), shown: None, margins }),
+            frames: Arc::default(),
             count: AtomicU64::new(0),
         })
     }
@@ -195,6 +227,11 @@ impl Windows {
         rx.recv().map_err(|_| "the program is closing".to_owned())?
     }
 
+    fn know(&self, app: &App) {
+        let sites = app.frames.iter().filter_map(|s| Site::parse(s).ok()).collect();
+        self.frames.lock().unwrap().insert(app.id.clone(), sites);
+    }
+
     fn changed(&self, id: &str) {
         if let Some(home) = &self.home {
             home.changed(id);
@@ -204,6 +241,7 @@ impl Windows {
     /// Opens one of an app's windows, or brings it to the front when it's open already. Without a
     /// home, every window is one of its own.
     pub fn open(self: &Arc<Self>, app: &App, name: &str, window: &Window, place: Place, returns: bool) -> Result<(), String> {
+        self.know(app);
         let label = label(&app.id, name);
         if self.view(&label).is_some() {
             return self.focus(&app.id, name);
@@ -229,10 +267,37 @@ impl Windows {
         if self.view(&label).is_some() {
             return Ok(());
         }
-        let origin = url.origin();
+        let (start, origin, id, frames) = (url.clone(), url.origin(), view.id.clone(), self.frames.clone());
+        let listed = move |to: &tauri::Url| {
+            let Some(host) = to.host_str() else { return false };
+            frames.lock().unwrap().get(&id).is_some_and(|all| all.iter().any(|s| s.fits(to.scheme(), host, to.port())))
+        };
+        let (page, from, last) = (origin.clone(), view.id.clone(), Mutex::new(None::<Instant>));
+        let (own, app, other) = (origin.clone(), view.id.clone(), listed.clone());
         let builder = WebviewBuilder::new(&label, WebviewUrl::External(url))
-            // The page has no Tauri commands, and it can't leave its own app.
-            .on_navigation(move |to| to.origin() == origin)
+            // The page has no Tauri commands, and it can't leave its own app. This is asked for frames too, and doesn't
+            // say for which, so a page that went to a site whose frames it can show is brought back below.
+            .on_navigation(move |to| {
+                let ok = to.origin() == own || matches!(to.as_str(), "about:blank" | "about:srcdoc") || listed(to);
+                if !ok {
+                    eprintln!("{app}: its window didn't show {}. To show a site in a frame, add it to \"frames\" in app.json", to.origin().ascii_serialization());
+                }
+                ok
+            })
+            .on_page_load(move |webview, page| {
+                if page.event() == PageLoadEvent::Started && page.url().origin() != origin && other(page.url()) {
+                    let _ = webview.navigate(start.clone());
+                }
+            })
+            .initialization_script_for_all_frames(LINKS)
+            .on_new_window(move |to, _| {
+                let mut last = last.lock().unwrap();
+                if to.origin() != page && last.is_none_or(|at| at.elapsed() > ONE_CLICK) {
+                    *last = Some(Instant::now());
+                    outside(&from, &to);
+                }
+                NewWindowResponse::Deny
+            })
             // Like a tab in the background, and never suspended: it may hold a connection.
             .background_throttling(BackgroundThrottlingPolicy::Throttle);
         // Every app has its own cookies and storage. They all live on 127.0.0.1, and cookies don't
@@ -243,7 +308,7 @@ impl Windows {
             view.own = Some(window.label().to_owned());
             let size = window.inner_size().map_err(text)?;
             self.state().views.insert(label.clone(), view);
-            return window.add_child(builder.auto_resize(), LogicalPosition::new(0, 0), size).map(drop).map_err(|e| {
+            return window.add_child(builder.auto_resize(), LogicalPosition::new(0, 0), size).and_then(|w| only_after_a_click(&w)).map_err(|e| {
                 self.state().views.remove(&label);
                 let _ = window.destroy();
                 e.to_string()
@@ -254,6 +319,7 @@ impl Windows {
         // Past the window's edge until it's hidden, so that it can't flash over another app.
         let away = LogicalPosition::new(window.inner_size().map_err(text)?.width, 0);
         let webview = window.add_child(builder.focused(false), away, room.size).map_err(text)?;
+        only_after_a_click(&webview).map_err(text)?;
         self.state().views.insert(label, view);
         webview.hide().map_err(text)?;
         self.arrange()
@@ -462,6 +528,7 @@ impl Windows {
 
     /// The same, but leaves those that are open where they are.
     pub fn open_missing(self: &Arc<Self>, app: &App) -> Result<(), String> {
+        self.know(app);
         for (name, window) in app.windows.iter().filter(|(name, w)| w.open && self.view(&label(&app.id, name)).is_none()) {
             self.open_or_focus(app, name, window)?;
         }
@@ -618,6 +685,16 @@ fn take_picture(webview: &PlatformWebview, done: impl Fn(Result<Vec<u8>, String>
 #[cfg(not(target_os = "macos"))]
 fn separate_storage(builder: WebviewBuilder<Wry>, storage: PathBuf, _: &str) -> WebviewBuilder<Wry> {
     builder.data_directory(storage)
+}
+
+/// A page can open another one only when someone clicks. Elsewhere that's so from the start.
+#[cfg(target_os = "macos")]
+fn only_after_a_click(webview: &Webview) -> tauri::Result<()> {
+    webview.with_webview(|w| unsafe { (*w.inner().cast::<objc2_web_kit::WKWebView>()).configuration().preferences().setJavaScriptCanOpenWindowsAutomatically(false) })
+}
+#[cfg(not(target_os = "macos"))]
+fn only_after_a_click(_: &Webview) -> tauri::Result<()> {
+    Ok(())
 }
 
 /// macOS 14 and later. Before that, the apps in one manager share their web storage.

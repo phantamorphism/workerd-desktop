@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::cron::Cron;
+use crate::sites::Site;
 
 pub const FILE: &str = "app.json";
 
@@ -61,6 +62,10 @@ pub struct App {
     /// pictures need this.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub public: Vec<String>,
+    /// Other sites whose pages the app's windows can show in a frame, such as `www.youtube.com`, or `*.example.com` for all
+    /// below it. No other site's frame shows there. In a browser every site's does, as on any page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<String>,
     /// The points where extensions can add something to this app.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepts: Vec<String>,
@@ -1029,6 +1034,9 @@ impl App {
                 _ => return err(at, "say what answers: a \"worker\" of this extension, or a \"bucket\"".into()),
             }
         }
+        if let Some(e) = self.frames.iter().find_map(|s| Site::parse(s).err()) {
+            return err("frames".into(), e);
+        }
         for (name, w) in &self.windows {
             let at = format!("windows.{name}");
             if !is_name(name) {
@@ -1294,6 +1302,8 @@ mod tests {
             (r#"{"brings":["x","x"]}"#, "app.json, brings[1]: x is there already"),
             (r#"{"public":["/files/","/"]}"#, "app.json, public: give a folder of the app, like /files/, not \"/\""),
             (r#"{"public":["/files"]}"#, "app.json, public:"),
+            (r#"{"frames":["a.example","https://a.example/post"]}"#, "app.json, frames: \"https://a.example/post\" isn't a site"),
+            (r#"{"frames":["*"]}"#, "app.json, frames:"),
             (r#"{"public":["//evil.example/"]}"#, "app.json, public:"),
             (r#"{"public":["/.host/"]}"#, "app.json, public:"),
             (r#"{"public":["/files/../"]}"#, "app.json, public:"),
