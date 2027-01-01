@@ -196,6 +196,8 @@ try {
   check("a new app is made", await p.sees("My First App") && existsSync(join(temp, "my-first-app/src/web.js")));
   check("and runs as it is", await p.sees("3 running") && (await windowNamed("My First App")) !== null);
   await add(p, probe);
+  // Its page comes once it's added, and that closes the settings of the one before.
+  await p.until("its page", () => p.run(() => document.querySelector("#bar .ui-title")?.textContent === "Probe"));
   await p.tab("logs");
   await p.sees("probe: done");
   const log = (await p.text()).split("\n").filter((l) => l.includes("probe:"));

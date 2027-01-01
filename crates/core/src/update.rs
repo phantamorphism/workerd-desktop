@@ -18,7 +18,6 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use crate::client::{Client, build_of};
-use crate::serve::is_held;
 use crate::settings::copy;
 use cell_host::tend::{Cancel, Errand};
 use crate::versions::{self, Version};
@@ -564,14 +563,7 @@ pub fn switch(data: &Path, new: &Path) -> Answer<()> {
     let (env, window) = (hello.hand_on(), hello.window);
     let back = holds(&will.repo, &will.main, &was.main);
 
-    running.ask::<Value>("quit", json!({}))?;
-    let end = Instant::now() + PATIENCE;
-    while is_held(data) {
-        if Instant::now() > end {
-            return Err("Cell didn't stop".into());
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
+    running.quit(data)?;
 
     let storage = settings["storage"].as_str().map(PathBuf::from).filter(|_| workerd_in(&old) != workerd_in(new));
     let copy = Copy::of(data, storage);
@@ -595,11 +587,7 @@ pub fn switch(data: &Path, new: &Path) -> Answer<()> {
         Err(e) => {
             let mut note = e;
             if let Some(core) = Client::find(data) {
-                let _ = core.ask::<Value>("quit", json!({}));
-                let end = Instant::now() + PATIENCE;
-                while is_held(data) && Instant::now() < end {
-                    thread::sleep(Duration::from_millis(50));
-                }
+                let _ = core.quit(data);
             }
             // Without a copy, the new one never started, and nothing has changed.
             if let Some(Err(e)) = copy.ok().map(|copy| copy.put_back()) {

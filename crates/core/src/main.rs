@@ -282,7 +282,7 @@ fn stop() -> Answer<()> {
         return Ok(());
     };
     let hello: Hello = core.ask("hello", json!({}))?;
-    core.ask::<Value>("quit", json!({}))?;
+    core.quit(&data)?;
     println!("Cell has stopped{}.", if hello.running.is_empty() { String::new() } else { format!(", and {} with it", many(hello.running.len(), "app")) });
     Ok(())
 }

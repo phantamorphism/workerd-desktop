@@ -7,12 +7,14 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::UNIX_EPOCH;
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::serve::is_held;
 use crate::update::{repo_of, settle};
 use crate::{Answer, Event, Hello};
 
@@ -81,7 +83,7 @@ impl Client {
         // The new one does what the old one did.
         let mut env = hello.hand_on();
         let apps = running.up()?;
-        running.ask::<Value>("quit", json!({}))?;
+        running.quit(data)?;
         Self::start(data, program, &env, &apps).map_err(|problem| {
             // The old one is still there only when the new one is somewhere else.
             let Some(old) = hello.program.filter(|p| build_of(p).is_ok_and(|build| build == hello.build)) else { return problem };
@@ -91,6 +93,19 @@ impl Client {
                 Err(_) => problem,
             }
         })
+    }
+
+    /// Ends it, and waits until it has let go of its data. Until then no other core can start with that.
+    pub fn quit(&self, data: &Path) -> Answer<()> {
+        self.ask::<Value>("quit", json!({}))?;
+        let end = Instant::now() + Duration::from_secs(60);
+        while is_held(data) {
+            if Instant::now() > end {
+                return Err("Cell didn't stop".into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
     }
 
     /// The folders of the apps that run, or that are about to start again.
