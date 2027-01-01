@@ -606,6 +606,13 @@ impl Inner {
                 dir.join(package::BUILD).join(build::CONFIG)
             }
         };
+        let mut assets = std::collections::BTreeMap::new();
+        for (name, a) in app.workers.iter().filter_map(|(name, w)| Some((name, w.assets.as_ref()?))) {
+            assets.insert(name.clone(), match programs {
+                None => build::assets(name, a, dir)?,
+                Some(_) => dir.join(package::BUILD).join("assets").join(name),
+            });
+        }
         let token = random_hex()?;
         let mut vars = std::collections::BTreeMap::new();
         for name in app.secrets() {
@@ -634,7 +641,8 @@ impl Inner {
             has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
             has_buckets: !app.buckets().is_empty(),
             has_queues: app.has_queues(),
-            experimental: !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
+            experimental: !assets.is_empty() || !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
+            assets,
             env: vars,
         })
     }

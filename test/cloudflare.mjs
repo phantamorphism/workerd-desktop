@@ -5,7 +5,7 @@ import { createHmac } from "node:crypto";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { buckets, check, finish, queues, sleep, temp } from "./lib.mjs";
+import { buckets, check, finish, queues, site, sleep, temp } from "./lib.mjs";
 
 const wrangler = process.env.WRANGLER ? [process.env.WRANGLER] : ["npx", "--yes", "wrangler@4.177.0"];
 const env = { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" };
@@ -69,6 +69,14 @@ try {
   const answers = await queues((path, opts) => fetch(q.origin + path, opts)), right = JSON.parse(readFileSync("test/queue/expected.json"));
   const not = Object.keys(right).filter((k) => !isDeepStrictEqual(answers[k], right[k]));
   check("the same code gets the same from queues there", not.length === 0, not.map((k) => `${k} is ${JSON.stringify(answers[k])}`).join("\n"));
+
+  const files2 = make("site", "test/site");
+  check("an app with folders of files passes a dry run", deploys(files2));
+  const s = await dev(files2, 8881, "dev-example-site.jsonc");
+  stops.push(s.stop);
+  const served = await site(s.origin), want = JSON.parse(readFileSync("test/site/expected.json"));
+  const differs = Object.keys(want).filter((k) => !isDeepStrictEqual(served[k], want[k]));
+  check("and they're served the same there", differs.length === 0, differs.map((k) => `${k} is ${JSON.stringify(served[k])}`).join("\n"));
 
   const job = make("job", "test/job");
   check("it says that jobs don't run there", job.said.includes("create() and get() throw"));

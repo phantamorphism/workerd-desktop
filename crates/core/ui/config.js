@@ -121,6 +121,8 @@ export function tidy(app) {
   const empty = (v) => v == null || v === "" || (typeof v === "object" && !Object.keys(v).length);
   for (const w of Object.values(app.workers ?? {})) {
     for (const k of ["objects", "bindings", "compatibilityFlags", "schedules"]) drop(w, k, empty);
+    for (const k of ["main", "assets"]) drop(w, k, empty);
+    drop(w.assets, "notFoundHandling", (v) => v === "none");
     drop(w, "network", (v) => v === "public");
     for (const s of w.schedules ?? []) drop(s, "missed", (v) => v === "run");
   }

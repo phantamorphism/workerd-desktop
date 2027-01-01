@@ -88,7 +88,8 @@ knock too. Native services have to be built for Linux to run there.
   they were, with their pages and connections.
 - **The sidebar folds** to a strip of app icons. Rest the mouse on one for its name. A green dot says
   that the app runs.
-- **The plus** adds an app: from the marketplace, from a folder, or a new one.
+- **The plus** adds an app: from the marketplace, from a folder, or a new one. One from a folder first says what it can
+  reach, and then starts. If it asks for secrets, it starts when you press **Start**.
 - **An app's own settings** are behind the sliders at the top right: its workers, windows, secrets,
   storage and logs, and Restart, Stop and Remove.
 - **Open in new window** moves an app's window out of the manager without loading its page again. Closing that
@@ -138,9 +139,10 @@ it can reach before it's in.
 ```
 
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
-  `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports.
+  `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports, and `assets`
+  a [folder of files](#a-folder-of-files) that it serves.
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `job`, `bucket`, `queue`,
-  `topic`, `secret`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
+  `topic`, `secret`, `assets`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
   reach nothing it isn't bound to, apart from the public internet, which `"network": "none"` turns off.
 - **Secrets:** app.json holds their names. The values are in the system's keychain.
 - **`services`:** native programs that start with the app, such as a vault in Rust. Each answers HTTP
@@ -158,6 +160,28 @@ it can reach before it's in.
 - **`schedules`:** when to call a worker's `scheduled()`. See [On a schedule](#on-a-schedule).
 
 `app.schema.json` describes every field. Point `$schema` at it for completion in an editor.
+
+## A folder of files
+
+A page with scripts, styles, pictures and fonts of its own goes in a folder, as with
+[static assets](https://developers.cloudflare.com/workers/static-assets/) on Cloudflare:
+
+```json
+"web": { "main": "src/web.ts", "assets": { "directory": "public" }, "bindings": { "FILES": { "assets": true } } }
+```
+
+`public/app.js` is then at `/app.js`, and `public/fonts/own.woff2` at `/fonts/own.woff2`. Nothing has to be listed or
+imported. A page refers to them as on any site: `<script type="module" src="/app.js"></script>`.
+
+- **What isn't a file** goes to the worker. Without `main` there's no worker, only the files. `"notFoundHandling"` can be
+  `"single-page-application"`, so that a page opened at any address gets `index.html`, or `"404-page"` for `404.html`.
+- **`"runWorkerFirst": ["/api/*"]`** has the worker answer there even if there is such a file, and `true` everywhere.
+  `env.FILES.fetch(req)` gets a file from inside the worker.
+- **Pages** are at `/` for `index.html` and at `/about` for `about.html`, unless `htmlHandling` says otherwise.
+  `_headers`, `_redirects` and `.assetsignore` in the folder work as they do there, and are read when the app starts.
+- **A change to a file** is there the next time a page loads, with no restart.
+- **Built by another tool?** Point `directory` at what it makes, such as `dist`. It has to be in the app's folder, and
+  links in it may not lead out of it.
 
 ## On a schedule
 
@@ -429,6 +453,7 @@ and with the same bundled code, and prints the commands to try and deploy them. 
 - **Topics** become a small Worker that sends each event to the queues that follow it. Nothing is kept there for a
   queue that comes later, `message.id` isn't a number, and apps can't follow each other's.
 - **Schedules** are Cron Triggers. A run that's missed there stays missed.
+- **Folders of files** are static assets, copied into the project.
 - **Secrets** are Worker secrets with the same names in `env`.
 - **Buckets** are R2 buckets, with the app's id before their name. Make them before the first deploy: the
   commands to do that are printed too.

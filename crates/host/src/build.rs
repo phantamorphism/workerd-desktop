@@ -7,7 +7,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::config::{Access, Added, App, Binding, Bucket, Gives, Network};
+use crate::config::{Access, Added, App, Assets, Binding, Bucket, Gives, Network};
 
 /// Where the environment carries a secret to workerd.
 pub fn secret_variable(name: &str) -> String {
@@ -83,7 +83,7 @@ pub(crate) const CONFIG: &str = "workerd.capnp";
 pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path) -> Result<PathBuf, String> {
     let io = |e: std::io::Error| format!("{}: {e}", out.display());
     fs::create_dir_all(out).map_err(io)?;
-    for name in app.workers.keys() {
+    for (name, _) in app.workers.iter().filter(|(_, w)| !w.main.is_empty()) {
         worker(app, dir, name, &out.join(format!("{name}.js")), esbuild)?;
     }
     fs::write(out.join(".gate.js"), include_str!("gate.js")).map_err(io)?;
@@ -94,7 +94,7 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path) -> Result<PathBu
     fs::write(out.join(".queues.js"), include_str!("../../../packages/sdk/queues.desktop.js")).map_err(io)?;
     fs::write(out.join(".jobs.js"), include_str!("../../../packages/sdk/jobs.desktop.js")).map_err(io)?;
     let file = out.join(CONFIG);
-    fs::write(&file, config(app)).map_err(io)?;
+    fs::write(&file, config(app, dir)?).map_err(io)?;
     Ok(file)
 }
 
@@ -119,13 +119,70 @@ fn with_props(service: &str, props: &Value) -> String {
     format!("(name = {}, props = (json = {}))", quote(service), quote(&props.to_string()))
 }
 
+/// The service that answers requests for a worker. One with files of its own has those in front of it.
+fn reach(app: &App, worker: &str) -> String {
+    let kind = if app.workers[worker].assets.is_some() { "assets" } else { "worker" };
+    format!("{kind}/{worker}")
+}
+
+/// The folder of a worker's files. A link may not lead out of it: the worker would be able to read whatever it points at.
+pub(crate) fn assets(name: &str, a: &Assets, dir: &Path) -> Result<PathBuf, String> {
+    let at = |why: String| format!("{}, workers.{name}.assets.directory: {why}", crate::config::FILE);
+    let whole = |p: &Path| p.canonicalize().map_err(|e| at(format!("{}: {e}", p.display())));
+    let (app, folder) = (whole(dir)?, dir.join(&a.directory));
+    if !folder.is_dir() {
+        return Err(at(format!("there is no folder {} in {}", a.directory, dir.display())));
+    }
+    let root = whole(&folder)?;
+    if !root.starts_with(&app) {
+        return Err(at(format!("{} leads out of the app's folder", a.directory)));
+    }
+    let mut left = vec![root.clone()];
+    while let Some(next) = left.pop() {
+        for e in fs::read_dir(&next).map_err(|e| at(format!("{}: {e}", next.display())))?.flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => left.push(e.path()),
+                Ok(t) if t.is_symlink() && !e.path().canonicalize().is_ok_and(|to| to.starts_with(&root)) => {
+                    return Err(at(format!("{} is a link that leads out of this folder", e.path().strip_prefix(&app).unwrap_or(&e.path()).display())));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(root)
+}
+
+/// Copies a worker's files, for an app that leaves its folder behind.
+pub(crate) fn copy_assets(app: &App, dir: &Path, to: impl Fn(&str) -> PathBuf) -> Result<(), String> {
+    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(to)?;
+        for e in fs::read_dir(from)? {
+            let e = e?;
+            let (from, to) = (e.path(), to.join(e.file_name()));
+            if from.is_dir() {
+                copy(&from, &to)?
+            } else {
+                fs::copy(&from, &to).map(drop)?
+            }
+        }
+        Ok(())
+    }
+    for (name, a) in app.workers.iter().filter_map(|(name, w)| Some((name, w.assets.as_ref()?))) {
+        let (from, to) = (assets(name, a, dir)?, to(name));
+        // What was there from the last time may be gone since.
+        let _ = fs::remove_dir_all(&to);
+        copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    Ok(())
+}
+
 fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
     let value = match b {
         Binding::Object(target) => {
             let (owner, class) = app.object(worker, target).expect("checked");
             format!("durableObjectNamespace = (className = {}, serviceName = {})", quote(class), quote(&format!("worker/{owner}")))
         }
-        Binding::Worker(target) => format!("service = {}", quote(&format!("worker/{target}"))),
+        Binding::Worker(target) => format!("service = {}", quote(&reach(app, target))),
         Binding::Service(target) => format!("service = {}", quote(&format!("service/{target}"))),
         Binding::Bucket(bucket) => {
             let (name, r2) = match bucket {
@@ -145,6 +202,7 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
             format!("service = (name = {}, entrypoint = \"Extensions\")", quote(&format!("host/extensions/{point}")))
         }
         Binding::Offered(what) => format!("service = {}", quote(&format!("host/offered/{what}"))),
+        Binding::Assets(_) => format!("service = (name = {}, entrypoint = \"AssetWorker\")", quote(&format!("assets/{worker}"))),
         Binding::Windows(_) => "service = (name = \"host/windows\", entrypoint = \"Windows\")".into(),
         Binding::Secret(target) => format!("fromEnvironment = {}", quote(&secret_variable(target))),
         Binding::Value(Value::String(s)) => format!("text = {}", quote(s)),
@@ -157,11 +215,30 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
 const SIGNALS: &str = "enable_abortsignal_rpc";
 
 /// The workerd config. Addresses and folders are left out: they are given when workerd starts.
-fn config(app: &App) -> String {
+fn config(app: &App, dir: &Path) -> Result<String, String> {
     let date = quote(&app.compatibility_date);
     let mut s = String::from("# Made from app.json. Changes here are lost.\nusing Workerd = import \"/workerd/workerd.capnp\";\n\n");
     s += "const config :Workerd.Config = (\n  services = [\n";
     for (name, w) in &app.workers {
+        if let Some(a) = &w.assets {
+            let (folder, mut how) = (assets(name, a, dir)?, a.theirs());
+            for (key, file) in [("headers", "_headers"), ("redirects", "_redirects"), ("ignore", ".assetsignore")] {
+                if let Ok(text) = fs::read_to_string(folder.join(file)) {
+                    how[key] = text.into();
+                }
+            }
+            let then = if w.main.is_empty() {
+                format!("compatibilityDate = {date}, compatibilityFlags = {}", list(w.compatibility_flags.iter().map(|f| quote(f))))
+            } else {
+                format!("userWorker = {}", quote(&format!("worker/{name}")))
+            };
+            // The supervisor puts a link to the folder there.
+            let at = quote(&format!("assets/{name}"));
+            writeln!(s, "    (name = {at}, assets = (path = {at}, config = {}, {then})),", quote(&how.to_string())).unwrap();
+            if w.main.is_empty() {
+                continue;
+            }
+        }
         writeln!(s, "    (name = {}, worker = (", quote(&format!("worker/{name}"))).unwrap();
         writeln!(s, "      modules = [(name = {0}, esModule = embed {0})],", quote(&format!("{name}.js"))).unwrap();
         writeln!(s, "      compatibilityDate = {date},").unwrap();
@@ -206,14 +283,14 @@ fn config(app: &App) -> String {
     };
     let service = |name: &str, to: &str| format!("(name = {}, service = {})", quote(name), quote(to));
     let text = |name: &str, value: &str| format!("(name = {}, text = {})", quote(name), quote(value));
-    let mut gate = vec!["(name = \"TOKEN\", fromEnvironment = \"HOST_TOKEN\")".to_owned(), service("APP", &format!("worker/{}", app.entry()))];
+    let mut gate = vec!["(name = \"TOKEN\", fromEnvironment = \"HOST_TOKEN\")".to_owned(), service("APP", &reach(app, app.entry()))];
     if app.access == Access::Local {
         gate.push(text("OPEN", "yes"));
     }
     if !app.public.is_empty() {
         gate.push(format!("(name = \"PUBLIC\", json = {})", quote(&json!(app.public).to_string())));
     }
-    gate.extend(app.callable().iter().map(|w| service(&format!("call/{w}"), &format!("worker/{w}"))));
+    gate.extend(app.callable().iter().map(|w| service(&format!("call/{w}"), &reach(app, w))));
     gate.extend(app.kinds.values().filter_map(|k| k.bucket.as_ref()).map(|b| service(&format!("call/{}", bucket_call(b)), &format!("host/files/{b}"))));
     gate.extend(app.handlers().iter().map(|w| service(&format!("on/{w}"), &format!("worker/{w}"))));
     if app.has_queues() {
@@ -290,5 +367,5 @@ fn config(app: &App) -> String {
         s += "  extensions = [(modules = [(name = \"cell:jobs\", internal = true, esModule = embed \".jobs.js\")])],\n";
     }
     s += ");\n";
-    s
+    Ok(s)
 }

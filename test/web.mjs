@@ -108,7 +108,8 @@ try {
   await p.click("Add app");
   check("there is no folder dialog that could open elsewhere", await p.run(() => ![...document.querySelectorAll("dialog button")].some((b) => b.textContent === "Browse")));
   await p.fill("dialog input", notes); await p.click("css:dialog button.main");
-  check("an app can be added", await p.sees("Notes isn't running"));
+  await p.sees("It asks for secrets"); await p.click("css:dialog button.main");
+  check("an app can be added", await p.sees("Stopped"));
   await p.tab("secrets");
   check("secrets are in a file here, and the page says so", await p.sees("a file that only Cell's user can read"));
   await p.fill("[data-key='secret/AUTHOR']", "Ada"); await p.click("Save AUTHOR");
@@ -126,8 +127,7 @@ try {
   await p.click("Back to Chat");
   check("with what it had", await p.inside(() => p.sees("from a browser")));
 
-  await p.click("Add app"); await p.fill("dialog input", sly); await p.click("css:dialog button.main");
-  await p.click("Start Sly");
+  await p.click("Add app"); await p.fill("dialog input", sly); await p.click("Add"); await p.click("Add and start");
   await p.sees("3 running");
   const said = JSON.parse(await p.inside(async () => { await p.until("said", () => p.run(() => document.getElementById("said")?.textContent)); return p.run(() => document.getElementById("said").textContent); }));
   check("an app's page gets at nothing of Cell's", said.api.startsWith("no") && said.parent.startsWith("no") && said.storage.startsWith("no") && said.token === "null" && said.headers === "", JSON.stringify(said));
@@ -135,8 +135,9 @@ try {
 
   // Sly also sets a cookie with the session's name for every app here.
   await p.inside(() => p.run(() => { document.cookie = "host-session=x; domain=cell.localhost; path=/"; }));
-  await p.click("Add app"); await p.fill("dialog input", framed); await p.click("css:dialog button.main");
-  await p.click("Start Framed");
+  await p.click("Add app"); await p.fill("dialog input", framed); await p.click("Add");
+  check("adding one with a public folder says so first", await p.sees("/files/. Whoever reaches its address can ask for what's there"));
+  await p.click("Add and start");
   check("an app's cookie doesn't lock another one out", await p.sees("4 running") && await p.inside(() => p.sees("framed")), await p.inside(() => p.text()));
   check("a picture from a public folder shows in a sandboxed frame, and no other", await p.inside(() => p.sees("/files/dot shows")) && await p.inside(() => p.sees("/other/dot is missing")), await p.inside(() => p.text()));
   const at4 = `http://dev.example.framed.feature-a.cell.localhost:${portA}`;

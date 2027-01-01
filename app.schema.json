@@ -203,6 +203,39 @@
         "worker"
       ]
     },
+    "Assets": {
+      "description": "What Cloudflare calls a Worker's static assets. A request for one of the files gets it, and the worker gets the rest.",
+      "type": "object",
+      "properties": {
+        "directory": {
+          "description": "The folder, in the app's own.",
+          "type": "string"
+        },
+        "htmlHandling": {
+          "description": "Which addresses a page has: by default `/about` for `about.html`, and `/docs/` for `docs/index.html`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HtmlHandling"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "notFoundHandling": {
+          "description": "What a page gets for a path that isn't a file. Without this the worker answers, or a 404 if there's no script.",
+          "$ref": "#/$defs/NotFound"
+        },
+        "runWorkerFirst": {
+          "description": "Has the worker answer first, also where there is a file: for everything, or for paths such as `/api/*`.",
+          "$ref": "#/$defs/WorkerFirst"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "directory"
+      ]
+    },
     "Binding": {
       "oneOf": [
         {
@@ -362,6 +395,19 @@
           ]
         },
         {
+          "description": "The files in this worker's own `assets`, to `fetch()`: always `true`.",
+          "type": "object",
+          "properties": {
+            "assets": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "assets"
+          ]
+        },
+        {
           "description": "A plain value. Text arrives as a string, anything else as parsed JSON.",
           "type": "object",
           "properties": {
@@ -418,6 +464,15 @@
           "type": "string",
           "const": "fetch"
         }
+      ]
+    },
+    "HtmlHandling": {
+      "type": "string",
+      "enum": [
+        "auto-trailing-slash",
+        "force-trailing-slash",
+        "drop-trailing-slash",
+        "none"
       ]
     },
     "Job": {
@@ -545,6 +600,26 @@
           "description": "The public internet, this computer and the local network.",
           "type": "string",
           "const": "all"
+        }
+      ]
+    },
+    "NotFound": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "none"
+          ]
+        },
+        {
+          "description": "`index.html`, for a page that reads its own address.",
+          "type": "string",
+          "const": "single-page-application"
+        },
+        {
+          "description": "The nearest `404.html`.",
+          "type": "string",
+          "const": "404-page"
         }
       ]
     },
@@ -755,6 +830,17 @@
     "Worker": {
       "type": "object",
       "properties": {
+        "assets": {
+          "description": "A folder of files to serve, such as pages with their scripts, pictures and fonts.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Assets"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "bindings": {
           "type": "object",
           "additionalProperties": {
@@ -768,6 +854,7 @@
           }
         },
         "main": {
+          "description": "The script. A worker with `assets` can do without one: then it only serves those files.",
           "type": "string"
         },
         "network": {
@@ -789,9 +876,19 @@
           }
         }
       },
-      "additionalProperties": false,
-      "required": [
-        "main"
+      "additionalProperties": false
+    },
+    "WorkerFirst": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       ]
     }
   }

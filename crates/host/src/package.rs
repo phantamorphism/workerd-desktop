@@ -39,6 +39,7 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
         return Err(format!("{} is an extension of Cell, so it can't run on its own", app.name));
     }
     build::build(&app, dir, &out.join(BUILD), esbuild)?;
+    build::copy_assets(&app, dir, |name| out.join(BUILD).join("assets").join(name))?;
     let mut programs = BTreeMap::new();
     for (name, s) in &mut app.services {
         let shipped = format!("service-{name}");
