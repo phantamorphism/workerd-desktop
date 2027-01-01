@@ -41,4 +41,12 @@ test("a merge gets a version, and the same commit never gets two", () => {
   for (const v of ["1.0.0", "1.0.4"]) execFileSync("git", ["--git-dir", other, "tag", `v${v}`, "main"]);
   write("package.json", { name: "p", version: "0.2.0", follows: { tool: "github:me/tool#v1.0.0" } }); commit("follow"); assert(versionsRun("true", { UPDATES: "true", GITHUB_SERVER_URL: join(top, "site") }));
   assert.equal(read("package.json").follows.tool, "github:me/tool#v1.0.4"); assert.equal(read("package.json").version, "0.2.1"); assert.match(git("log", "-1", "--format=%s"), /^0\.2\.1: tool 1\.0\.4$/);
+
+  // Somebody merges while the tests run: no version, no fault, and the next run gives one to both.
+  writeFileSync(join(work, "file"), "2"); commit("three"); const before = tags();
+  const late = join(top, "late"); execFileSync("git", ["clone", "-q", "-b", "main", join(top, "origin.git"), late], { stdio: "ignore" });
+  assert(versionsRun(`cd "${late}" && echo 3 > other && git add . && git -c user.name=t -c user.email=t@t commit -qm late && git push -q origin main`)); assert.deepEqual(tags(), before);
+  git("fetch", "-q"); git("reset", "-q", "--hard", "origin/main"); git("tag", "-d", "v0.2.2"); assert(versionsRun()); assert.deepEqual(tags(), [...before, "v0.2.2"]);
+  // Anything else that stops it is one.
+  writeFileSync(join(work, "file"), "4"); commit("four"); assert(!versionsRun(`git remote set-url --push origin "${join(top, "nowhere")}"`));
 });
