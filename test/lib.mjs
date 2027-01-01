@@ -1,5 +1,5 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -140,6 +140,22 @@ export async function queues(get) {
   got.topic = ["index", "notify"].map((q) => r.all.filter((b) => b.queue === q).flatMap((b) => b.messages.map((m) => m.body)).sort());
   return got;
 }
+
+/** An app whose packages name Node's modules in every way that there is, and what it answers. Gives back its folder. */
+export function nodeApp(name, change = () => {}) {
+  const dir = join(temp, name), put = (file, text) => { mkdirSync(dirname(join(dir, file)), { recursive: true }); writeFileSync(join(dir, file), text); };
+  const json = { id: `dev.example.${name}`, name, compatibilityDate: "2026-06-01", workers: { web: { main: "web.js", compatibilityFlags: ["nodejs_compat"] } }, access: "local", windows: { main: {} } };
+  put("web.js", `import { AsyncLocalStorage } from "async_hooks";\nimport { join } from "path/posix";\nimport old from "old";\nimport own from "punycode";\nimport { createRequire } from "node:module";\nconst als = new AsyncLocalStorage();\nexport default { fetch: () => als.run("kept", async () => Response.json([als.getStore(), join("a", "b"), old, own, typeof createRequire])) };\n`);
+  put("node_modules/old/package.json", JSON.stringify({ name: "old", main: "index.js" }));
+  put("node_modules/old/index.js", `const E = require("events"), util = require("util"), { readFile } = require("fs/promises");\nlet none; try { none = require("not-there"); } catch { none = "none"; }\nmodule.exports = [new E().listenerCount("x"), E === require("node:events"), util.inspect({ a: [1] }), typeof readFile, none];\n`);
+  // Someone's own package with the name of one of Node's.
+  put("node_modules/punycode/package.json", JSON.stringify({ name: "punycode", main: "index.js" }));
+  put("node_modules/punycode/index.js", `module.exports = "from npm";\n`);
+  change(json, put);
+  put("app.json", JSON.stringify(json));
+  return dir;
+}
+export const nodeSays = ["kept", "a/b", [0, true, "{ a: [ 1 ] }", "function", "none"], "from npm", "function"];
 
 /** A host with no windows, driven over its stdin. */
 export async function host(state = join(temp, "state"), env = {}) {

@@ -5,7 +5,7 @@ import { createHmac } from "node:crypto";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { buckets, check, finish, queues, site, sleep, temp } from "./lib.mjs";
+import { buckets, check, finish, nodeApp, nodeSays, queues, site, sleep, temp } from "./lib.mjs";
 
 const wrangler = process.env.WRANGLER ? [process.env.WRANGLER] : ["npx", "--yes", "wrangler@4.177.0"];
 const env = { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" };
@@ -82,6 +82,12 @@ try {
   const served = await site(s.origin), want = JSON.parse(readFileSync("test/site/expected.json"));
   const differs = Object.keys(want).filter((k) => !isDeepStrictEqual(served[k], want[k]));
   check("and they're served the same there", differs.length === 0, differs.map((k) => `${k} is ${JSON.stringify(served[k])}`).join("\n"));
+
+  const node = make("node", nodeApp("node"));
+  const nd = await dev(node, 8895, "dev-example-node.jsonc");
+  stops.push(nd.stop);
+  const said = await (await fetch(nd.origin)).json();
+  check("packages get Node's modules by their short names there", deploys(node) && isDeepStrictEqual(said, nodeSays), JSON.stringify(said));
 
   const loader = make("loader", "test/loader");
   check("an app that loads code passes a dry run, and it says what that needs", deploys(loader) && loader.said.includes("needs a paid Workers plan"));

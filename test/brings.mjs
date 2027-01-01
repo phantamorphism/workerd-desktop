@@ -39,6 +39,8 @@ try {
   const pids = () => coreTree(one.data).map((t) => t.pid);
   let before = pids();
   await p.click(`css:#side [data-app="${W}"]`);
+  // Until the app shows, the settings there are another one's.
+  await p.until("the app", () => p.run(() => !document.querySelector("#head")));
   await p.tab();
   await p.css("[data-key=restart]");
   const title = await p.run(() => document.querySelector("[data-key=restart]").title);
