@@ -24,11 +24,5 @@ time = { version = "0.3", features = ["formatting"] }
 # Tauri builds in about a third of the time without its debug info.
 [profile.dev.package."*"]
 debug = false
-
-# These read and write all of an app's data, and take many times as long without it.
-[profile.dev.package.libsqlite3-sys]
-opt-level = 3
 [profile.dev.package.sha2]
-opt-level = 3
-[profile.dev.package.zstd-sys]
 opt-level = 3
