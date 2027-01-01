@@ -41,6 +41,12 @@ pub struct Entry {
     pub others: Map<String, Value>,
 }
 
+/// Why an app doesn't come in beside one with its id. The one that's here is called this, and is from there.
+pub fn already(name: &str, dir: &str, address: Option<&str>) -> String {
+    let from = address.map_or_else(|| format!("the folder {dir}"), str::to_owned);
+    plain(&format!("{name} is in Cell already, from {from}. There's nothing to install, and nothing that you have to remove."))
+}
+
 /// Those that this version of Cell can read.
 fn known<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> Result<BTreeMap<String, T>, D::Error> {
     let all = BTreeMap::<String, Value>::deserialize(from)?;
@@ -122,8 +128,7 @@ impl Registry {
             return Err(format!("{name} is in the list already, added by another version of Cell that this one can't follow"));
         }
         match self.find(id) {
-            Ok(same) if same.git.is_some() => Err(format!("{name} is in the list already, from {}. Two apps with one id would share their data.", same.git.map(|g| g.address).unwrap_or_default())),
-            Ok(same) => Err(format!("{} has the same id, {id}. Two apps with one id would share their data.", same.dir.display())),
+            Ok(same) => Err(already(&same.name, &same.dir.to_string_lossy(), same.git.as_ref().map(|g| g.address.as_str()))),
             Err(_) => Ok(()),
         }
     }

@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Answer;
-use crate::apps::{Found, folder, look};
-use crate::git::Address;
+use crate::apps::{Entry, Found, folder, look};
+use crate::git::{Address, cloned_from, same_place};
 use crate::markets::{Link, Markets};
 use crate::settings::Store;
 
@@ -32,7 +32,7 @@ impl Source {
         match self {
             Self::Git(address) => {
                 let market = markets.get(address);
-                let git = InGit { address: address.clone(), at: market.at, checked: market.checked, links: market.links, problem: market.problem };
+                let git = InGit { address: address.clone(), at: market.at, checked: market.checked, links: market.links.into_iter().map(|link| Linked { link, here: None }).collect(), problem: market.problem };
                 Ok(Listing { broken: market.broken, git: Some(git), ..Listing::default() })
             }
             Self::Folder(dir) => list_folder(dir),
@@ -63,9 +63,17 @@ struct InGit {
     address: String,
     at: String,
     checked: Option<i64>,
-    links: Vec<Link>,
+    links: Vec<Linked>,
     /// Why the last look didn't work. What's listed is from before it then.
     problem: Option<String>,
+}
+
+/// An app that a list names, and the one that's here already from a folder of the same repository, by its id.
+#[derive(Serialize)]
+struct Linked {
+    #[serde(flatten)]
+    link: Link,
+    here: Option<String>,
 }
 
 /// The app in `dir` itself, and those in the folders right inside it.
@@ -118,10 +126,25 @@ impl Shelf {
     }
 }
 
-pub fn market(store: &Store, markets: &Markets) -> Vec<Shelf> {
+/// Says of each app that a list names whether it's here from a folder. A list has no ids, so the folder's own clone
+/// says which repository it's from. One that came from Git says that itself.
+fn find_folders(shelves: &mut [Shelf], apps: &[Entry]) {
+    let mut links = shelves.iter_mut().filter_map(|s| s.git.as_mut()).flat_map(|g| &mut g.links).peekable();
+    if links.peek().is_none() {
+        return;
+    }
+    let cloned: Vec<_> = apps.iter().filter(|a| a.git.is_none()).filter_map(|a| Some((&a.id, cloned_from(&a.dir)?))).collect();
+    for Linked { link, here } in links {
+        *here = cloned.iter().find(|(_, (url, folder))| link.folder.as_deref().unwrap_or_default() == folder && same_place(url, &link.url)).map(|(id, _)| (*id).clone());
+    }
+}
+
+pub fn market(store: &Store, markets: &Markets, apps: &[Entry]) -> Vec<Shelf> {
     let examples = examples().map(|s| Shelf::of(s, "Examples".into(), true, markets));
     let added = store.get().sources.into_iter().map(|s| (s.name(markets), s)).map(|(name, s)| Shelf::of(s, name, false, markets));
-    examples.into_iter().chain(added).collect()
+    let mut all: Vec<_> = examples.into_iter().chain(added).collect();
+    find_folders(&mut all, apps);
+    all
 }
 
 pub fn add_source(dir: &Path, store: &Store) -> Answer<()> {

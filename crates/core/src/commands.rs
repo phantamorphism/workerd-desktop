@@ -221,7 +221,7 @@ impl Core {
                 Folder::Log(id) => logs::file(&store.logs(), &registry.find(&id)?.id),
             })),
             // --- The marketplace ---
-            "market" => say(market::market(store, &self.markets)),
+            "market" => say(market::market(store, &self.markets, &registry.all())),
             // Git may take a while, so the job has a name to cancel it by, as with apps.
             "add_market" => with!(args, |job: String, address: String| say(self.add_market(&job, &address)?)),
             "look_at_market" => with!(args, |address: String| {
