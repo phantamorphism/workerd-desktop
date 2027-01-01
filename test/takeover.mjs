@@ -5,6 +5,7 @@ import { chmodSync, copyFileSync, mkdirSync, readFileSync, realpathSync, rmSync,
 import { createServer, request } from "node:http";
 import { join } from "node:path";
 import { alive, check, core, coreEnv, corePid, coreTree, esbuild, finish, gone, sleep, temp, workerd } from "./lib.mjs";
+import { app as about, page, repos } from "./repos.mjs";
 
 const here = realpathSync(temp);
 /** A copy of Cell in a folder of its own. `n` makes its build another one. */
@@ -48,11 +49,15 @@ const pids = [];
 const note = (...data) => pids.push(...data.flatMap((d) => coreTree(join(temp, d)).map((t) => t.pid)));
 
 const one = app("app.one"), two = app("app.two"), first = copy("first");
+const { env: gitEnv, repo } = repos(), from = repo("far");
+from.put({ "app.json": about("app.far"), "web.js": page("far") }, "v1.0.0");
+Object.assign(process.env, gitEnv);
 
 // Built again in the same place, as after a pull in a clone.
 run(first, "same", "start", one);
 run(first, "same", "start", two);
 await count("same", "app.one"); await count("same", "app.two");
+run(first, "same", "install", from.bare, "--yes");
 await ask("same", "stop", { id: "app.two" });
 await ask("same", "change_settings", { place: "inside", resume: false, saveLogs: true, logMegabytes: 10 });
 note("same");
@@ -61,6 +66,8 @@ copy("first");
 let r = run(first, "same", "start");
 check("a new build in the same folder takes over", r.code === 0 && corePid(join(temp, "same")) !== before, r.out.split("\n")[0]);
 check("the app that ran is back with its data, also when Cell doesn't start apps by itself", (await count("same", "app.one")) === 2);
+const far = (await ask("same", "apps")).find((a) => a.id === "app.far");
+check("so is the one from Git, which still knows where it came from", far?.at === "1.0.0" && far.git?.address === from.bare && await state("same", "app.far") !== "stopped", JSON.stringify(far));
 check("the one that was stopped stays so", (await state("same", "app.two")) === "stopped");
 check("the old core and its app have gone", await gone(pids));
 

@@ -1,7 +1,7 @@
 // Cell updates itself: it finds what's newer, leaves a clone with work in it alone, switches, and puts back what
 // doesn't start. No screen and no webview. test/clone.mjs has the repo.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { dirname, join } from "node:path";
 import { app, ask, clone, count, data, env, git, hold, home, push, ruined, until } from "./clone.mjs";
@@ -47,7 +47,9 @@ try {
   git(clone, "reset", "-q", "--hard", first);
   writeFileSync(join(clone, "mine.txt"), "mine");
 
-  // The update.
+  // The update, where there's a place for backups.
+  mkdirSync(join(temp, "copies"));
+  await ask("set_backup", { backup: { to: { folder: join(temp, "copies") } } });
   let was = corePid(data), all = coreTree(data).map((t) => t.pid);
   writeFileSync(hold, "");
   await ask("update");
@@ -59,6 +61,7 @@ try {
   check("the new version runs, from a folder of its own", (await program()) === join(data, "versions", second.slice(0, 7)) && u.commit === second.slice(0, 7) && u.last.done && u.last.note === null, JSON.stringify(u.last));
   check("the app is back with its data", (await count()) === 3);
   check("the clone has gone forward on main, and a file that's only there stayed", head() === main && readFileSync(join(clone, "mine.txt"), "utf8") === "mine" && git(clone, "worktree", "list").split("\n").length === 1);
+  check("there's a backup of the app from just before", (await ask("backups", { id: "a.count" })).copies.some((c) => c.why === "update"));
   check("nothing of the old one runs", await gone(all));
   check("two versions are kept, and nothing else", readdirSync(join(data, "versions")).sort().join() === [`${first.slice(0, 7)}-${u.back && readdirSync(join(data, "versions")).find((n) => n.startsWith(first.slice(0, 7))).split("-")[1]}`, second.slice(0, 7), "current.json"].sort().join() && !readdirSync(data).some((n) => n.endsWith(".before")), readdirSync(join(data, "versions")).join());
   check("it offers the one before", u.back === first.slice(0, 7) && u.offer === null);
@@ -75,7 +78,7 @@ try {
     const u = await until(async () => { const u = await ask("updates"); return !u.doing && u; });
     check(`${wrong}: nothing changed, and it says why`, why.test(u.problem) && corePid(data) === was && (await program()) === at && head() === on, u.problem.replaceAll(home, ""));
   };
-  await fails("build", /can't be built: node failed.*update\.log/);
+  await fails("build", /can't be built.*update\.log/);
   check("the log has the reason", readFileSync(join(data, "update.log"), "utf8").includes("it can't be built"));
   await fails("check", /can't start here.*not for this computer/);
   const third = push("start");

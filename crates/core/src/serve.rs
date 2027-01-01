@@ -70,7 +70,7 @@ fn signals() -> libc::sigset_t {
 
 /// Runs `end` on the first signal to end. One that comes a while later ends the program at once, and its
 /// supervisor then stops what it ran. Ctrl-C can come twice: from the terminal, and from the `cell` command.
-fn on_signal(end: impl FnOnce() + Send + 'static) {
+pub fn on_signal(end: impl FnOnce() + Send + 'static) {
     fn wait() {
         let (set, mut signal) = (signals(), 0);
         // SAFETY: both live until this returns.
@@ -191,6 +191,16 @@ fn begin(apps: Vec<PathBuf>, apart: bool, kept: bool) -> Answer<()> {
 /// Ends a core that nobody uses, so that none is left behind.
 fn watch(core: &Arc<Core>, sockets: Option<&Path>) {
     let (mut used, mut touched) = (Instant::now(), Instant::now());
+    let daily = core.clone();
+    thread::spawn(move || loop {
+        // Not at once, so that it doesn't slow down the apps that start now.
+        thread::sleep(Duration::from_secs(60));
+        daily.clones.tidy();
+        // A list that's slow to come holds up nothing else.
+        let lists = daily.clone();
+        thread::spawn(move || lists.check_markets_daily());
+        daily.check_daily();
+    });
     loop {
         thread::sleep(Duration::from_secs(1));
         if core.in_use() {

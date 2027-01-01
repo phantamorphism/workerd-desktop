@@ -10,6 +10,8 @@ use serde_json::Value;
 
 use crate::Answer;
 use crate::apps::{Found, folder, look};
+use crate::git::Address;
+use crate::markets::{Link, Markets};
 use crate::settings::Store;
 use crate::update::repo_of;
 
@@ -19,21 +21,29 @@ use crate::update::repo_of;
 pub enum Source {
     /// A folder on this computer that holds apps, or is one. They run from where they are.
     Folder(PathBuf),
+    /// A repository with a list of others, by its address.
+    Git(String),
     /// One that another version of Cell added. It stays in the list for when that one runs again.
     #[serde(untagged)]
     Unknown(Value),
 }
 
 impl Source {
-    fn list(&self) -> Answer<Listing> {
+    fn list(&self, markets: &Markets) -> Answer<Listing> {
         match self {
+            Self::Git(address) => {
+                let market = markets.get(address);
+                let git = InGit { address: address.clone(), at: market.at, checked: market.checked, links: market.links, problem: market.problem };
+                Ok(Listing { broken: market.broken, git: Some(git), ..Listing::default() })
+            }
             Self::Folder(dir) => list_folder(dir),
             Self::Unknown(_) => Err("Another version of Cell added it, and this one doesn't know its kind.".into()),
         }
     }
 
-    fn name(&self) -> String {
+    fn name(&self, markets: &Markets) -> String {
         match self {
+            Self::Git(address) => markets.get(address).name.unwrap_or_else(|| Address::parse(address).map_or_else(|_| address.clone(), |a| a.name().to_owned())),
             Self::Folder(dir) => dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy().into_owned(),
             Self::Unknown(what) => what.as_object().and_then(|w| w.keys().next().cloned()).unwrap_or_else(|| "Unknown".into()),
         }
@@ -45,6 +55,18 @@ struct Listing {
     items: Vec<Found>,
     /// The ones that can't be read, and why.
     broken: Vec<String>,
+    git: Option<InGit>,
+}
+
+/// What a source in Git has apart from that. Its apps are somewhere else, so only their addresses are here.
+#[derive(Serialize)]
+struct InGit {
+    address: String,
+    at: String,
+    checked: Option<i64>,
+    links: Vec<Link>,
+    /// Why the last look didn't work. What's listed is from before it then.
+    problem: Option<String>,
 }
 
 /// The app in `dir` itself, and those in the folders right inside it.
@@ -79,32 +101,34 @@ pub struct Shelf {
     built_in: bool,
     items: Vec<Found>,
     broken: Vec<String>,
+    git: Option<InGit>,
     /// Why there's nothing in it, if it can't be read at all.
     problem: Option<String>,
 }
 
 impl Shelf {
-    fn of(source: Source, name: String, built_in: bool) -> Self {
-        let (listing, problem) = match source.list() {
+    fn of(source: Source, name: String, built_in: bool, markets: &Markets) -> Self {
+        let (listing, problem) = match source.list(markets) {
             Ok(listing) => (listing, None),
             Err(e) => (Listing::default(), Some(e)),
         };
-        Self { name, source, built_in, items: listing.items, broken: listing.broken, problem }
+        Self { name, source, built_in, items: listing.items, broken: listing.broken, git: listing.git, problem }
     }
 }
 
-pub fn market(store: &Store) -> Vec<Shelf> {
-    let examples = examples().map(|s| Shelf::of(s, "Examples".into(), true));
-    let added = store.get().sources.into_iter().map(|s| (s.name(), s)).map(|(name, s)| Shelf::of(s, name, false));
+pub fn market(store: &Store, markets: &Markets) -> Vec<Shelf> {
+    let examples = examples().map(|s| Shelf::of(s, "Examples".into(), true, markets));
+    let added = store.get().sources.into_iter().map(|s| (s.name(markets), s)).map(|(name, s)| Shelf::of(s, name, false, markets));
     examples.into_iter().chain(added).collect()
 }
 
 pub fn add_source(dir: &Path, store: &Store) -> Answer<()> {
-    let source = Source::Folder(folder(dir)?);
+    let dir = folder(dir)?;
+    let source = Source::Folder(dir.clone());
     if examples().as_ref() == Some(&source) || store.get().sources.contains(&source) {
         return Err("that folder is a source already".into());
     }
-    let listing = source.list()?;
+    let listing = list_folder(&dir)?;
     if listing.items.is_empty() {
         let why = listing.broken.first().map_or_else(|| format!("no {FILE} in it, or in a folder right inside it"), Clone::clone);
         return Err(format!("there's no app there: {why}"));
@@ -112,9 +136,10 @@ pub fn add_source(dir: &Path, store: &Store) -> Answer<()> {
     store.change(|s| s.sources.push(source)).map(drop)
 }
 
-/// Takes a source out. What was installed from it stays, and so does the folder.
-pub fn remove_source(source: &Source, store: &Store) -> Answer<()> {
-    store.change(|s| s.sources.retain(|other| other != source)).map(drop)
+/// Takes a source out. What was installed from it stays, and so does a folder.
+pub fn remove_source(source: &Source, store: &Store, markets: &Markets) -> Answer<()> {
+    store.change(|s| s.sources.retain(|other| other != source))?;
+    if let Source::Git(address) = source { markets.forget(address) } else { Ok(()) }
 }
 
 /// An app's own picture.
@@ -151,7 +176,7 @@ mod tests {
         app("apps/deep/er", "a.deep", "icon.png");
         fs::write(temp.join("apps/notes.txt"), "").unwrap();
 
-        let listing = Source::Folder(temp.join("apps")).list().unwrap();
+        let listing = list_folder(&temp.join("apps")).unwrap();
         let ids: Vec<_> = listing.items.iter().map(|f| f.id.as_str()).collect();
         assert_eq!(ids, ["a.good", "a.sly"]);
         assert!(matches!(&listing.broken[..], [one] if one.contains("app.json, id:")), "{:?}", listing.broken);

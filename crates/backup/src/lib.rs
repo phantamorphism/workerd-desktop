@@ -4,6 +4,7 @@
 //! and only what changed since while it is. [`Copies`] keeps that in a [`Place`], in pieces named by what's in them,
 //! so a piece that's there already isn't sent again.
 
+mod bucket;
 mod copies;
 mod database;
 mod live;
@@ -11,6 +12,7 @@ mod place;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+pub use bucket::{At, Bucket, Keys};
 pub use copies::{About, Copies, Copy, Item, Manifest, Saved, What, Why, surplus};
 pub use database::count_on;
 pub use live::{Seen, Taken, take};

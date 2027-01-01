@@ -1,5 +1,6 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { request } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -53,6 +54,36 @@ export const serve = async (env, ...apps) => {
   p.address = await new Promise((r) => { let s = ""; p.stdout.on("data", (d) => { s += d; if (s.includes("\n")) r(addressIn(s)); }); p.on("exit", () => r(null)); });
   return p;
 };
+
+/** What `test` gives once it gives something, or nothing after so many tries. */
+export const until = async (test, tries = 150) => { for (let i = 0; i < tries; i++) { const it = await test(); if (it) return it; await sleep(100); } return null; };
+
+/** A core with its own data, and what one does with it. */
+export function cell(name, more) {
+  const env = coreEnv(name, { CELL_NAME: name, ...more }), data = join(temp, name);
+  const it = {
+    data, live: (id) => join(data, "apps", id),
+    async start(...apps) { it.p = await serve(env, ...apps); },
+    async stop() { it.p.kill("SIGTERM"); await it.p.code; },
+    async kill() { const all = coreTree(data).map((p) => p.pid); process.kill(all[0], "SIGKILL"); await it.p.code; await gone(all); },
+    ask: (command, args = {}) => new Promise((done, no) => {
+      const r = request({ socketPath: JSON.parse(readFileSync(join(data, "core.json"))).socket, method: "POST", path: `/api/${command}` }, (a) => {
+        let s = "";
+        a.on("data", (d) => { s += d; }).on("end", () => (a.statusCode === 200 ? done(JSON.parse(s)) : done({ error: JSON.parse(s) })));
+      });
+      r.on("error", no).end(JSON.stringify(args));
+    }),
+    cli: (...args) => new Promise((done) => execFile(core, args, { env: { ...env, ...it.says } }, (e, out, err) => done({ code: e?.code ?? 0, out, err }))),
+    async app(id) {
+      const url = await until(async () => { const u = await it.ask("window_url", { id, path: "/" }); return typeof u === "string" && u; });
+      const r = await fetch(url, { redirect: "manual" }), headers = { cookie: r.headers.get("set-cookie").split(";")[0] }, origin = new URL(url).origin;
+      return (path, opts = {}) => fetch(origin + path, { headers, ...opts }).then((r) => r.json());
+    },
+    status: async (id) => (await it.ask("apps")).find((a) => a.id === id)?.status.state,
+    copies: async (id) => (await it.ask("backups", { id })).copies,
+  };
+  return it;
+}
 
 /** What test/bucket says about its buckets, and whether that's what R2 does. */
 export async function buckets(origin) {

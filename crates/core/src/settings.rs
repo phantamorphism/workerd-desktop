@@ -19,9 +19,9 @@ pub struct Settings {
     pub place: Place,
     /// Start the apps that ran when the manager last closed.
     pub resume: bool,
-    /// Look once a day for a newer Cell, where it runs from a clone.
-    pub updates: bool,
     pub save_logs: bool,
+    /// Look once a day for new versions: of the apps that came from Git, and of Cell itself where it runs from a clone.
+    pub updates: bool,
     /// How big an app's log file gets before a new one takes its place.
     pub log_megabytes: u32,
     /// Whether the sidebar is only a strip of icons.
@@ -43,7 +43,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { place: Place::Inside, resume: true, updates: true, save_logs: true, log_megabytes: 10, folded: false, storage: None, logs: None, sources: Vec::new(), backup: Backup::default(), others: Map::new() }
+        Self { place: Place::Inside, resume: true, save_logs: true, updates: true, log_megabytes: 10, folded: false, storage: None, logs: None, sources: Vec::new(), backup: Backup::default(), others: Map::new() }
     }
 }
 
@@ -167,7 +167,7 @@ pub fn move_folder(from: &Path, to: &Path) -> Answer<Option<PathBuf>> {
     Ok(Some(aside))
 }
 
-pub(crate) fn copy(from: &Path, to: &Path) -> Answer<()> {
+pub fn copy(from: &Path, to: &Path) -> Answer<()> {
     let at = |p: &Path| { let p = p.display().to_string(); move |e: std::io::Error| format!("{p}: {e}") };
     fs::create_dir(to).map_err(at(to))?;
     fs::set_permissions(to, fs::metadata(from).map_err(at(from))?.permissions()).map_err(at(to))?;

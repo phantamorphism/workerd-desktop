@@ -69,7 +69,7 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     for (name, w) in &app.workers {
         let script_name = script(name);
         if !w.main.is_empty() {
-            build::worker(&app, dir, name, &out.join(format!("{script_name}.js")), esbuild)?;
+            build::worker(&app, dir, name, &out.join(format!("{script_name}.js")), esbuild, None)?;
         }
         for class in w.objects.keys() {
             let key = app.storage_key(name, class);
@@ -85,7 +85,7 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
             return Err(format!("{FILE}, services.{name}: a native program can't run there. Add \"cloudflare\", a worker that takes its place"));
         };
         let script_name = script(name);
-        build::bundle(esbuild, dir, &w.main, &out.join(format!("{script_name}.js")))?;
+        build::bundle(esbuild, dir, &w.main, &out.join(format!("{script_name}.js")), None)?;
         add(script_name.clone(), config(&app, name, w, &script_name, &script, &host))?;
         notes.push(format!("{} answers in place of the native service {name}.", w.main));
     }

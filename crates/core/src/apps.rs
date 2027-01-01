@@ -5,11 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use cell_host::config::{Added, Extends, FILE, Gives, Network};
+use cell_host::config::{Access, Added, Extends, FILE, Gives, Network};
 use cell_host::{App, Place, Status};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+use crate::clones::Origin;
 use crate::{Answer, replace};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,6 +24,9 @@ pub struct Entry {
     /// Windows that someone moved, and where to. The others go where the settings say.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "known_places")]
     pub places: BTreeMap<String, Place>,
+    /// Where it came from, if Cell got it from Git. Then its folder is Cell's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<Origin>,
     /// What another version of Cell says about it. That stays in the file for when that one runs again.
     #[serde(flatten)]
     pub others: Map<String, Value>,
@@ -92,11 +96,28 @@ impl Registry {
         self.edit(id, |e| e.on = on)
     }
 
-    pub fn add(&self, dir: &Path) -> Answer<String> {
+    /// The ids of those that only another version of Cell can read.
+    pub fn unread(&self) -> Vec<String> {
+        self.unread.iter().filter_map(|one| one["id"].as_str().map(str::to_owned)).collect()
+    }
+
+    /// Whether an app with this id can come into the list.
+    pub fn vacant(&self, id: &str, name: &str) -> Answer<()> {
+        if self.unread.iter().any(|one| one["id"] == *id) {
+            return Err(format!("{name} is in the list already, added by another version of Cell that this one can't follow"));
+        }
+        match self.find(id) {
+            Ok(same) if same.git.is_some() => Err(format!("{name} is in the list already, from {}. Two apps with one id would share their data.", same.git.map(|g| g.address).unwrap_or_default())),
+            Ok(same) => Err(format!("{} has the same id, {id}. Two apps with one id would share their data.", same.dir.display())),
+            Err(_) => Ok(()),
+        }
+    }
+
+    pub fn add(&self, dir: &Path, git: Option<Origin>) -> Answer<String> {
         let dir = folder(dir)?;
         let app = App::load(&dir)?;
         if self.unread.iter().any(|one| one["id"] == *app.id) {
-            return Err(format!("{} is in the list already, added by another version of Cell that this one can't follow", app.name));
+            self.vacant(&app.id, &app.name)?;
         }
         self.change(|all| {
             if let Some(same) = all.iter().find(|e| e.id == app.id) {
@@ -106,7 +127,7 @@ impl Registry {
                     format!("{} has the same id, {}. Two apps with one id would share their data.", same.dir.display(), app.id)
                 });
             }
-            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), others: Map::new() });
+            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), git, others: Map::new() });
             Ok(app.id)
         })
     }
@@ -116,7 +137,7 @@ impl Registry {
         let dir = folder(dir)?;
         match self.all().into_iter().find(|e| e.dir == dir) {
             Some(entry) => Ok(entry),
-            None => self.find(&self.add(&dir)?),
+            None => self.find(&self.add(&dir, None)?),
         }
     }
 }
@@ -174,11 +195,18 @@ pub struct Listed {
     #[serde(flatten)]
     links: Links,
     status: Status,
+    /// For one from Git: its version, and a newer one if there is one.
+    at: Option<String>,
+    newer: Option<String>,
+    /// Whether its maker says that the newer one may ask something of whoever updates.
+    large: bool,
 }
 
 impl Listed {
     pub fn of(entry: Entry, status: Status) -> Self {
-        Self { status, links: App::load(&entry.dir).map(Links::of).unwrap_or_default(), entry }
+        let (at, newer) = entry.git.as_ref().map_or((None, None), |g| (Some(g.at.label()), g.newer.as_ref().map(crate::git::At::label)));
+        let large = entry.git.as_ref().is_some_and(|g| g.newer.as_ref().and_then(crate::git::At::version).zip(g.at.version()).is_some_and(|(to, from)| to.is_large(&from)));
+        Self { status, at, newer, large, links: App::load(&entry.dir).map(Links::of).unwrap_or_default(), entry }
     }
 }
 
@@ -199,7 +227,15 @@ pub struct Found {
     /// Folders that answer also without being one of its windows.
     public: Vec<String>,
     services: Vec<String>,
+    /// Whether anything on this computer can call it.
+    open: bool,
     secrets: Vec<String>,
+}
+
+/// Text from someone else's app.json, with nothing in it that could hide or turn round what's beside it.
+pub fn plain(text: &str) -> String {
+    let hides = |c: char| c.is_control() || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    text.chars().map(|c| if hides(c) { c.escape_default().to_string() } else { c.to_string() }).collect()
 }
 
 pub fn look(dir: &Path) -> Answer<Found> {
@@ -215,7 +251,8 @@ pub fn look(dir: &Path) -> Answer<Found> {
         name: app.name.clone(),
         network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
         public: app.public.clone(),
-        services: app.services.values().map(|s| &s.command).chain(app.jobs.values().map(|j| &j.command)).map(|c| c.join(" ")).collect(),
+        services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
+        open: app.access == Access::Local,
         secrets: app.secrets(),
         links: Links::of(app),
     })
@@ -252,7 +289,7 @@ mod tests {
 
         // Two apps with one id would share their data, also when this Cell can't show one of them.
         fs::write(temp.join("app.json"), r#"{"id":"a.two","name":"Two","compatibilityDate":"2026-12-01","workers":{"web":{"main":"a.js"}}}"#).unwrap();
-        assert!(registry.add(&temp).unwrap_err().contains("another version of Cell"));
+        assert!(registry.add(&temp, None).unwrap_err().contains("another version of Cell"));
         fs::remove_dir_all(temp).unwrap();
     }
 }

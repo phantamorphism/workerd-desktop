@@ -1,6 +1,7 @@
 // The marketplace: every source and what it has, or one app with all that it says about itself.
 import * as art from "./art.js";
-import { $, ask, bar, button, code, crumb, empty, facts, folderForm, h, icon, invoke, oneOf, problem, title } from "./dom.js";
+import { $, ask, bar, button, code, crumb, dialog, empty, facts, folderForm, h, icon, invoke, oneOf, problem, title } from "./dom.js";
+import * as git from "./git.js";
 
 let shelves = [], kind = "all", query = "", notice = null;
 /** The folder of the one that's open, or nothing for the whole list. */
@@ -13,6 +14,11 @@ export const isExtension = (x) => !!x.extends || x.kinds.length > 0;
 const KINDS = { all: ["All", () => true], apps: ["Apps", (x) => !isExtension(x)], extensions: ["Extensions", isExtension] };
 const all = () => shelves.flatMap((s) => s.items);
 
+/** Reads every source again, and leaves the list as someone has it. */
+export async function again() {
+  shelves = await invoke("market");
+  await art.load(all());
+}
 /** Reads every source again, and starts at the top of the list. */
 export async function load(show = "all") {
   shelves = await invoke("market");
@@ -39,6 +45,7 @@ export function reach(x, app) {
     x.extends && ["Can call", x.uses.length ? `${list(x.uses)} from ${app?.name ?? x.extends.app}` : "Nothing in the app"],
     x.follows.length > 0 && ["Follows", `${list(x.follows.map((f) => { const [id, topic] = f.split("/"); return `${topic} from ${nameOf(id)}`; }))}. It gets every event there`],
     ["Network", { public: "The public internet", all: "The internet and your local network", none: "None" }[x.network]],
+    x.open && ["Open to", "Anything on this computer can call it"],
     x.public.length > 0 && ["Open to all", `${list(x.public)}. Whoever reaches its address can ask for what's there, with no need to be one of its windows. The app decides what they get.`],
     x.secrets.length > 0 && ["Asks for", `Secrets: ${list(x.secrets)}`],
     x.services.length > 0 && ["Runs", `${list(x.services)}. A native program can do anything that you can on this computer.`, { class: "ui-bad" }]);
@@ -91,35 +98,81 @@ function card(x, does) {
     h("footer", { class: "ui-row" }, h("small", { class: "ui-grow ui-faint" }, here && [icon("check"), here.dir === x.dir ? "Installed" : "Another copy"]), action(x, does, () => askFirst(x, does))));
 }
 
+/** An app that a list in Git names. What it can do is in its own repository, so a look at that comes first. */
+function linked(x, does) {
+  const on = (a) => !x.at || [a.git.follows.branch, a.git.follows.tag].includes(x.at);
+  const here = does.apps().find((a) => a.git?.address === x.url && (!x.folder || a.git.folder === x.folder) && on(a)), look = () => git.look(x.address, does);
+  // There may be more apps in it than the one that's here.
+  const more = here && !x.folder && here.git.folder;
+  const from = `${git.shortly(x.url)}${x.folder ? `, ${x.folder}` : ""}`;
+  return h("article", { class: "ui-card", "data-link": x.address },
+    h("div", { class: "what" }, art.draw(x), h("div", {}, h("button", { type: "button", class: "ui-cover ui-title", onclick: here ? () => does.open(here.id) : look }, x.name), h("small", { class: "ui-faint from", title: x.address }, from))),
+    h("p", { class: "ui-soft" }, x.description),
+    h("footer", { class: "ui-row" }, h("small", { class: "ui-grow ui-faint" }, here && [icon("check"), "Installed"]),
+      more && button("Look", look, { class: "ui-plain", "aria-label": `Look at what's in ${x.name}` }),
+      here ? button("Open", () => does.open(here.id), { "aria-label": `Open ${here.name}` }) : button("Install", look, { class: "ui-main", "aria-label": `Install ${x.name}` })));
+}
+
+/** The sources that Cell looks at again just now. */
+const looks = new Set();
+async function lookAgain(s, does) {
+  looks.add(s.git.address);
+  does.render();
+  try { await invoke("look_at_market", { address: s.git.address }); await again(); } catch (e) { notice = String(e); }
+  looks.delete(s.git.address);
+  does.render();
+}
+
 function shelf(s, does) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const text = (x) => [x.name, x.description, x.id, what(x, does)].join(" ").toLowerCase();
   const found = s.items.filter((x) => KINDS[kind][1](x) && words.every((w) => text(x).includes(w)));
-  if (!found.length && (words.length || kind !== "all") && s.items.length) return null;
+  // Whether one in Git is an app or an extension isn't known before a look at it.
+  const links = (s.git?.links ?? []).filter((x) => kind === "all" && words.every((w) => `${x.name} ${x.description ?? ""} ${x.address}`.toLowerCase().includes(w)));
+  if (!found.length && !links.length && (words.length || kind !== "all") && (s.items.length || s.git)) return null;
   const remove = () => ask({
-    title: `Remove the source ${s.name}?`, say: "What you installed from it stays, and so does the folder.", yes: "Remove",
+    title: `Remove the source ${s.name}?`, say: s.git ? "What you installed from it stays." : "What you installed from it stays, and so does the folder.", yes: "Remove",
     then: async () => { await invoke("remove_source", { source: s.source }); await load(); does.render(); },
   });
   return h("section", { "data-source": s.name },
-    h("header", {}, h("div", {}, h("h3", {}, s.name), h("small", {}, s.builtIn ? "Comes with Cell" : s.source.folder && code(s.source.folder))),
+    h("header", {}, h("div", {}, h("h3", {}, s.name), h("small", {}, s.builtIn ? "Comes with Cell" : s.git ? [code(git.shortly(s.git.address)), s.git.checked && ` · ${s.git.at} · looked ${git.ago(s.git.checked)}`] : s.source.folder && code(s.source.folder))),
+      s.git && button("Look again", () => lookAgain(s, does), { class: "ui-plain", disabled: looks.has(s.git.address), "aria-busy": looks.has(s.git.address) || null, "data-key": `look/${s.git.address}`, "aria-label": `Look at ${s.name} again` }),
       !s.builtIn && button("Remove source", remove, { class: "ui-plain", "aria-label": `Remove the source ${s.name}` })),
+    s.git?.problem && h("details", { class: "ui-bad broken old" }, h("summary", {}, `The last look didn't work. ${s.git.problem.split("\n")[0]}`), h("pre", { class: "ui-code" }, s.git.problem.split("\n").slice(1).join("\n").trim())),
     s.problem ? h("p", { class: "ui-bad" }, `This source can't be read. ${s.problem}`)
-      : found.length ? h("div", { class: "ui-grid" }, found.map((x) => card(x, does))) : h("p", { class: "ui-soft" }, "Nothing here now."),
+      : found.length || links.length ? h("div", { class: "ui-grid" }, found.map((x) => card(x, does)), links.map((x) => linked(x, does))) : h("p", { class: "ui-soft" }, "Nothing here now."),
     s.broken.length > 0 && h("details", { class: "broken" }, h("summary", {}, s.broken.length > 1 ? `${s.broken.length} apps can't be read` : "1 app can't be read"), s.broken.map((b) => h("pre", { class: "ui-code" }, b))));
 }
 
 function shown(does) {
   const some = shelves.map((s) => shelf(s, does)).filter(Boolean);
   return h("div", { id: "shelves" }, some.length ? some : shelves.length ? empty("Nothing matches")
-    : empty("No sources yet", "A source is a folder with apps and extensions in it.", button("Add source", () => addSource(does), { class: "ui-main" })));
+    : empty("No sources yet", "A source is a folder with apps and extensions in it, or a Git repository with a list of them.", button("Add source", () => addSource(does), { class: "ui-main" })));
 }
 
+const WAYS = {
+  folder: ["Folder", "Add", "/path/to/folder", "Every app and extension in this folder, or in a folder right inside it, shows in the marketplace. They run from there, so keep the folder."],
+  git: ["Address of the repository", "Continue", "https://github.com/someone/market", "A repository with a list of others shows its apps in the marketplace. Adding it installs nothing and runs nothing."],
+};
 function addSource(does) {
+  let way = "folder";
+  const say = h("p");
+  const turn = (to) => {
+    way = to;
+    const [label, action, like, about] = WAYS[way], at = dialog(), input = at.querySelector(".pick input"), browse = at.querySelector(".pick .ui-button");
+    if (browse) browse.hidden = way === "git";
+    at.querySelector(".pick label").textContent = label;
+    at.querySelector("footer .ui-main").textContent = action;
+    say.textContent = about;
+    input.placeholder = like;
+    input.focus();
+  };
   folderForm({
-    title: "Add a source", say: "Every app and extension in this folder, or in a folder right inside it, shows in the marketplace. They run from there, so keep the folder.",
-    label: "Folder", action: "Add",
-    run: (dir) => invoke("add_source", { dir }), then: async () => { await load(); does.render(); },
+    title: "Add a source", top: [oneOf("Kind", [["folder", "Folder"], ["git", "From Git"]], way, turn), say], label: WAYS[way][0], action: WAYS[way][1],
+    run: async (it) => (way === "git" ? () => git.addMarket(it, does) : invoke("add_source", { dir: it })),
+    then: (next) => (typeof next === "function" ? next() : does.sourced()),
   });
+  turn(way);
 }
 
 const page = (top, ...what) => [bar(top), h("div", { id: "scroll" }, h("div", { class: "column wide", id: "market" }, what))];
@@ -127,9 +180,9 @@ const page = (top, ...what) => [bar(top), h("div", { id: "scroll" }, h("div", { 
 function drawList(does) {
   const again = () => $("shelves").replaceWith(shown(does));
   const search = h("input", { type: "search", class: "ui-input", placeholder: "Search", "aria-label": "Search the marketplace", "data-key": "market/search", spellcheck: "false", value: query, oninput: (e) => { query = e.target.value; again(); } });
-  return page([title("Marketplace"), search, button("Add source", () => addSource(does))],
+  return page([title("Marketplace"), search, button("Install from Git", () => git.addressForm(does)), button("Add source", () => addSource(does))],
     h("header", { class: "top" }, h("h1", { class: "ui-head" }, "Marketplace"), oneOf("Show", Object.entries(KINDS).map(([k, [name]]) => [k, name]), kind, (k) => { kind = k; does.render(); })),
-    problem(notice), shown(does));
+    problem(notice), git.shelf(does), shown(does));
 }
 
 function drawOne(x, does) {

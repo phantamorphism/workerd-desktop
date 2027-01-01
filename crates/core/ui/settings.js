@@ -1,10 +1,12 @@
 // The manager's own settings. Each change is saved as it's made.
+import * as backups from "./backups.js";
 import { $, ask, bar, button, bytes, check, code, desktop, facts, field, folderForm, h, icon, invoke, problem, title } from "./dom.js";
 
-let now = null, notice = null, cell = null;
-export const load = async () => { [now, cell] = await Promise.all([invoke("settings"), invoke("updates")]); };
+/** `all` gives the apps, and `told` runs when something changed that the side shows. */
+let now = null, notice = null, cell = null, all = () => [], told = () => {};
+export const load = async () => { [now, cell] = await Promise.all([invoke("settings"), invoke("updates"), backups.load()]); };
 
-/** What's known of updates, for whoever shows a note about one. */
+/** What's known of a newer Cell, for whoever shows a note about one. */
 export const updates = () => cell;
 export const loadUpdates = async () => { cell = await invoke("updates"); $("update")?.replaceWith(update()); };
 
@@ -12,13 +14,14 @@ async function change(edit) {
   notice = null;
   // At once, so that another change on the heels of this one doesn't undo it.
   const s = now.settings = { ...now.settings, ...edit };
-  try { await invoke("change_settings", { place: s.place, resume: s.resume, saveLogs: s.saveLogs, logMegabytes: s.logMegabytes }); } catch (e) { notice = String(e); }
+  try { await invoke("change_settings", { place: s.place, resume: s.resume, saveLogs: s.saveLogs, updates: s.updates, logMegabytes: s.logMegabytes }); } catch (e) { notice = String(e); }
   await again();
 }
 
 async function again() {
   await load();
   $("settings")?.replaceWith(column());
+  told();
 }
 
 const tell = async (what) => { try { notice = null; await what(); } catch (e) { notice = String(e); } await again(); };
@@ -41,7 +44,7 @@ function update() {
   const o = cell.offer, was = cell.last, big = "This is a bigger step than usual, and your apps may need a change for it.";
   const breaks = `Every app then stops for a moment, and those that run now start again.${cell.jobs ? ` ${cell.jobs === 1 ? "1 job is running, and it ends" : `${cell.jobs} jobs are running, and they end`}.` : ""}`;
   const go = (command) => tell(() => invoke(command));
-  const news = cell.doing ? `${cell.doing}. ${cell.doing === "Building" ? "Your apps go on, and this can take some minutes." : "The apps stop for a moment."}`
+  const news = cell.doing ? `${cell.doing}. ${cell.doing === "Building" || cell.doing === "Backing up" ? "Your apps go on, and this can take some minutes." : "The apps stop for a moment."}`
     : o ? `Cell ${o.version} is out.${o.blocked ? ` ${o.blocked} Sort that out, and then you can update.` : ""}`
     : cell.checked ? `Nothing newer on ${new Date(cell.checked).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.` : "It hasn't looked for anything newer yet.";
   const section = part("This Cell", cell.repo ? null : "It updates itself only where it runs from a clone of its repo, with the usual data.",
@@ -54,8 +57,8 @@ function update() {
       h("div", { class: "ui-row" },
         o && !o.blocked && button("Update", () => ask({ title: `Update to Cell ${o.version}?`, say: `${o.big ? `${big} ` : ""}The new version is built first, while your apps go on. ${breaks}`, yes: "Update", then: () => go("update") }), { class: "ui-main", disabled: !!cell.doing }),
         button("Look now", () => go("look_for_update"), { disabled: !!cell.doing }),
-        cell.back && button(`Go back to ${cell.back}`, () => ask({ title: `Go back to ${cell.back}?`, say: `Your clone and your data stay as they are. ${breaks}`, yes: "Go back", then: () => go("go_back") }), { disabled: !!cell.doing })),
-      check("update/on", "Look for a newer one once a day", cell.on, (on) => tell(() => invoke("look_every_day", { on })))]);
+        cell.back && button(`Go back to ${cell.back}`, () => ask({ title: `Go back to ${cell.back}?`, say: `Your clone and your data stay as they are. ${breaks}`, yes: "Go back", then: () => go("go_back") }), { disabled: !!cell.doing }))],
+    yesOrNo("updates", "Look once a day for new versions", `Of ${cell.repo ? "Cell, of " : ""}apps from Git and of marketplaces.`));
   section.id = "update";
   return section;
 }
@@ -82,6 +85,7 @@ function column() {
           title: "Move the storage back?", say: "It goes to the usual folder. Every app stops while its data moves, and those that run now start again.", yes: "Move back",
           then: () => tell(async () => { await moved(await moveStorage(null)); }),
         })))),
+    part("Backups", "Copies of every app's data, somewhere else.", backups.part(all(), tell)),
     part("Logs", "What apps print, one file for each app.",
       yesOrNo("saveLogs", "Save what apps print"),
       s.saveLogs && folder("logs", now.logs, bytes(now.logsBytes),
@@ -107,4 +111,7 @@ function column() {
       facts(["Version", now.workerdVersion.replace(/^workerd /, "") || "It doesn't say"], ["Program", code(now.workerd)])));
 }
 
-export const draw = () => [bar(title("Settings")), h("div", { id: "scroll" }, column())];
+export function draw(apps, then) {
+  [all, told] = [apps, then];
+  return [bar(title("Settings")), h("div", { id: "scroll" }, column())];
+}

@@ -39,6 +39,7 @@ r = run("app", "--standalone");
 check("--standalone runs it by itself", r.out === `shell|${work}/app|${tools}` && run("--standalone", "app").out === r.out, r.out);
 
 for (const c of ["status", "stop", "start"]) check(`cell ${c} asks the core`, run(c).out === `cell-core|${c}|${tools}`, run(c).out);
+check("install and update hand on what they were given", run("install", "a/b", "--yes").out === `cell-core|install a/b --yes|${tools}` && run("update").out === `cell-core|update|${tools}` && run("update", "Chat").out === `cell-core|update Chat|${tools}`, run("install", "a/b").out);
 check("start takes an app too", run("start", "app").out === `cell-core|start ${work}/app|${tools}`);
 check("--headless needs no window", run("--headless").out === `cell-core|open|${tools}` && run("app", "--headless").out === `cell-core|open ${work}/app|${tools}`);
 check("also for one app by itself", run("app", "--headless", "--standalone").out === `cell-core|run ${work}/app|${tools}`);
@@ -65,6 +66,7 @@ for (const [args, says] of [
   [["nowhere"], "there is no such file or folder"], [["other"], "other has no app.json"], [["notes.txt"], "isn't an app.json or a worker"],
   [["app", "other"], "one app at a time"], [["--standalone"], "Name the app to run"], [["--wat"], "Unknown option '--wat'"],
   [["status", "app"], "takes no app"], [["start", "app", "--standalone"], "is for the manager's apps"], [["--headless", "--port", "x"], "give a number"],
+  [["install"], "Give the address of a Git repository"], [["app", "--yes"], "--yes is for cell install"],
   [["copies"], "Name the app"], [["restore", "notes"], "Name the app and the backup"], [["app", "--to", "x"], "goes with cell backup"],
 ]) {
   r = run(...args);

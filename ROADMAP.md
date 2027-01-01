@@ -158,12 +158,31 @@ from Cell, from a published app and under `wrangler dev`, and nothing outside th
 
 ## 17. Backups
 
-Every app's data has copies in another folder, made while the app runs, and one app can go back to any of them.
+Every app's data has copies in another folder or in a bucket on S3 or R2, made while the app runs, and one app can go back to any of them.
 
 **Works when** each copy that's made during heavy writing opens without damage and has all that was answered by then,
 nothing is sent twice, a copy with a part missing or broken is refused before anything happens to the app, Cell can be
 killed at any moment of a restore and the app has the one or the other whole, what was replaced can be had back, and
-another Cell with the same folder can take an app over.
+another Cell with the same place can take an app over. In a bucket all of that holds when the server fails now and
+then, and the bucket's key is only in the keychain. Cell's settings show when an app has gone without one for days. Tried with two servers that speak S3, not with Amazon or Cloudflare.
+
+## 18. Apps from Git
+
+An app is installed from a repository by its address, and Cell says when there is a new version. What a repository needs
+for that is in [docs/git.md](docs/git.md).
+
+**Works when**, by clicking only and from the command, someone can install an app, see first what it reaches and runs, and
+update it; a new version that can't be built, doesn't start or answers with an error leaves the old one running with its
+data; a hostile repository runs nothing before a yes, takes in no file of whoever installs it and shows nobody's password;
+and no Git and no build is left running after a cancel or a crash. Tested on Linux, against repositories on the same
+computer.
+
+## 19. Marketplaces in Git
+
+A repository with a list of others is a source in the marketplace.
+
+**Works when** adding one runs and installs nothing, each app shows what it reaches from its own repository before it's
+installed, a list can't lead to files of whoever adds it, and the last list is still there with no network.
 
 ## 18. Cell updates itself
 
@@ -176,10 +195,6 @@ works, and nothing is left running. Done on Linux, and not tried on a Mac.
 
 ## Next
 
-- **Backups to S3 and R2,** and a page for them in the settings.
-- **Sources that aren't on this computer,** such as a Git repository or a list on the web. Each kind is a
-  variant of `Source` in `crates/manager/src/market.rs`. What it brings has to be downloaded, checked
-  and updated, which a folder doesn't need.
 - **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.
   MinIO, the first idea for a server, isn't maintained any more. A server that wasn't written for Cell
   needs `services` to give it a port or a socket, a folder for its data and a key.

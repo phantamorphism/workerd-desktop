@@ -13,7 +13,9 @@ COPY --from=packages /opt/cell/node_modules/@phantamorphism/palette node_modules
 RUN cargo build --release --locked -p cell-core
 
 FROM node:22-bookworm-slim
-# For apps that call other sites.
+# For apps from Git.
+RUN apt-get update && apt-get install -y --no-install-recommends git openssh-client && rm -rf /var/lib/apt/lists/*
+# For those, and for apps that call other sites.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 WORKDIR /opt/cell
 COPY --from=packages /opt/cell .

@@ -3,13 +3,15 @@
 //! own place, and puts itself and the data back if that doesn't work.
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cell_backup::Why;
 use cell_host::{JobState, Tools};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,6 +20,8 @@ use time::OffsetDateTime;
 use crate::client::{Client, build_of};
 use crate::serve::is_held;
 use crate::settings::copy;
+use crate::tend::{Cancel, Errand};
+use crate::versions::{self, Version};
 use crate::{Answer, Core, Hello, replace};
 
 /// What this one is. package.json has the same number.
@@ -30,6 +34,8 @@ const NEWEST: &str = "refs/cell/newest";
 const MAIN: &str = "refs/cell/main";
 /// How long the apps that ran have to start again.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// How long a build may take.
+const LONGEST: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// The clone and the commit that the programs in a folder were made from.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,7 +95,6 @@ pub struct Shown {
     /// The clone it runs from. Without one, the rest says nothing.
     repo: Option<PathBuf>,
     commit: Option<String>,
-    on: bool,
     checked: Option<i64>,
     offer: Option<Offer>,
     /// The commit of the version before this one, when it's still here.
@@ -116,9 +121,6 @@ struct Offer {
 struct Now {
     doing: Option<&'static str>,
     problem: Option<String>,
-    /// What an update has running, in a process group of its own.
-    child: Option<i32>,
-    ending: bool,
 }
 
 pub struct Updates {
@@ -127,6 +129,8 @@ pub struct Updates {
     from: Option<From>,
     dir: PathBuf,
     now: Mutex<Now>,
+    /// Ends a build, along with Cell.
+    ending: Cancel,
 }
 
 /// The clone that a program of Cell's belongs to.
@@ -178,29 +182,17 @@ fn short(commit: &str) -> String {
     commit.chars().take(7).collect()
 }
 
-/// A version's three numbers. Anything else, such as a beta, isn't one. .github/actions/versions/README.md says what they mean.
-fn numbers(version: &str) -> Option<[u64; 3]> {
-    let number = |n: &str| n.bytes().all(|b| b.is_ascii_digit()).then(|| n.parse().ok())?;
-    let parts: Vec<_> = version.split('.').map(number).collect::<Option<_>>()?;
-    parts.try_into().ok()
-}
-
-/// Whether what uses it may have to change something: the middle number went up, or from 1.0.0 on the first.
-fn is_big(from: [u64; 3], to: [u64; 3]) -> bool {
-    from[0] != to[0] || (from[0] == 0 && from[1] != to[1])
-}
-
 /// The newest version at the clone's origin: its highest version tag. Before the first one, there's none.
 fn find_newest(repo: &Path) -> Answer<Option<Newest>> {
     let all = git(repo, &["ls-remote", "--symref", "origin", "HEAD", "refs/tags/*"])?;
     let refs: Vec<_> = all.lines().filter_map(|l| l.split_once('\t')).collect();
     let branch = refs.iter().find_map(|(what, name)| what.strip_prefix("ref: refs/heads/").filter(|_| *name == "HEAD")).ok_or("git: origin has no main branch")?;
-    let tag = refs.iter().filter_map(|(_, name)| name.strip_prefix("refs/tags/")).filter_map(|tag| tag.strip_prefix('v')).filter_map(|v| Some((numbers(v)?, v))).max();
-    let Some((_, version)) = tag else { return Ok(None) };
-    let (tag, main) = (format!("+refs/tags/v{version}:{NEWEST}"), format!("+refs/heads/{branch}:{MAIN}"));
+    let tags = refs.iter().filter_map(|(_, name)| name.strip_prefix("refs/tags/")).filter(|tag| tag.starts_with('v'));
+    let Some((version, tag)) = versions::newest(tags) else { return Ok(None) };
+    let (tag, main) = (format!("+refs/tags/{tag}:{NEWEST}"), format!("+refs/heads/{branch}:{MAIN}"));
     git(repo, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", &tag, &main])?;
     Ok(Some(Newest {
-        version: version.to_owned(),
+        version: version.to_string(),
         commit: git(repo, &["rev-parse", &format!("{NEWEST}^{{commit}}")])?,
         main: git(repo, &["merge-base", NEWEST, MAIN])?,
         branch: branch.to_owned(),
@@ -209,7 +201,7 @@ fn find_newest(repo: &Path) -> Answer<Option<Newest>> {
 
 /// What a newer version than `now` would mean for this clone. Nothing when the clone has it already, as after a pull.
 fn offer(repo: &Path, newest: &Newest, now: &str) -> Option<Offer> {
-    let (from, to) = (numbers(now)?, numbers(&newest.version)?);
+    let (from, to) = (Version::parse(now)?, Version::parse(&newest.version)?);
     if to <= from || holds(repo, &newest.main, "HEAD") {
         return None;
     }
@@ -224,7 +216,7 @@ fn offer(repo: &Path, newest: &Newest, now: &str) -> Option<Offer> {
     } else {
         None
     };
-    Some(Offer { version: newest.version.clone(), commit: short(&newest.commit), big: is_big(from, to), blocked })
+    Some(Offer { version: newest.version.clone(), commit: short(&newest.commit), big: to.is_large(&from), blocked })
 }
 
 impl Updates {
@@ -236,7 +228,7 @@ impl Updates {
             let head = git(&repo, &["rev-parse", "HEAD"]).ok()?;
             Some(From { main: head.clone(), commit: head, repo })
         }));
-        Self { data: data.to_owned(), from, dir, now: Mutex::default() }
+        Self { data: data.to_owned(), from, dir, now: Mutex::default(), ending: Cancel::default() }
     }
 
     fn file(&self) -> PathBuf {
@@ -271,38 +263,12 @@ impl Updates {
 
     /// Ends what an update has running, so that nothing of it outlives Cell.
     pub fn end(&self) {
-        let mut now = self.now.lock().unwrap();
-        now.ending = true;
-        if let Some(group) = now.child {
-            // SAFETY: a plain system call, on a group that this program started and hasn't collected yet.
-            unsafe { libc::killpg(group, libc::SIGTERM) };
-        }
+        self.ending.cancel();
     }
 
-    /// Runs one step of a build, and says how it ended in the log.
-    fn step(&self, command: &mut Command, log: &Path) -> Answer<()> {
-        let name = command.get_program().to_string_lossy().into_owned();
-        let to = fs::OpenOptions::new().append(true).create(true).open(log).map_err(|e| format!("{}: {e}", log.display()))?;
-        let err = to.try_clone().map_err(|e| e.to_string())?;
-        let mut child: Child = {
-            let mut now = self.now.lock().unwrap();
-            if now.ending {
-                return Err("Cell is stopping".into());
-            }
-            let child = command.stdin(Stdio::null()).stdout(to).stderr(err).process_group(0).spawn().map_err(|e| format!("{name}: {e}"))?;
-            now.child = i32::try_from(child.id()).ok();
-            child
-        };
-        // The lock stays free while this takes its time, and the process stays uncollected until `child` is empty.
-        // SAFETY: siginfo_t is plain data, and the process is this program's own.
-        unsafe {
-            let mut info = std::mem::zeroed();
-            libc::waitid(libc::P_PID, child.id(), &raw mut info, libc::WEXITED | libc::WNOWAIT);
-        }
-        self.now.lock().unwrap().child = None;
-        match child.wait() {
-            Ok(status) if status.success() => Ok(()),
-            _ => Err(format!("The new version can't be built: {name} failed. {} says more.", log.display())),
+    fn log(&self, line: &str) {
+        if let Ok(mut to) = fs::OpenOptions::new().append(true).create(true).open(self.data.join("update.log")) {
+            let _ = writeln!(to, "{line}");
         }
     }
 
@@ -354,12 +320,17 @@ impl Updates {
         git(&source, &["checkout", "--quiet", "--detach", commit])?;
         // How a version is built is its own business. Only this much is fixed: the script's name, and where it puts
         // the programs. It shares the clone's target folder, so only what changed is built.
-        let mut script = Command::new("node");
-        script.arg("scripts/programs.mjs").arg(&temp).current_dir(&source).env("CARGO_TARGET_DIR", from.repo.join("target"));
+        let mut args = vec!["scripts/programs.mjs".into(), temp.clone().into_os_string()];
         if !self.dir.join("Cell").exists() {
-            script.arg("--no-window");
+            args.push("--no-window".into());
         }
-        self.step(&mut script, &log)?;
+        let target = text(&from.repo.join("target"));
+        let build = Errand { env: &[("CARGO_TARGET_DIR", &target)], ..Errand::new("node", args, &source, LONGEST) };
+        let done = build.run(&self.ending, &|line| self.log(line)).map_err(|e| format!("The new version can't be built: node: {e}"))?;
+        self.ending.check()?;
+        if !done.ok {
+            return Err(format!("The new version can't be built. {} says more.", log.display()));
+        }
         let _ = fs::remove_dir_all(&source);
         let io = |e: std::io::Error| format!("{}: {e}", temp.display());
         fs::write(temp.join(FROM), json!(From { repo: from.repo.clone(), commit: commit.into(), main: newest.main.clone() }).to_string()).map_err(io)?;
@@ -377,7 +348,6 @@ impl Core {
             version: VERSION,
             repo: it.from.as_ref().map(|f| f.repo.clone()),
             commit: it.from.as_ref().map(|f| short(&f.commit)),
-            on: self.store.get().updates,
             checked: (kept.checked > 0).then_some(kept.checked * 1000),
             offer: it.from.as_ref().zip(kept.newest.as_ref()).and_then(|(from, newest)| offer(&from.repo, newest, VERSION)),
             // What was only just built isn't a version to go back to.
@@ -421,7 +391,7 @@ impl Core {
     }
 
     /// Runs something that changes which Cell this is, one at a time. What goes wrong shows in the settings.
-    fn change(self: &Arc<Self>, first: &'static str, f: impl FnOnce(&Self) -> Answer<()> + Send + 'static) -> Answer<()> {
+    fn replace_cell(self: &Arc<Self>, first: &'static str, f: impl FnOnce(&Self) -> Answer<()> + Send + 'static) -> Answer<()> {
         {
             let mut now = self.updates.now.lock().unwrap();
             if now.doing.is_some() {
@@ -445,14 +415,14 @@ impl Core {
     }
 
     /// Builds the newest version, checks that it can start here, and has it take this one's place.
-    pub fn update(self: &Arc<Self>) -> Answer<()> {
+    pub fn update_cell(self: &Arc<Self>) -> Answer<()> {
         let repo = self.updates.from()?.repo.clone();
         let newest = self.updates.kept().newest.ok_or("There is no newer version")?;
         let found = offer(&repo, &newest, VERSION).ok_or("There is no newer version")?;
         if let Some(why) = found.blocked {
             return Err(why);
         }
-        self.change("Building", move |core| {
+        self.replace_cell("Building", move |core| {
             let it = &core.updates;
             let old = it.keep_running(&core.build)?;
             let new = it.build(&newest).inspect_err(|_| it.sweep(None))?;
@@ -463,14 +433,33 @@ impl Core {
                 it.sweep(Some(&new));
                 return Err(format!("The new version can't start here. {}", String::from_utf8_lossy(&said.stderr).trim()));
             }
+            core.back_up_before();
+            it.ending.check()?;
             core.switch(&old, &new)
         })
+    }
+
+    /// Every app's data, where there's a place for backups. Without one that works, the update goes on: the data stays
+    /// where it is, and if another workerd will use it, there's a copy for as long as that isn't known to work.
+    fn back_up_before(&self) {
+        if self.store.get().backup.to.is_none() {
+            return;
+        }
+        self.say_doing("Backing up");
+        for (id, e) in self.back_up_all(Why::Update).into_iter().filter_map(|(id, made)| Some((id, made.err()?))) {
+            self.updates.log(&format!("There's no backup of {id} from before this update. {e}"));
+        }
+    }
+
+    fn say_doing(&self, what: &'static str) {
+        self.updates.now.lock().unwrap().doing = Some(what);
+        self.events.tell("updates", ());
     }
 
     pub fn go_back(self: &Arc<Self>) -> Answer<()> {
         self.updates.from()?;
         let (to, _) = self.updates.back().ok_or("There is no other version here")?;
-        self.change("Going back", move |core| {
+        self.replace_cell("Going back", move |core| {
             let old = core.updates.keep_running(&core.build)?;
             core.switch(&old, &to)
         })
@@ -478,8 +467,7 @@ impl Core {
 
     /// Leaves the rest to a program of the version that runs now, since this process has to end for it.
     fn switch(&self, old: &Path, new: &Path) -> Answer<()> {
-        self.updates.now.lock().unwrap().doing = Some("Switching");
-        self.events.tell("updates", ());
+        self.say_doing("Switching");
         let log = fs::OpenOptions::new().append(true).create(true).open(self.data.join("update.log")).map_err(|e| e.to_string())?;
         let program = old.join("cell-core");
         let mut switch = Command::new(&program);
@@ -569,7 +557,7 @@ fn workerd_in(dir: &Path) -> Option<Vec<u8>> {
 pub fn switch(data: &Path, new: &Path) -> Answer<()> {
     let old = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_owned())).ok_or("where is this program?")?;
     let (was, will) = (from_in(&old).ok_or("this isn't a kept version")?, from_in(new).ok_or("that isn't a kept version")?);
-    let updates = Updates { data: data.to_owned(), from: None, dir: old.clone(), now: Mutex::default() };
+    let updates = Updates { data: data.to_owned(), from: None, dir: old.clone(), now: Mutex::default(), ending: Cancel::default() };
     let running = Client::find(data).ok_or("Cell stopped before the update was done")?;
     let (hello, apps): (Hello, _) = (running.ask("hello", json!({}))?, running.up()?);
     let settings: Value = running.ask("settings", json!({}))?;
@@ -641,25 +629,4 @@ pub fn switch(data: &Path, new: &Path) -> Answer<()> {
         open.current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map_err(|e| e.to_string())?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{is_big, numbers};
-
-    #[test]
-    fn versions_are_read_as_the_tags_are_made() {
-        assert_eq!(numbers("0.10.2"), Some([0, 10, 2]));
-        for other in ["0.1", "0.1.2.3", "0.1.2-beta.1", "+1.0.0", "v0.1.2", "0..2", ""] {
-            assert_eq!(numbers(other), None, "{other}");
-        }
-        assert!(numbers("0.10.0") > numbers("0.9.12"));
-    }
-
-    #[test]
-    fn what_may_ask_for_changes_is_big() {
-        assert!(!is_big([0, 1, 2], [0, 1, 9]));
-        assert!(is_big([0, 1, 2], [0, 2, 0]) && is_big([0, 9, 1], [1, 0, 0]) && is_big([1, 4, 0], [2, 0, 0]));
-        assert!(!is_big([1, 4, 0], [1, 5, 0]));
-    }
 }
