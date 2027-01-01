@@ -142,8 +142,8 @@ export async function queues(get) {
 }
 
 /** A host with no windows, driven over its stdin. */
-export async function host(state = join(temp, "state")) {
-  const p = spawn("target/debug/examples/drive", [workerd, esbuild, state], { stdio: ["pipe", "pipe", "inherit"] });
+export async function host(state = join(temp, "state"), env = {}) {
+  const p = spawn("target/debug/examples/drive", [workerd, esbuild, state], { stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ...env } });
   const lines = createInterface({ input: p.stdout })[Symbol.asyncIterator]();
   const next = async () => JSON.parse((await lines.next()).value ?? "null");
   const exited = new Promise((r) => p.on("exit", r));
