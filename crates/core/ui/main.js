@@ -457,6 +457,7 @@ const views = {
           field("Height", input(`w/${n}/height`, w.height, size("height"), { placeholder: "700" })),
           check(`w/${n}/open`, "Opens with the app", w.open !== false, (on) => edit((a) => { at(a).open = on; }))));
     }),
+    Object.keys(app.windows ?? {}).length > 0 && h("section", {}, field("Sites it shows in frames", input("frames", (app.frames ?? []).join(" "), (a, v) => { a.frames = v.split(/[\s,]+/).filter(Boolean); }, { mono: true, placeholder: "www.example.com" }), "Pages of other sites that its windows can show, such as a video. Put a space between them, and *. in front for all below one.")),
     button("Add window", () => edit((a) => { const w = (a.windows ??= {}); w[cfg.free(w, "window")] = { path: "/" }; })),
   ],
 
