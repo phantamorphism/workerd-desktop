@@ -488,6 +488,7 @@ dependencies = [
  "block2",
  "cairo-rs",
  "cell-host",
+ "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-web-kit",
@@ -3606,6 +3607,7 @@ dependencies = [
  "cell-palette",
  "tauri",
  "tauri-build",
+ "tauri-plugin-dialog",
 ]
 
 [[package]]
