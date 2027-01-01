@@ -78,6 +78,10 @@ async function drive(program, env, capabilities) {
     /** Chooses the kind of a binding, by its name in the list. */
     async kind(binding, name) {
       await page.click(`css:.choose[data-key='${binding}/kind']`);
+      const list = `.choices:popover-open[data-for="${binding}/kind"]`;
+      await page.css(list);
+      // WebKit's driver doesn't scroll in a list that lies over the page.
+      await page.run((list, name) => [...document.querySelectorAll(`${list} button`)].find((b) => b.querySelector("b").textContent === name).scrollIntoView({ block: "nearest" }), list, name);
       const el = await find("xpath", `//*[@data-for="${binding}/kind"]//button[.//b=${lit(name)}]`);
       await call("POST", `${s}/element/${el}/click`, {});
       await sleep(80);
