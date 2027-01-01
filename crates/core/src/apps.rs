@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use cell_host::config::{Access, Added, Extends, FILE, Gives, Kept, Network};
+use cell_host::config::{Access, Added, Extends, FILE, Gives, Kept, Network, Source, Standing};
 use cell_host::{App, Place, Status};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -181,14 +181,15 @@ pub struct Links {
     /// What it offers to other apps, and what it asks of them, as `<app>/<offer>`.
     open_offers: Vec<String>,
     asks: Vec<String>,
-    /// The widest reach that any of its workers has.
+    /// The widest reach that any of its workers or its own containers has.
     network: Network,
     /// Single addresses in the house that it can reach, as in app.json.
     addresses: Vec<String>,
     /// Other sites whose frames its windows can show.
     frames: Vec<String>,
-    /// Whether any of its Durable Objects has a container.
+    /// Whether it runs containers, and whether any of its Durable Objects has one.
     containers: bool,
+    classes: bool,
     /// Whether it has a picture of its own.
     icon: bool,
     /// The paths that others can reach once it's shared. Nothing when it doesn't say.
@@ -215,8 +216,8 @@ impl Links {
         let asks = app.asks().into_iter().map(|(id, what)| format!("{id}/{what}")).collect();
         let open_offers = app.open_offers().map(str::to_owned).collect();
         let addresses = app.addresses().into_iter().map(str::to_owned).collect();
-        let network = Network::widest(app.workers.values().map(|w| &w.network));
-        Self { containers: !app.containers().is_empty(), network, asks, open_offers, addresses, topics, follows, uses, kinds, shares, icon: app.icon.is_some(), frames: app.frames, outside: app.outside, accepts: app.accepts, extends: app.extends }
+        let network = Network::widest(app.workers.values().map(|w| &w.network).chain(app.standing().into_iter().map(|(_, s)| &s.network)));
+        Self { containers: app.has_containers(), classes: !app.containers().is_empty(), network, asks, open_offers, addresses, topics, follows, uses, kinds, shares, icon: app.icon.is_some(), frames: app.frames, outside: app.outside, accepts: app.accepts, extends: app.extends }
     }
 }
 
@@ -262,6 +263,8 @@ pub struct Found {
     /// Folders that answer also without being one of its windows.
     public: Vec<String>,
     services: Vec<String>,
+    /// Its own containers, each with what it gets, in words.
+    beside: Vec<String>,
     /// Whether it can run code that isn't in its folder.
     loads: bool,
     /// Whether its containers can mount folders, which makes their walls weaker.
@@ -325,8 +328,17 @@ pub fn look(dir: &Path) -> Answer<Found> {
 }
 
 fn found(dir: PathBuf, app: App) -> Found {
-    let mut keys: Vec<Kept> = app.kept().into_iter().map(|(_, k)| k.clone()).collect();
-    keys.dedup();
+    let mut keys: Vec<Kept> = Vec::new();
+    for (_, k) in app.kept() {
+        // Two workers can have the same one for other sites.
+        match keys.iter_mut().find(|other| other.name == k.name) {
+            Some(other) => {
+                other.seen |= k.seen;
+                other.sites.extend(k.sites.iter().filter(|s| !other.sites.contains(s)).cloned().collect::<Vec<_>>());
+            }
+            None => keys.push(k.clone()),
+        }
+    }
     Found {
         dir,
         brings: Vec::new(),
@@ -340,12 +352,48 @@ fn found(dir: PathBuf, app: App) -> Found {
         keys,
         public: app.public.clone(),
         services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
+        beside: app.standing().into_iter().map(|(name, s)| plain(&gets(name, s))).collect(),
         loads: app.loads_code(),
         fuse: app.containers().iter().any(|(_, _, c)| c.fuse),
         open: app.access == Access::Local,
         secrets: app.secrets(),
         links: Links::of(app),
     }
+}
+
+/// What a container of an app's own gets, for someone who decides whether that's fine.
+pub fn gets(name: &str, s: &Standing) -> String {
+    let list = |all: Vec<String>| all.join(" and ");
+    let mut all = vec![match &s.image {
+        Source::Name(image) => format!("{name} from the image {image}"),
+        Source::Build(i) => format!("{name}, built from {}", i.dockerfile),
+    }];
+    all.push(match s.network {
+        Network::All => "it reaches the internet and your local network",
+        Network::Public => "it reaches the internet",
+        // A list isn't held for a container, so app.json can't give it one.
+        Network::None | Network::Sites(_) => "it reaches nothing outside of the app",
+    }.into());
+    if !s.volumes.is_empty() {
+        all.push(format!("it keeps {} with the app's data", list(s.volumes.keys().cloned().collect())));
+    }
+    if !s.ports.is_empty() {
+        all.push(format!("other programs on this computer can use its port {}", list(s.ports.keys().map(u16::to_string).collect())));
+    }
+    if s.keep {
+        all.push("it stays up when the app stops and Cell quits".into());
+    }
+    all.join(", ")
+}
+
+/// Whether one gets something that it didn't get before. A newer version of the same image is no more than that.
+pub fn gets_more(old: &Standing, new: &Standing) -> bool {
+    let image = |s: &Standing| match &s.image {
+        Source::Name(name) => { let name = name.split('@').next().unwrap_or_default(); name.rsplit_once(':').filter(|(_, tag)| !tag.contains('/')).map_or(name, |(name, _)| name).to_owned() }
+        Source::Build(_) => String::new(),
+    };
+    image(old) != image(new) || new.network.beyond(&old.network).is_some() || (new.keep && !old.keep)
+        || new.volumes.keys().any(|v| !old.volumes.contains_key(v)) || new.ports.keys().any(|p| !old.ports.contains_key(p))
 }
 
 /// What's wrong with an app.json, if anything.

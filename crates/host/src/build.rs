@@ -7,7 +7,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::config::{Access, Added, Address, App, Assets, Binding, Bucket, Gives, Network, Worker};
+use crate::config::{Access, Added, Address, App, Assets, Binding, Bucket, Gives, Network, Protocol, Worker};
 use crate::engine::{self, Gate};
 use crate::sites::Site;
 
@@ -403,7 +403,7 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
             });
             writeln!(s, "      durableObjectNamespaces = {},", list(spaces)).unwrap();
             writeln!(s, "      durableObjectStorage = (localDisk = \"objects\"),").unwrap();
-            if let Some(Gate { socket, session }) = gate.filter(|_| w.objects.values().any(|o| o.container.is_some())) {
+            if let Some(Gate { socket, session, .. }) = gate.filter(|_| w.objects.values().any(|o| o.container.is_some())) {
                 writeln!(
                     s,
                     "      containerEngine = (localDocker = (socketPath = {}, sessionId = {}, containerEgressInterceptorImage = {})),",
@@ -499,8 +499,12 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
     if app.calls_host() {
         s += "    (name = \"host\", external = (http = ())),\n";
     }
-    for name in app.services.keys() {
-        writeln!(s, "    (name = {}, external = (http = ())),", quote(&format!("service/{name}"))).unwrap();
+    for (name, service) in &app.services {
+        let speaks = if service.container.as_ref().is_some_and(|c| c.protocol == Protocol::Tcp) { "tcp" } else { "http" };
+        if service.container.as_ref().is_some_and(|c| c.port.is_none()) {
+            continue;
+        }
+        writeln!(s, "    (name = {}, external = ({speaks} = ())),", quote(&format!("service/{name}"))).unwrap();
     }
     // workerd's own R2, over whatever keeps the files: a folder, one for each bucket, or an extension.
     let own = app.buckets().into_iter().map(|b| (b.to_owned(), format!("host/files/{b}")));

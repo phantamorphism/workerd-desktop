@@ -1,0 +1,46 @@
+{
+  "id": "dev.example.standing",
+  "name": "Standing",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "web.js",
+      "bindings": {
+        "STORE": { "service": "store" },
+        "LINES": { "service": "lines" },
+        "KEPT": { "service": "kept" }
+      }
+    }
+  },
+  "services": {
+    "store": {
+      "container": {
+        "image": { "dockerfile": "image/Dockerfile" },
+        "port": 8080,
+        "ports": { "18080": 8081 },
+        "volumes": { "data": "/data" },
+        "env": { "GREETING": "hello", "KEY": { "secret": "STORE_KEY" } },
+        "memory": 200
+      }
+    },
+    "lines": {
+      "container": {
+        "image": { "dockerfile": "image/Dockerfile" },
+        "command": ["/server.js", "lines"],
+        "port": 7000,
+        "protocol": "tcp",
+        "network": "none"
+      }
+    },
+    "kept": {
+      "container": {
+        "image": { "dockerfile": "image/Dockerfile" },
+        "port": 8080,
+        "volumes": { "data": "/data" },
+        "keep": true
+      }
+    }
+  },
+  "windows": { "main": {} },
+  "access": "local"
+}

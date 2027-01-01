@@ -39,7 +39,8 @@ try {
   const pids = () => coreTree(one.data).map((t) => t.pid);
   let before = pids();
   await p.click(`css:#side [data-app="${W}"]`);
-  await p.until("its page", () => p.run(() => !document.querySelector("#head")));
+  // Until the app shows, the settings there are another one's.
+  await p.until("the app", () => p.run(() => !document.querySelector("#head")));
   await p.tab();
   const title = await until(() => p.run(() => document.querySelector("[data-key=restart]")?.title));
   check("Restart says what goes along", ["Together with Upper, Lower", "Together with Lower, Upper"].includes(title), title);

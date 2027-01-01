@@ -34,7 +34,7 @@ writeFileSync(join(probe, "src/web.js"), `export default { async fetch(req) {
 } };`);
 
 const look = async (p, dir) => { await p.click("Add app"); await p.fill("dialog .pick input", dir); await p.click("Add"); };
-const add = async (p, dir) => { await look(p, dir); await p.click("Add and start"); };
+const add = async (p, dir) => { await look(p, dir); await p.click("Add and start"); await p.until("the app", () => p.run(() => !document.querySelector("#head, dialog"))); };
 const pidOf = (root, id) => tree(root).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
 const root = () => corePid(env.CELL_DATA);
 
@@ -196,16 +196,26 @@ try {
   check("a new app is made", await p.sees("My First App") && existsSync(join(temp, "my-first-app/src/web.js")));
   check("and runs as it is", await p.sees("3 running") && (await windowNamed("My First App")) !== null);
   await add(p, probe);
-  await p.tab("logs");
-  await p.sees("probe: done");
+  // Its window takes the place of its settings once it opens.
+  await p.until("its log", async () => (await p.tab("logs").then(() => true, () => false)) && p.sees("probe: done", 1000), 20000);
   const log = (await p.text()).split("\n").filter((l) => l.includes("probe:"));
   check("an app's page can't call the manager", log.some((l) => l.includes("done")) && !log.some((l) => l.includes("GOT IN")), log.join(" | "));
 
   // A crash, and closing.
-  process.kill(pidOf(root(), "local.my-first-app"), "SIGKILL");
   await p.click("css:[data-app='local.my-first-app']");
-  check("a crash shows, with its reason", await p.sees("My First App stopped with an error") && await p.sees("signal: 9"));
-  check("and only that app stops", alive(pid) && (await p.sees("3 running")));
+  // It starts again after a second, so the page is watched from before the crash on.
+  await p.run(() => {
+    window.shown = [];
+    new MutationObserver(() => window.shown.push(document.body.innerText)).observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  process.kill(pidOf(root(), "local.my-first-app"), "SIGKILL");
+  const showed = (...words) => p.until(words[0], () => p.run((words) => window.shown.some((t) => words.every((w) => t.includes(w))), words));
+  check("a crash shows, with its reason", await showed("My First App stopped with an error", "signal: 9"));
+  check("and only that app stops", await showed("3 running") && alive(pid));
+  check("it starts again by itself", await p.sees("4 running"));
+  await p.tab();
+  await p.click("Stop");
+  await p.sees("3 running");
   await p.click("css:[data-app='dev.example.probe']");
   await p.tab();
   await p.click("Stop");

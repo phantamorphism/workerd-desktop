@@ -18,6 +18,8 @@ market.knows(() => apps);
 const TABS = { workers: "Workers", windows: "Windows", display: "Display", services: "Programs", queues: "Queues", containers: "Containers", extensions: "Extensions", secrets: "Secrets", reach: "Reach", internet: "Internet", storage: "Storage", backups: "Backups", logs: "Logs", file: "app.json" };
 /** What keeps an app that runs from having its containers, by its id. */
 let troubles = {};
+/** The containers that stay up by themselves, of every app. */
+let kept = [];
 let apps = [], memory = {}, current = null, tab = "workers";
 /** Whether the settings of the current app show, in place of the app. */
 let setup = false;
@@ -227,7 +229,7 @@ const head = (cls, ...names) => h("div", { class: `row ${cls} head` }, names.map
 const KINDS = {
   object: { name: "Durable Object", says: "Something with saved data of its own, such as a chat room." },
   worker: { name: "Worker", says: "Another worker of this app, to send requests to." },
-  service: { name: "Service", says: "A program that runs beside the app, from the Programs tab." },
+  service: { name: "Service", says: "A program or a container that runs beside the app." },
   job: { name: "Job", says: "A program to run once for each call, from the Programs tab." },
   bucket: { name: "Bucket", says: "A place for files. Type a name, like photos, and Cell makes it." },
   queue: { name: "Queue", says: "Sends messages to a queue from the Queues tab, for a worker to deal with later." },
@@ -411,16 +413,18 @@ function renderInternet() {
 }
 
 /** What the page about containers needs of this one. */
-const aboutContainers = () => ({ id: current, act: async (id, what) => { await act(id, what); await renderLive(); }, when, ask, input, edit, remove: removeButton });
+const aboutContainers = () => ({ id: current, act: async (id, what) => { await act(id, what); await renderLive(); }, when, ask, input, pick, edit, remove: removeButton });
 async function renderLive() {
   await refreshTab();
   $("live")?.replaceWith(containers.live(open.get(current).containers, aboutContainers()));
 }
 async function lookForTroubles() {
-  const was = JSON.stringify(troubles);
-  troubles = apps.some((a) => a.containers) ? await invoke("container_troubles") : {};
-  if (JSON.stringify(troubles) !== was && !page) renderStatus();
+  const was = JSON.stringify([troubles, kept]), some = apps.some((a) => a.containers);
+  [troubles, kept] = some ? await Promise.all([invoke("container_troubles"), invoke("kept")]) : [{}, []];
+  if (JSON.stringify([troubles, kept]) !== was) page ? renderMemory() : renderStatus();
 }
+/** For an app that's stopped: what stays up, and a way to end that. */
+const staying = (id) => { const says = ["stopped", "failed"].includes(apps.find((a) => a.id === id)?.status.state) && containers.staying(kept, id); return says && { says, end: () => act(id, async () => { await invoke("stop_kept", { id }); await lookForTroubles(); }) }; };
 /** Until when the containers of an app that stops can go on, as someone here would say it. */
 const finishing = (id) => { const ms = open.get(id)?.containers?.finishing; return ms ? when(ms) : null; };
 
@@ -482,14 +486,15 @@ const views = {
 
   services: (app) => [
     h("h2", { class: "part" }, "Services"),
-    h("p", { class: "hint" }, "A service is a native program that starts with the app and answers HTTP on a Unix socket. Only workers with a binding to it can call it."),
-    ...Object.entries(app.services ?? {}).map(([n, s]) => h("section", {},
+    h("p", { class: "hint" }, "A service is a native program that starts with the app and answers HTTP on a Unix socket. Only workers with a binding to it can call it. It can also be a container, with Docker."),
+    ...Object.entries(app.services ?? {}).filter(([, s]) => !s.container).map(([n, s]) => h("section", {},
       h("header", {}, h("h3", {}, n), removeButton(`service ${n}`, (a) => { delete a.services[n]; })),
       h("div", { class: "grid" },
         field("Name", input(`s/${n}/name`, n, (a, v, el) => { if (!cfg.renameService(a, n, v)) el.value = n; })),
         field("Program", input(`s/${n}/program`, s.command[0], (a, v) => { a.services[n].command[0] = v; }, { mono: true })),
         field("Arguments, separated by spaces", input(`s/${n}/args`, s.command.slice(1).join(" "), (a, v) => { a.services[n].command.splice(1, Infinity, ...v.split(/\s+/).filter(Boolean)); }, { mono: true }))))),
     button("Add service", () => edit((a) => { const s = (a.services ??= {}); s[cfg.free(s, "service")] = { command: ["./program"] }; })),
+    !containers.has(app) && button("Add container", async () => { await edit(containers.add); await settle("containers"); }),
     jobs.draw(app, about()),
   ],
 
@@ -561,7 +566,7 @@ const views = {
     const each = Object.entries(app.workers);
     return [
       h("section", { id: "can-reach" }, h("h3", {}, `What ${x.name} can reach`), market.reach(x, apps.find((a) => a.id === x.extends?.app))),
-      each.length > 1 && h("section", {}, h("h3", {}, "Each of its workers"), h("dl", { class: "ui-facts" }, each.map(([name, w]) => [h("dt", {}, name), h("dd", {}, market.sites(w.network))]))),
+      (each.length > 1 || x.beside.length > 0) && h("section", {}, h("h3", {}, "Each of its workers"), h("dl", { class: "ui-facts" }, each.map(([name, w]) => [h("dt", {}, name), h("dd", {}, market.sites(w.network))]))),
       x.asks.length > 0 && h("section", {}, h("h3", {}, "Asks other apps"), x.asks.map((what) => { const [to, offer] = what.split("/"); return asking(own, what, `${named(to)}, for ${offer}`, apps.some((a) => a.id === to) ? (running(to) ? null : `${named(to)} isn't running`) : "That app isn't here"); })),
       by.length > 0 && h("section", {}, h("h3", {}, "Is asked by"), by.map(([a, what]) => asking(a, what, `${a.name}, for ${what.split("/")[1]}`))),
       x.addresses.length > 0 && h("section", {}, h("h3", {}, "Single addresses"), x.addresses.map((from) => {
@@ -682,7 +687,8 @@ function keepFocus(at, draw) {
 function renderMemory() {
   const up = apps.filter((a) => a.status.state === "running"), total = Object.values(memory).reduce((a, b) => a + b, 0);
   for (const at of document.querySelectorAll("[data-memory]")) {
-    at.textContent = running(at.dataset.memory) && memory[at.dataset.memory] ? bytes(memory[at.dataset.memory]) : "";
+    const id = at.dataset.memory, stay = running(id) ? 0 : kept.filter((k) => k.app === id).length;
+    at.textContent = running(id) && memory[id] ? bytes(memory[id]) : stay ? (stay === 1 ? "1 container" : `${stay} containers`) : "";
   }
   if ($("total")) $("total").textContent = up.length ? `${up.length} running${total ? `, ${bytes(total)}` : ""}` : "";
 }
@@ -726,7 +732,7 @@ function renderMain() {
 
 /** What an app's own view can do. */
 const does = {
-  start: launch, stop, act, settings: settle, finishing,
+  staying, start: launch, stop, act, settings: settle, finishing,
   /** Draws what a click asked for, and gives that app the keyboard. */
   render: () => { view.wantFocus(); render(); },
 };
@@ -751,6 +757,7 @@ function renderHead() {
       button("Remove", () => removeDialog(app, () => visit(apps[0]?.id ?? null)), { class: "ui-plain", "data-key": "remove" }))),
     h("p", { class: "where" }, dot(app), h("span", {}, s.state === "running" ? `Running on port ${s.port}` : LABEL[s.state]), h("code", { class: "ui-mono", title: app.dir }, app.git ? `${app.at} · ${git.shortly(app.git.address)}` : app.dir)),
     finishing(id) && s.state === "stopping" && h("p", { class: "ui-soft" }, `Its containers finish what they're doing first, until ${finishing(id)} at the latest.`),
+    staying(id) && h("div", { class: "ui-row" }, h("span", { class: "ui-soft" }, staying(id).says), button("Stop that too", staying(id).end, { "data-key": "stop-kept" })),
     problem(wrong(app, doc)),
     tab !== "containers" && containers.trouble(troubles[id]),
   ].filter(Boolean)));
@@ -890,9 +897,12 @@ async function install(found) {
 async function removeDialog(app, then) {
   const goes = app.git ? await git.removal(app) : "It stops and leaves this list. Its folder and its data stay where they are.";
   const users = apps.filter((a) => a.shares.some((s) => app.kinds.some((k) => k.from === s.from))).map((a) => a.name);
+  const folders = app.containers ? await invoke("volumes", { id: app.id }) : [];
+  let volumes = false;
   ask({
+    more: [folders.length > 0 && check("remove/volumes", `Also delete what its containers keep, ${bytes(folders.reduce((n, [, , b]) => n + b, 0))}`, false, (on) => { volumes = on; }, { hint: `${[...new Set(folders.map(([s]) => s))].join(" and ")}. That can't be undone.` })].filter(Boolean),
     title: `Remove ${app.name}?`, say: `${goes}${users.length ? ` What it gives ${users.join(", ")} stops working until it's back.` : ""}`, yes: "Remove",
-    then: async () => { await invoke("forget", { id: app.id }); open.delete(app.id); await refresh(); await then(); },
+    then: async () => { await invoke("forget", { id: app.id, volumes }); open.delete(app.id); await refresh(); await then(); },
   });
 }
 
@@ -995,7 +1005,7 @@ await Promise.all([refresh(), internet.load()]);
 await backups.load();
 $("shell").folded = folded = await invoke("folded");
 memory = await invoke("memory");
-troubles = apps.some((a) => a.containers) ? await invoke("container_troubles") : {};
+await lookForTroubles();
 await view.load();
 /** What comes with an app that a command added, where nobody saw it. */
 async function offerBrought(id) {

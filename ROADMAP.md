@@ -147,7 +147,7 @@ A worker starts a native program for one piece of work, gives it files and gets 
 much memory is ended with everything it started, no more run at once than `app.json` says, nothing is left running
 when the app stops or is killed, the app hears of a run that ended while it was off, and the manager shows how far
 each one is and can stop it.
-A job in a container is an object that starts one, and hears when it ended. See 20.
+A job in a container is an object that starts one, and hears when it ended. See 25.
 
 ## 16. A folder of files
 
@@ -251,7 +251,7 @@ offers to all, and a switch ends that at once; and someone who adds an app sees 
 - A hardened sandbox for apps you don't trust
 - Windows, the operating system
 
-## 20. Containers
+## 25. Containers
 
 A Durable Object has a Linux container of its own, with the code that it would have on Cloudflare. Docker or OrbStack
 runs it.
@@ -261,3 +261,7 @@ what runs on it, its network or another container, and none of those can reach i
 goes through the worker, if the worker says so; the app starts without Docker, says what's missing and goes on by itself
 once it's there; nothing is left running after a stop, a quit or a crash; one that's asked to stop has the time it was
 given to finish; and a new version's images are built while the old one runs. Tested on Linux.
+
+An app or an extension also runs containers beside it, as services: a database keeps its data over a stop, a crash and a restore;
+one that's kept stays up, is found again and shows wherever it can be stopped; what each gets is shown before the app is added;
+and removing the app leaves none, and its folders only if someone wants them.
