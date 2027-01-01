@@ -72,6 +72,16 @@
         }
       ]
     },
+    "files": {
+      "description": "Data that those programs read and that isn't in the app's folder, such as a model. It's got in the same ways,\nexcept with a command. `{file:<name>}` in the command of a service or a job is where it is then.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/Way"
+        }
+      }
+    },
     "folders": {
       "description": "Folders of whoever uses the app that it wants to reach. Which ones those are is up to them, and the app gets\nnothing until they choose. So this says what each is for, and never where it is.",
       "type": "object",
@@ -140,6 +150,16 @@
       "format": "uint16",
       "maximum": 65535,
       "minimum": 0
+    },
+    "programs": {
+      "description": "How to get the programs that services and jobs need and that aren't in the app's folder, each with the ways to it.\nCell takes the first that fits the system, shows it, and does nothing before someone agrees. A command starts with\nthe name, or has `{program:<name>}` where a script wants to know where it is.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/Way"
+        }
+      }
     },
     "public": {
       "description": "Folders of the app, like `/files/`, that answer whoever reaches its port, also without being one of its windows.\nOnly to read, and the app itself checks who may. A page in a sandboxed frame has no session in a browser, so its\npictures need this.",
@@ -323,6 +343,19 @@
           "additionalProperties": false,
           "required": [
             "service"
+          ]
+        },
+        {
+          "description": "The key that Cell made for a service of this app, as text. It's another one at each start.",
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "key"
           ]
         },
         {
@@ -839,6 +872,22 @@
         "secret"
       ]
     },
+    "On": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/System"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/System"
+          }
+        }
+      ]
+    },
     "Protocol": {
       "type": "string",
       "enum": [
@@ -956,7 +1005,7 @@
           ]
         },
         "command": {
-          "description": "The program and its arguments. It answers HTTP on a Unix socket, whose path is added at the end.",
+          "description": "The program and its arguments. One that was written for Cell gets the path of its Unix socket at the end, and\nsays \"ready\" when that's open.\n\nAny other server is told where to answer by `{socket}` or `{port}` in an argument, which stand for a path and\nfor a free port on this computer. `{data}` is a folder of its own in the app's data, and one that's named in\nthere with a `/` at the end is made first. `{key}` is a new random key at each start, for a binding of the kind\n`key` too, and `{app}` is the app's folder.",
           "type": "array",
           "items": {
             "type": "string"
@@ -972,6 +1021,13 @@
               "type": "null"
             }
           ]
+        },
+        "env": {
+          "description": "For a server that takes settings from its environment. The same can stand in these.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false
@@ -1103,6 +1159,21 @@
         }
       ]
     },
+    "System": {
+      "description": "A system, on any chip or on one. Cell doesn't run on Windows yet.",
+      "type": "string",
+      "enum": [
+        "mac",
+        "mac-arm64",
+        "mac-x64",
+        "linux",
+        "linux-arm64",
+        "linux-x64",
+        "windows",
+        "windows-arm64",
+        "windows-x64"
+      ]
+    },
     "Topic": {
       "description": "A list of events on disk, each with a number.",
       "type": "object",
@@ -1119,6 +1190,63 @@
         "shared": {
           "description": "Lets other apps follow it.",
           "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Way": {
+      "description": "One way to get a program, or a file for one: in the app's own folder, as a download, or with a command.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "How many bytes the download has. Someone sees that before they agree to it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "download": {
+          "description": "The address of one version of it, such as a .tar.gz from its makers' releases. Cell keeps it in a folder of its\nown, and deletes it once no app needs it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file": {
+          "description": "Where it is: in the app's folder, or in the archive that `download` names. Of a file for a program that can also\nbe a folder, and `.` is all of an archive. A download without this isn't an archive, but the thing itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on": {
+          "description": "The systems that it's for. Without this, it's for all of them.",
+          "$ref": "#/$defs/On"
+        },
+        "run": {
+          "description": "A command that installs it, such as `brew install ffmpeg`, for `sh` in the app's folder. What it installs stays\nwhen the app goes. It can't ask for a password, and sudo isn't allowed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha256": {
+          "description": "The SHA-256 of that download, in hex. Anything else that comes is thrown away.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unpacked": {
+          "description": "About how many bytes an archive takes on the disk once it's unpacked.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "additionalProperties": false

@@ -15,6 +15,11 @@ pub fn secret_variable(name: &str) -> String {
     format!("SECRET_{name}")
 }
 
+/// The same for the key of a service.
+pub fn key_variable(service: &str) -> String {
+    format!("KEY_{service}")
+}
+
 fn quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -301,6 +306,7 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
         // app names no outbound gets this worker's own network.
         Binding::Loader(_) => "workerLoader = ()".into(),
         Binding::Secret(target) => format!("fromEnvironment = {}", quote(&secret_variable(target))),
+        Binding::Key(service) => format!("fromEnvironment = {}", quote(&key_variable(service))),
         Binding::Value(Value::String(s)) => format!("text = {}", quote(s)),
         Binding::Value(v) => format!("json = {}", quote(&v.to_string())),
     };

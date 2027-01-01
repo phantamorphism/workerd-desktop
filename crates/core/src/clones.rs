@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cell_backup::Why;
 use cell_host::config::{Access, Container, FILE, Network};
+use cell_host::programs::{self, Step};
 use cell_host::sites::covered;
 use cell_host::tend::{Cancel, Errand};
 use cell_host::{App, Host, STOPPED, Start, StopsFor, secrets};
@@ -25,6 +26,7 @@ use serde_json::{Map, Value, json};
 use crate::apps::{Entry, Found, look, plain};
 use crate::git::{self, Address, At, Follows, apps_in, changed, inside};
 use crate::needs::{Waits, is_ahead};
+use crate::programs::{can, get, words};
 use crate::{Answer, Core, settings};
 
 /// How long one build step can take.
@@ -76,6 +78,12 @@ pub struct Before {
     made: Vec<String>,
 }
 
+impl Before {
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
 /// A clone that someone looks at, and may want.
 pub(crate) struct Stage {
     clone: PathBuf,
@@ -84,6 +92,8 @@ pub(crate) struct Stage {
     at: At,
     /// The app that this is a new version of.
     of: Option<String>,
+    /// How its apps get the programs that they need, as it was shown.
+    shown: Vec<Step>,
 }
 
 struct Job {
@@ -128,6 +138,13 @@ pub struct Offer {
     data: bool,
     /// The extensions that come with it, each of which is installed on its own.
     with: Vec<Offer>,
+}
+
+impl Offer {
+    /// How it and what comes with it get the programs that they need.
+    fn steps(&self) -> Vec<Step> {
+        self.found.needs.iter().filter_map(|n| n.step.clone()).chain(self.with.iter().flat_map(Self::steps)).collect()
+    }
 }
 
 /// What came of installing an app and some of the extensions that come with it.
@@ -265,7 +282,7 @@ fn app_folder(clone: &Path, folder: &str) -> Answer<PathBuf> {
 
 /// Where all of an app's code has to be. What runs on this computer as its user can go anywhere already.
 fn within(app: &App, dir: &Path, clone: &Path) -> Option<PathBuf> {
-    (app.build_steps(dir).is_empty() && app.programs().is_empty()).then(|| clone.to_owned())
+    (app.build_steps(dir).is_empty() && app.commands().is_empty()).then(|| clone.to_owned())
 }
 
 /// What loading code comes to for whoever agrees to an app once, and not to each thing that it runs.
@@ -280,9 +297,10 @@ fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<Strin
     if !steps.is_empty() {
         all.push(format!("It runs this on your computer to get ready: {}", steps.join(", then ")));
     }
-    let programs: Vec<_> = new.programs().into_iter().filter(|p| !old_app.is_some_and(|o| o.programs().contains(p))).map(|p| p.join(" ")).collect();
-    if !programs.is_empty() {
-        all.push(format!("It runs {}. A native program can do anything that you can on this computer", programs.join(", ")));
+    all.extend(programs::steps(new, new_dir).unwrap_or_default().iter().map(words));
+    let commands: Vec<_> = new.commands().into_iter().filter(|p| !old_app.is_some_and(|o| o.commands().contains(p))).map(|p| p.join(" ")).collect();
+    if !commands.is_empty() {
+        all.push(format!("It runs {}. A native program can do anything that you can on this computer", commands.join(", ")));
     }
     if new.loads_code() && !old_app.is_some_and(App::loads_code) {
         all.push(LOADS.into());
@@ -514,8 +532,8 @@ impl Core {
                     (clone, at, waits) = (its, older, Some(newer.say()));
                 }
             }
-            let stage = Stage { clone, address: address.url.clone(), follows, at, of: None };
-            let got = || -> Answer<Got> {
+            let mut stage = Stage { clone, address: address.url.clone(), follows, at, of: None, shown: Vec::new() };
+            let mut got = || -> Answer<Got> {
                 let folders = match &folder {
                     Some(folder) => vec![folder.clone()],
                     None => apps_in(&stage.clone, FILE).into_iter().map(|p| p.to_string_lossy().into_owned()).collect(),
@@ -530,6 +548,7 @@ impl Core {
                         Err(e) => broken.push(if folder.is_empty() { e } else { format!("{folder}: {e}") }),
                     }
                 }
+                stage.shown = apps.iter().flat_map(Offer::steps).collect();
                 if apps.is_empty() {
                     return Err(if broken.is_empty() {
                         format!("There's no app for Cell in {}. It has no {FILE}, at its top or in a folder near it.", address.name())
@@ -549,10 +568,12 @@ impl Core {
         })
     }
 
-    /// Runs an app's build steps, and then tries whether its workers can be bundled.
-    fn make(&self, job: &str, clone: &Path, dir: &Path, cancel: &Cancel) -> Answer<()> {
+    /// Gets the programs that an app needs, runs its build steps, and then tries whether its workers can be bundled.
+    fn make(&self, job: &str, clone: &Path, dir: &Path, shown: &[Step], cancel: &Cancel) -> Answer<()> {
         let app = App::load(dir)?;
         let tell = |line: &str| self.events.tell("git", json!({ "job": job, "line": line }));
+        // First, since a build can write another app.json.
+        get(&app, dir, shown, cancel, &|heard| self.events.tell("git", heard.event(job)))?;
         let steps = app.build_steps(dir);
         for step in &steps {
             tell(step);
@@ -564,6 +585,7 @@ impl Core {
         }
         // The build may have written app.json.
         let app = App::load(dir)?;
+        can(&app, dir)?;
         self.host().try_build(dir, within(&app, dir, clone).as_deref()).map_err(|e| {
             let hint = if steps.is_empty() && e.contains("Could not resolve") { format!("\n\nIf it needs packages, its {FILE} has to say how to get them, in \"build\".") } else { String::new() };
             format!("{} can't be built.\n\n{e}{hint}", app.name)
@@ -583,7 +605,7 @@ impl Core {
             let mut others = Vec::new();
             let all = (|| {
                 for folder in with {
-                    others.push(Stage { clone: self.clones.room(), address: stage.address.clone(), follows: stage.follows.clone(), at: stage.at.clone(), of: None });
+                    others.push(Stage { clone: self.clones.room(), address: stage.address.clone(), follows: stage.follows.clone(), at: stage.at.clone(), of: None, shown: stage.shown.clone() });
                     settings::copy(&stage.clone, &others[others.len() - 1].clone).map_err(|e| format!("{folder}: {e}"))?;
                 }
                 let id = self.install_one(job, &stage, folder, agreed, cancel)?;
@@ -614,7 +636,7 @@ impl Core {
         let home = self.clones.settle(stage, &app.id)?;
         let added = (|| {
             let dir = app_folder(&home, folder)?;
-            self.make(job, &home, &dir, cancel)?;
+            self.make(job, &home, &dir, &stage.shown, cancel)?;
             let origin = Origin {
                 address: stage.address.clone(),
                 folder: Some(folder.to_owned()).filter(|f| !f.is_empty()),
@@ -626,6 +648,7 @@ impl Core {
             self.registry.add(&dir, Some(origin))
         })();
         if added.is_err() {
+            self.spare(&app);
             let _ = remove(&home);
             let _ = fs::remove_dir(self.clones.folder.join(&app.id));
         }
@@ -647,9 +670,12 @@ impl Core {
             self.saw(id, &origin.at, Ok(found.clone()));
             let Some(newer) = found.0 else { return Ok((None, None)) };
             let (clone, at) = self.clones.fetch(&origin.address, &newer, cancel)?;
-            let stage = Stage { clone, address: origin.address.clone(), follows: origin.follows.clone(), at, of: Some(id.to_owned()) };
+            let mut stage = Stage { clone, address: origin.address.clone(), follows: origin.follows.clone(), at, of: Some(id.to_owned()), shown: Vec::new() };
             match self.change(&entry, &origin, &stage) {
-                Ok(change) => Ok((Some(change), Some(stage))),
+                Ok(change) => {
+                    stage.shown = change.app.steps();
+                    Ok((Some(change), Some(stage)))
+                }
                 Err(e) => {
                     let _ = remove(&stage.clone);
                     Err(e)
@@ -728,7 +754,7 @@ impl Core {
             return Ok(());
         }
         let home = self.clones.settle(stage, id)?;
-        let made = app_folder(&home, origin.folder.as_deref().unwrap_or_default()).and_then(|dir| self.make(job, &home, &dir, cancel).map(|()| dir));
+        let made = app_folder(&home, origin.folder.as_deref().unwrap_or_default()).and_then(|dir| self.make(job, &home, &dir, &stage.shown, cancel).map(|()| dir));
         // Only now that the new one is ready, it waits for what the old one is in the middle of.
         let ready = made.and_then(|dir| {
             let still = self.settle(std::slice::from_ref(&entry), StopsFor::Update)?;
@@ -737,6 +763,7 @@ impl Core {
         let (dir, _still) = match ready {
             Ok(ready) => ready,
             Err(e) => {
+                app_folder(&home, origin.folder.as_deref().unwrap_or_default()).and_then(|dir| App::load(&dir)).iter().for_each(|new| self.spare(new));
                 clear(&home);
                 return Err(e);
             }
@@ -824,7 +851,9 @@ impl Core {
                 if let Err(e) = copies.drop() {
                     eprintln!("{e}");
                 }
+                let old = App::load(&before.dir);
                 self.registry.edit(id, |e| if let Some(g) = &mut e.git { g.before = None })?;
+                old.iter().for_each(|old| self.spare(old));
                 if now.is_none_or(|at| at.commit != before.at.commit) {
                     clear(&self.clones.home(id, &before.at));
                 }
@@ -840,6 +869,7 @@ impl Core {
                     // Nothing has touched it.
                     (true, false) => copies.tidy(),
                 }
+                let new = App::load(&entry.dir);
                 let problem = format!("{label} didn't start, so {} is back, with the data as it was.\n\n{e}", before.at.label());
                 self.registry.edit(id, |x| {
                     x.dir.clone_from(&before.dir);
@@ -847,6 +877,7 @@ impl Core {
                         (g.at, g.newer, g.problem, g.before, g.made) = (before.at.clone(), now.clone(), Some(problem.clone()), None, before.made.clone());
                     }
                 })?;
+                new.iter().for_each(|new| self.spare(new));
                 if let Some(at) = now.filter(|at| at.commit != before.at.commit) {
                     clear(&self.clones.home(id, &at));
                 }
@@ -882,10 +913,15 @@ impl Core {
         } else {
             copies.drop()?;
         }
+        let app = App::load(&entry.dir);
         self.registry.change(|all| {
             all.retain(|e| e.id != id);
             Ok(())
         })?;
+        app.iter().for_each(|app| self.spare(app));
+        if let Err(e) = programs::folder().and_then(|folder| programs::note(&folder, id, None)) {
+            eprintln!("{e}");
+        }
         self.drop_icon(id);
         if entry.git.is_some() { remove(&self.clones.folder.join(id)) } else { Ok(()) }
     }
