@@ -74,13 +74,36 @@ try {
   await p.sees("No apps yet");
   const idle = coreTree(env.CELL_DATA).map((t) => t.pid);
   check("closing a window with nothing running ends the core as well", await p.close("Cell") && idle.length >= 2 && await gone(idle));
+  // Another copy of Cell, in a folder of its own, runs these apps. This one asks before it takes its place.
   const bin = join(temp, "bin");
   cpSync("target/debug/cell-core", join(bin, "cell-core"));
   const tools = { CELL_WORKERD: workerd, CELL_ESBUILD: esbuild };
   execFileSync(join(bin, "cell-core"), ["start", copy], { env: { ...process.env, ...env, ...tools, CELL_PORT: "4477" } });
   const old = coreTree(env.CELL_DATA).map((t) => t.pid);
-  p = await launch(manager, [], env);
-  check("a changed Cell takes over, and starts the same apps", await p.sees("1 running", 15000) && await gone(old) && corePid(env.CELL_DATA) !== old[0]);
+  c = cli();
+  check("with another copy of Cell running, this one asks", (await windowNamed("Cell runs already", 15000)) !== null);
+  shot("another-copy");
+  x("windowactivate", await windowNamed("Cell runs already"));
+  await sleep(300);
+  x("key", "Escape");
+  check("told to leave it, it goes, and the other one stays", (await c.code) === 1 && corePid(env.CELL_DATA) === old[0], c.log.trim().split("\n").at(-1));
+  // One that says it can start, and then doesn't.
+  const bad = join(temp, "bad");
+  cpSync(manager, join(bad, "Cell"));
+  writeFileSync(join(bad, "cell-core"), '#!/bin/sh\n[ "$1" = check ]\n', { mode: 0o755 });
+  const agree = async () => { x("windowactivate", await windowNamed("Cell runs already", 15000)); await sleep(300); x("key", "Return"); };
+  const failing = spawn(join(bad, "Cell"), [], { env: { ...process.env, ...env, ...tools }, stdio: ["ignore", "ignore", "pipe"] });
+  let problem = "";
+  failing.stderr.on("data", (d) => (problem += d));
+  await agree();
+  check("one that fails after all puts the other back, with its apps", (await windowNamed("Cell can't start", 15000)) !== null && problem.includes("The one before runs again") && await until(() => coreTree(env.CELL_DATA).length === old.length) && await gone(old), problem.trim().split("\n").at(-1));
+  x("key", "Return");
+  await new Promise((r) => failing.on("exit", r));
+  const again = coreTree(env.CELL_DATA).map((t) => t.pid);
+  const started = launch(manager, [], env);
+  await agree();
+  p = await started;
+  check("told to take over, it does, and starts the same apps", await p.sees("1 running", 15000) && await gone(again) && corePid(env.CELL_DATA) !== again[0]);
   check("at the same port for a browser", (await fetch("http://127.0.0.1:4477/", { redirect: "manual" })).status === 302);
   check("stop ends the window too", stopCore(env.CELL_DATA).includes("Cell has stopped") && await until(() => managers() === 0));
   await p.leave();
