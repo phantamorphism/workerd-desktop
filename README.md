@@ -19,6 +19,7 @@ cell stop                             # stops all of it
 cell install someone/app              # adds an app from a Git repository, and runs it
 cell update                           # new versions of the apps that came from Git
 cell restart notes                    # runs its new code, and that of its extensions
+cell get notes                        # the programs that an app needs here, such as a server
 cell secret notes AUTHOR              # sets a password or key that an app asks for
 cell backup --to <folder>             # keeps copies of the apps' data there
 ```
@@ -513,8 +514,8 @@ The extension names its kinds in its `app.json`:
 ### Buckets on a storage server
 
 **VersityGW** in the marketplace adds the same kind of bucket, kept by [VersityGW](https://github.com/versity/versitygw), a
-storage server that speaks S3. The program isn't part of Cell, so install it first: `brew install versitygw`, or take
-it from the project's releases. The marketplace says so when it's missing.
+storage server that speaks S3. Press **Install**, and Cell downloads the program from the project's own releases, about
+35 MB, checks it and starts it. There's nothing to set up.
 
 - **It runs only while Cell does.** It starts and stops with the extension, and nothing is left when Cell is killed.
   When the server falls over, it starts again.
@@ -537,8 +538,7 @@ Such a program doesn't know that it runs for an app. So its service says where t
 "services": {
   "server": {
     "command": ["some-server", "--listen", "{socket}", "--data", "{data}/files/"],
-    "env": { "SECRET_KEY": "{key}" },
-    "install": "brew install some-server"
+    "env": { "SECRET_KEY": "{key}" }
   }
 },
 "workers": { "web": { "main": "web.js", "bindings": { "SERVER": { "service": "server" }, "KEY": { "key": "server" } } } }
@@ -552,7 +552,42 @@ Such a program doesn't know that it runs for an app. So its service says where t
 - **It's ready** once it takes connections, and has 10 seconds for that. It gets nothing of your environment but `PATH`
   and the like.
 - **It ends with the app,** whatever happens to Cell, and what it started ends too. When it ends by itself, the app
-  starts again. A published app can only bring along a program from its own folder.
+  starts again.
+
+### The programs that an app needs
+
+A service or a job can name a program that isn't in the app's folder. `programs` says how to get it, for each system:
+
+```json
+"programs": {
+  "some-server": [
+    { "on": "mac-arm64", "download": "https://example.com/some-server-1.2.0-mac-arm64.tar.gz", "sha256": "...", "file": "some-server-1.2.0/some-server" },
+    { "on": "linux-x64", "file": "bin/linux-x64/some-server" },
+    { "on": ["mac-x64", "linux"], "run": "brew install some-server" }
+  ]
+}
+```
+
+- **Nothing happens before you agree.** Cell shows the address or the exact command where it shows what the app can do,
+  and when you say no, nothing was fetched or run. In a terminal `cell get <app or folder>` asks the same, and `--yes`
+  is the answer where nobody can give one. An update from Git that changes any of it asks again.
+- **The first way that fits is the one,** so put the best first. `on` is `mac`, `linux` or `windows`, with `-arm64` or
+  `-x64` for one chip, or a list. Without it, it's for every system. Cell doesn't run on Windows yet.
+- **`download`** is one version of the program, in a `.tar.gz` or the like with `file` in it, or the program itself. Cell
+  takes it only if its `sha256` is right, and keeps it once for all the apps that name it, with the license that came
+  along. It's deleted with the last app that needs it. It isn't in the backups.
+- **`file`** alone is a program in the app's own folder. Each system needs one, and Git keeps every version of it, so this
+  is for small ones. Put its license beside it.
+- **`run`** is a command, for `sh` in the app's folder. It counts as done when the program is there. Cell looks where
+  Homebrew puts programs too, and when Homebrew isn't there, it says so or takes the next way. A command can't use
+  `sudo` or ask for a password: then it fails, and you see what it printed. What it installed stays when the app goes.
+- **When something goes wrong,** the app isn't added, and an update leaves the old version as it was. What a command did
+  before it failed can stay.
+- **On a Mac** what Cell downloads, and what Git fetches, isn't held back as a browser's download is. Programs for Apple
+  silicon need a signature all the same, and a tool's own release normally has one. A program in a folder that came
+  through a browser is held back, and Cell says so.
+- **A published app** takes along what's in `file` or `download` for the system that it's made on, with the license. Run
+  `cell get` first. It can't run a command yet.
 
 On Cloudflare a shared bucket is the R2 bucket with that same name. Other added kinds aren't there, and a
 published app can't bring an extension along yet.
@@ -688,7 +723,7 @@ npm run test:ui          # the manager and the shell in real windows. Linux only
 npm run test:web         # the manager in Chrome, apps from Git, several cores, and who gets in. No screen and no webview
 npm run test:docker      # two worktrees in two containers, in Chrome
 npm run test:package     # a published app, away from this repo. Linux only
-npm run test:versitygw   # buckets on a real VersityGW, which has to be installed. The part with windows is Linux only
+npm run test:versitygw   # buckets on a real VersityGW, which this downloads. The part with windows is Linux only
 npm run test:npm         # the npm packages, installed in an empty project. Linux only
 npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler dev`
 ```

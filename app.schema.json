@@ -110,6 +110,16 @@
       "maximum": 65535,
       "minimum": 0
     },
+    "programs": {
+      "description": "How to get the programs that services and jobs name and that aren't in the app's folder, each with the ways to it.\nCell takes the first that fits the system, shows it, and does nothing before someone agrees.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/Way"
+        }
+      }
+    },
     "public": {
       "description": "Folders of the app, like `/files/`, that answer whoever reaches its port, also without being one of its windows.\nOnly to read, and the app itself checks who may. A page in a sandboxed frame has no session in a browser, so its\npictures need this.",
       "type": "array",
@@ -666,6 +676,22 @@
       },
       "additionalProperties": false
     },
+    "On": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/System"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/System"
+          }
+        }
+      ]
+    },
     "Queue": {
       "description": "A queue. Its settings are Cloudflare's, and so is what they are when left out.",
       "type": "object",
@@ -788,13 +814,6 @@
           "additionalProperties": {
             "type": "string"
           }
-        },
-        "install": {
-          "description": "How to get the program, for someone who doesn't have it.",
-          "type": [
-            "string",
-            "null"
-          ]
         }
       },
       "additionalProperties": false,
@@ -816,6 +835,21 @@
         }
       ]
     },
+    "System": {
+      "description": "A system, on any chip or on one. Cell doesn't run on Windows yet.",
+      "type": "string",
+      "enum": [
+        "mac",
+        "mac-arm64",
+        "mac-x64",
+        "linux",
+        "linux-arm64",
+        "linux-x64",
+        "windows",
+        "windows-arm64",
+        "windows-x64"
+      ]
+    },
     "Topic": {
       "description": "A list of events on disk, each with a number.",
       "type": "object",
@@ -832,6 +866,45 @@
         "shared": {
           "description": "Lets other apps follow it.",
           "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Way": {
+      "description": "One way to get a program: in the app's own folder, as a download, or with a command.",
+      "type": "object",
+      "properties": {
+        "download": {
+          "description": "The address of one version of it, such as a .tar.gz from its makers' releases. Cell keeps it in a folder of its\nown, and deletes it once no app needs it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file": {
+          "description": "Where the program is: in the app's folder, or in the archive that `download` names. A download without this is\nthe program itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on": {
+          "description": "The systems that it's for. Without this, it's for all of them.",
+          "$ref": "#/$defs/On"
+        },
+        "run": {
+          "description": "A command that installs it, such as `brew install ffmpeg`, for `sh` in the app's folder. What it installs stays\nwhen the app goes. It can't ask for a password, and sudo isn't allowed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha256": {
+          "description": "The SHA-256 of that download, in hex. Anything else that comes is thrown away.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false

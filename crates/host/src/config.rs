@@ -45,6 +45,10 @@ pub struct App {
     /// Native programs that run once for each call, such as one that makes a transcript.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub jobs: BTreeMap<String, Job>,
+    /// How to get the programs that services and jobs name and that aren't in the app's folder, each with the ways to it.
+    /// Cell takes the first that fits the system, shows it, and does nothing before someone agrees.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub programs: BTreeMap<String, Vec<Way>>,
     /// Messages that wait on disk until a worker has dealt with them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub queues: BTreeMap<String, Queue>,
@@ -450,6 +454,133 @@ pub struct Window {
     pub open: bool,
 }
 
+/// One way to get a program: in the app's own folder, as a download, or with a command.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Way {
+    /// The systems that it's for. Without this, it's for all of them.
+    #[serde(default, skip_serializing_if = "On::is_any")]
+    pub on: On,
+    /// Where the program is: in the app's folder, or in the archive that `download` names. A download without this is
+    /// the program itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The address of one version of it, such as a .tar.gz from its makers' releases. Cell keeps it in a folder of its
+    /// own, and deletes it once no app needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download: Option<String>,
+    /// The SHA-256 of that download, in hex. Anything else that comes is thrown away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// A command that installs it, such as `brew install ffmpeg`, for `sh` in the app's folder. What it installs stays
+    /// when the app goes. It can't ask for a password, and sudo isn't allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, expecting = "name a system, such as mac, mac-arm64, linux-x64 or windows, or a list of them")]
+pub enum On {
+    #[default]
+    Any,
+    One(System),
+    Some(Vec<System>),
+}
+
+impl On {
+    fn is_any(&self) -> bool {
+        *self == Self::Any
+    }
+
+    pub(crate) fn fits(&self, here: &[System]) -> bool {
+        match self {
+            Self::Any => true,
+            Self::One(one) => here.contains(one),
+            Self::Some(all) => all.iter().any(|one| here.contains(one)),
+        }
+    }
+}
+
+/// A system, on any chip or on one. Cell doesn't run on Windows yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum System {
+    Mac,
+    MacArm64,
+    MacX64,
+    Linux,
+    LinuxArm64,
+    LinuxX64,
+    Windows,
+    WindowsArm64,
+    WindowsX64,
+}
+
+impl System {
+    /// This one, without its chip and with it.
+    pub const HERE: &[Self] = match (cfg!(target_os = "macos"), cfg!(windows), cfg!(target_arch = "aarch64")) {
+        (true, _, true) => &[Self::Mac, Self::MacArm64],
+        (true, _, false) => &[Self::Mac, Self::MacX64],
+        (_, true, true) => &[Self::Windows, Self::WindowsArm64],
+        (_, true, false) => &[Self::Windows, Self::WindowsX64],
+        (_, _, true) => &[Self::Linux, Self::LinuxArm64],
+        _ => &[Self::Linux, Self::LinuxX64],
+    };
+
+    pub(crate) fn called(self) -> &'static str {
+        match self {
+            Self::Mac => "a Mac",
+            Self::MacArm64 => "a Mac with Apple silicon",
+            Self::MacX64 => "a Mac with an Intel chip",
+            Self::Linux => "Linux",
+            Self::LinuxArm64 => "Linux on ARM",
+            Self::LinuxX64 => "Linux on x64",
+            Self::Windows => "Windows",
+            Self::WindowsArm64 => "Windows on ARM",
+            Self::WindowsX64 => "Windows on x64",
+        }
+    }
+}
+
+impl Way {
+    /// What's wrong with it, and in which field.
+    fn wrong(&self) -> Option<(&'static str, String)> {
+        let said = |field, why: &str| Some((field, why.to_owned()));
+        if self.on == On::Some(Vec::new()) {
+            return said(".on", "name a system, or leave this out for all of them");
+        }
+        if self.download.is_some() && self.run.is_some() || (self.download.is_none() && self.run.is_none() && self.file.is_none()) {
+            return said("", "give one of file, download and run");
+        }
+        if self.file.as_ref().is_some_and(|f| f.is_empty() || Path::new(f).components().any(|c| !matches!(c, Component::Normal(_)))) {
+            return said(".file", "name a file in the app's folder or in the download, like bin/tool");
+        }
+        if self.sha256.is_some() != self.download.is_some() {
+            return said(".sha256", "a download needs its SHA-256, and nothing else does");
+        }
+        if self.sha256.as_ref().is_some_and(|s| s.len() != 64 || !s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))) {
+            return said(".sha256", "give the 64 digits of a SHA-256, in lower case");
+        }
+        // Without encryption only from this computer itself, as a test does.
+        if self.download.as_ref().is_some_and(|d| !(d.starts_with("https://") || d.starts_with("http://127.0.0.1:")) || !d.chars().all(|c| c.is_ascii_graphic())) {
+            return said(".download", "give an address that starts with https://");
+        }
+        let run = self.run.as_deref()?;
+        if self.file.is_some() {
+            return said(".file", "a command's program is looked up by its name");
+        }
+        // So that what someone reads before they agree is what runs.
+        if run.trim().is_empty() || !run.chars().all(|c| c == ' ' || c.is_ascii_graphic()) {
+            return said(".run", "give one command on one line, in plain characters");
+        }
+        let words = run.split(|c: char| !(c.is_ascii_alphanumeric() || "-_.".contains(c)));
+        if words.into_iter().any(|w| ["sudo", "doas", "su", "pkexec", "osascript"].contains(&w)) {
+            return said(".run", "Cell installs nothing as an administrator, so this can't use sudo or the like");
+        }
+        None
+    }
+}
+
 /// A native program that runs beside workerd and answers HTTP.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -465,9 +596,6 @@ pub struct Service {
     /// For a server that takes settings from its environment. The same can stand in these.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
-    /// How to get the program, for someone who doesn't have it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub install: Option<String>,
     /// The worker that takes its place on Cloudflare, where native programs don't run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloudflare: Option<Worker>,
@@ -598,7 +726,7 @@ impl App {
     }
 
     /// The commands of the native programs that it runs. Those can do anything that its user can.
-    pub fn programs(&self) -> Vec<&[String]> {
+    pub fn commands(&self) -> Vec<&[String]> {
         self.services.values().map(|s| s.command.as_slice()).chain(self.jobs.values().map(|j| j.command.as_slice())).collect()
     }
 
@@ -740,6 +868,21 @@ impl App {
                 if w.assets.is_some() {
                     return err(format!("{at}.cloudflare.assets"), "this is for the app's own workers".into());
                 }
+            }
+        }
+        for (name, ways) in &self.programs {
+            let at = format!("programs.{name}");
+            if name.is_empty() || name.starts_with(['-', '.']) || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c)) {
+                return err(at, "give the program's name as a command has it, like ffmpeg".into());
+            }
+            if !self.commands().iter().any(|c| c.first() == Some(name)) {
+                return err(at, "no service or job has a command that starts with this".into());
+            }
+            if ways.is_empty() {
+                return err(at, "give at least one way to get it".into());
+            }
+            if let Some((i, (field, why))) = ways.iter().enumerate().find_map(|(i, way)| Some((i, way.wrong()?))) {
+                return err(format!("{at}[{i}]{field}"), why);
             }
         }
         if let Some(folder) = self.public.iter().find(|f| !is_folder(f)) {

@@ -6,6 +6,7 @@
 //!   cell-core serve-login             the core with no port, as the system starts it when its user logs in
 //!   cell-core install <address> [--yes]   adds an app from a Git repository, and runs it
 //!   cell-core update [app] [--yes]        new versions of the apps that came from Git
+//!   cell-core get <app or folder> [--yes]  the programs that an app needs on this computer, such as a server
 //!   cell-core secret <app> [name] [--delete]   the secrets an app asks for, or the value of one, from the terminal or stdin
 //!   cell-core restart <app>           the app and the extensions of it that run, with the code they have now
 //!   cell-core status | stop
@@ -20,11 +21,15 @@ mod secret;
 
 use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use cell_core::client::Client;
-use cell_core::{Answer, Hello, data_folder, serve};
+use cell_core::tend::Cancel;
+use cell_core::{Answer, Hello, data_folder, programs, serve};
+use cell_host::App;
+use cell_host::programs::Step;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -83,6 +88,60 @@ fn agrees(question: &str, yes: bool) -> Answer<bool> {
     let mut said = String::new();
     std::io::stdin().read_line(&mut said).map_err(|e| e.to_string())?;
     Ok(["y", "yes"].contains(&said.trim().to_lowercase().as_str()))
+}
+
+/// What gets the programs that an app needs, in words, if anything has to.
+fn needed(dir: &Path) -> Answer<(App, PathBuf, Vec<Step>)> {
+    let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    let app = App::load(&dir)?;
+    programs::can(&app, &dir)?;
+    let steps = cell_host::programs::steps(&app, &dir)?;
+    if !steps.is_empty() {
+        say_all(&format!("{}, from {}:", plain(&app.name), dir.display()), &steps.iter().map(programs::words).collect::<Vec<_>>());
+        if steps.iter().any(|s| matches!(s, Step::Run { .. })) {
+            println!("A command like that can do anything that you can.");
+        }
+    }
+    Ok((app, dir, steps))
+}
+
+/// Gets the programs that an app needs. This needs no core, so it also works while an image for a container is made.
+fn get(named: &str, yes: bool) -> Answer<()> {
+    let listed = || cell_core::listed(&data_folder()?).map(|all| all.into_iter().find(|(id, name, _)| id == named || name.eq_ignore_ascii_case(named)).map(|(_, _, dir)| dir));
+    let dir = match PathBuf::from(named) {
+        folder if folder.join("app.json").is_file() => folder,
+        _ => listed()?.ok_or_else(|| format!("{named} isn't in the list, and it's no folder with an app"))?,
+    };
+    let (app, dir, steps) = needed(&dir)?;
+    if steps.is_empty() {
+        println!("{} has all that it needs here.", plain(&app.name));
+        return Ok(());
+    }
+    if !agrees("Get it?", yes)? {
+        return Ok(());
+    }
+    let cancel = Arc::new(Cancel::default());
+    let signal = cancel.clone();
+    serve::on_signal(move || signal.cancel());
+    programs::get(&app, &dir, &steps, &cancel, &|line| eprintln!("  {}", plain(line)))?;
+    println!("{} has all that it needs now.", plain(&app.name));
+    Ok(())
+}
+
+/// The same for apps that are about to start. Without an answer they start anyway, and say themselves what's missing.
+fn get_first(apps: &[PathBuf], yes: bool) {
+    for dir in apps {
+        let Ok((_, dir, steps)) = needed(dir) else { continue };
+        if steps.is_empty() {
+            continue;
+        }
+        match agrees("Get it?", yes) {
+            // In a process of its own, so that Ctrl-C is for it alone.
+            Ok(true) => drop(std::env::current_exe().and_then(|me| std::process::Command::new(me).arg("get").arg(dir).arg("--yes").status())),
+            Ok(false) => {}
+            Err(e) => eprintln!("{e}"),
+        }
+    }
 }
 
 /// Text from a repository. In a terminal it could otherwise wipe out what stands above it.
@@ -517,12 +576,16 @@ fn main() -> ExitCode {
     }
     let args: Vec<_> = args.collect();
     let mut words: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    let git = ["install", "update"].iter().any(|c| command == *c);
-    let yes = git && words.iter().position(|w| w == "--yes").map(|i| words.remove(i)).is_some();
-    let apps: Vec<PathBuf> = args.into_iter().filter(|_| !git).map(|a| std::path::absolute(&a).unwrap_or_else(|_| a.into())).collect();
+    let asks = ["install", "update", "get", "start", "open", "serve", "run"].iter().any(|c| command == *c);
+    let yes = asks && words.iter().position(|w| w == "--yes").map(|i| words.remove(i)).is_some();
+    let git = ["install", "update", "get"].iter().any(|c| command == *c);
+    let apps: Vec<PathBuf> = args.into_iter().filter(|a| !git && !(asks && a == "--yes")).map(|a| std::path::absolute(&a).unwrap_or_else(|_| a.into())).collect();
     let serves = git || ["serve", "serve-apart", "serve-login", "open", "run"].iter().any(|c| command == *c);
     if serves {
         serve::hold_signals();
+    }
+    if ["serve", "start", "open", "run"].iter().any(|c| command == *c) {
+        get_first(&apps, yes);
     }
     let done = match (command.to_str().unwrap_or(""), &apps[..]) {
         ("serve", _) => serve::serve(apps, false),
@@ -532,6 +595,7 @@ fn main() -> ExitCode {
         ("run", [app]) => serve::run(app),
         ("start", _) => start(&apps),
         ("install", _) if words.len() == 1 => install(&words[0], yes),
+        ("get", _) if words.len() == 1 => get(&words[0], yes),
         ("update", _) if words.len() < 2 => update(words.first().map(String::as_str), yes),
         ("secret", _) => {
             let delete = words.iter().position(|w| w == "--delete").map(|i| words.remove(i)).is_some();
@@ -549,7 +613,7 @@ fn main() -> ExitCode {
         ("backup", _) => backup(&words),
         ("copies", [_]) => copies(&words[0]),
         ("restore", [_, _]) => restore(&words[0], &words[1]),
-        _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, install <address>, update [app], secret <app> [name], restart <app>, status, stop, check, backup, copies <app>, or restore <app> <copy>".into()),
+        _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, install <address>, update [app], get <app or folder>, secret <app> [name], restart <app>, status, stop, check, backup, copies <app>, or restore <app> <copy>".into()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

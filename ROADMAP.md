@@ -206,8 +206,18 @@ it's VersityGW. What's particular to that is in two places, so that another one 
 
 **Works when** two apps that choose the same bucket share its files and get the answers that R2 gives, also for names
 that a disk would mix up; the server listens on no port, and is gone when Cell is, however Cell ended; whatever an app
-was told is saved is there after the server was killed; a backup made while an app writes goes back whole; and without the
-program, Cell says how to get it. Tested on Linux, with VersityGW 1.12.0.
+was told is saved is there after the server was killed; and a backup made while an app writes goes back whole. Tested on
+Linux, with VersityGW 1.12.0.
+
+## 23. The programs that an app needs
+
+An app says how to get a program that it doesn't keep in its folder: a download, a file or a command, for each system.
+Cell shows that, and does it after a yes.
+
+**Works when** one press on Install brings VersityGW and its first bucket; nothing is fetched or run before a yes, in a
+window, a browser or a terminal; only the download with the right checksum is taken; a no, a failure or Cancel adds no app;
+an update that changes a download or a command asks again; and a download goes with the last app that needs it. Tested on
+Linux. The system that's in the format and not built is Windows.
 
 ## Next
 

@@ -68,7 +68,7 @@ try {
   await h.stop("dev.example.port");
 
   r = await h.start(app("missing", (s) => { s.command[0] = "no-such-server"; }));
-  check("a program that isn't there: how to get it", r.error === "service it: no-such-server isn't installed. To install it: see nodejs.org", r.error);
+  check("a program that isn't there is named", r.error === "service it: no-such-server isn't installed", r.error);
   r = await h.start(mode("broken"));
   check("one that ends at once: how", r.error === "service it: node ended with code 3" && (await h.ask("logs dev.example.broken")).some((l) => l.text === "no good"), r.error);
   t = Date.now();

@@ -1,11 +1,15 @@
-// Buckets on a real VersityGW, which has to be installed: https://github.com/versity/versitygw. Without a window.
+// Buckets on a real VersityGW, which Cell downloads for this: https://github.com/versity/versitygw. Without a window.
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { alive, buckets, cell, check, coreTree, finish, gone, host, sleep, temp, tree, until } from "./lib.mjs";
 
 const V = "dev.example.versitygw", K = "dev.example.kept", B = "dev.example.bucket", from = `${V}/bucket`;
-try { console.log(execFileSync("versitygw", ["--version"]).toString().trim().split("\n")[0]); } catch { console.log("versitygw isn't installed here. See https://github.com/versity/versitygw"); process.exit(1); }
+// Once, for every Cell here.
+const first = cell("first"), programs = join(first.data, "programs");
+process.env.CELL_DATA = first.data;
+const had = await first.cli("get", "examples/versitygw", "--yes");
+if (had.code) { console.log(had.err); process.exit(1); }
 /** An app of the tests whose buckets come from the extension. */
 const app = (name, id, as = {}) => {
   const dir = join(temp, id), file = join(dir, "app.json");
@@ -17,6 +21,7 @@ const app = (name, id, as = {}) => {
   return dir;
 };
 const server = (root) => tree(root).find((p) => / --port .*\.sock/.test(p.args) && p.args.includes("posix"))?.pid;
+const ready = (c) => { cpSync(programs, join(c.data, "programs"), { recursive: true }); return c; };
 const parts = process.argv.slice(2), part = (name) => !parts.length || parts.includes(name);
 
 try {
@@ -91,7 +96,7 @@ try {
     console.log("# Backups, and Cell without a window");
     const place = join(temp, "place"), c = cell("core");
     mkdirSync(place);
-    await c.start("examples/versitygw", app("kept", K));
+    await ready(c).start("examples/versitygw", app("kept", K));
     await c.ask("start", { id: V });
     await c.ask("start", { id: K });
     let get = await c.app(K);

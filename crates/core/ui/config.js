@@ -33,6 +33,14 @@ const storageKey = (app, worker, cls) => app.workers[worker].objects[cls].storag
 /** The worker and class that an object binding means. */
 export const target = (worker, object) => (object.includes(".") ? object.split(/\.(.*)/s).slice(0, 2) : [worker, object]);
 
+/** Gives a service another program. What app.json says about how to get the one it had goes along. */
+export function renameProgram(app, service, to) {
+  const from = app.services[service].command[0];
+  app.services[service].command[0] = to;
+  const used = [...Object.values(app.services), ...Object.values(app.jobs ?? {})].some((s) => s.command[0] === from);
+  if (!used && app.programs) renameKey(app.programs, from, to);
+}
+
 /** Renames a worker. Its stored data stays with it, and whatever pointed at it still does. */
 export function renameWorker(app, from, to) {
   const keys = Object.keys(app.workers[from].objects ?? {}).map((c) => [c, storageKey(app, from, c)]);

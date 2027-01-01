@@ -35,9 +35,36 @@
         "{data}/about/",
         "{data}/files/"
       ],
-      "env": { "ROOT_ACCESS_KEY_ID": "cell", "ROOT_SECRET_ACCESS_KEY": "{key}" },
-      "install": "brew install versitygw"
+      "env": { "ROOT_ACCESS_KEY_ID": "cell", "ROOT_SECRET_ACCESS_KEY": "{key}" }
     }
+  },
+  "programs": {
+    "versitygw": [
+      {
+        "on": "mac-arm64",
+        "download": "https://github.com/versity/versitygw/releases/download/v1.12.0/versitygw_v1.12.0_Darwin_arm64.tar.gz",
+        "sha256": "82ac17ed41ab90feff4faf02c4e97ed9ef6bbfa5f20575171376deb54b40f6b3",
+        "file": "versitygw_v1.12.0_Darwin_arm64/versitygw"
+      },
+      {
+        "on": "mac-x64",
+        "download": "https://github.com/versity/versitygw/releases/download/v1.12.0/versitygw_v1.12.0_Darwin_x86_64.tar.gz",
+        "sha256": "89f9e40c397aeeff7d83d9452782a42078210df14d29cd00b1d85144eff5aa9a",
+        "file": "versitygw_v1.12.0_Darwin_x86_64/versitygw"
+      },
+      {
+        "on": "linux-arm64",
+        "download": "https://github.com/versity/versitygw/releases/download/v1.12.0/versitygw_v1.12.0_Linux_arm64.tar.gz",
+        "sha256": "3d7f2cf798db0d50029af945a713cf0377b67a50d314b0ad3f4b0fe47970d7b6",
+        "file": "versitygw_v1.12.0_Linux_arm64/versitygw"
+      },
+      {
+        "on": "linux-x64",
+        "download": "https://github.com/versity/versitygw/releases/download/v1.12.0/versitygw_v1.12.0_Linux_x86_64.tar.gz",
+        "sha256": "15b44981a0e50e3c96eaa44c416b396a12122fe3f625e71f2db1c26cf36d508e",
+        "file": "versitygw_v1.12.0_Linux_x86_64/versitygw"
+      }
+    ]
   },
   "kinds": {
     "bucket": {

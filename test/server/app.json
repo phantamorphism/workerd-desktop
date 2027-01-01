@@ -8,8 +8,7 @@
   "services": {
     "it": {
       "command": ["node", "{app}/server.mjs", "{socket}", "{data}/files/"],
-      "env": { "SERVER_KEY": "{key}", "SERVER_HOME": "{data}" },
-      "install": "see nodejs.org"
+      "env": { "SERVER_KEY": "{key}", "SERVER_HOME": "{data}" }
     }
   },
   "access": "local"

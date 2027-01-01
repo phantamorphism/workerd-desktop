@@ -65,8 +65,6 @@ pub(crate) struct Task {
     pub data: PathBuf,
     /// Others that it expects to be there.
     pub folders: Vec<PathBuf>,
-    /// How to get the program, for someone who doesn't have it.
-    pub install: Option<String>,
 }
 
 /// What a keeper tells.
@@ -187,13 +185,17 @@ pub(crate) fn keep() {
     tell(&Said::Ended(why));
 }
 
+pub(crate) fn places() -> impl Iterator<Item = PathBuf> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    env::split_paths(&path).collect::<Vec<_>>().into_iter().chain(PLACES.map(PathBuf::from))
+}
+
 /// The file of a program by this name. One with a folder in front was looked up before.
 pub(crate) fn find(name: &str) -> Option<PathBuf> {
     if name.contains('/') {
         return Some(name.into()).filter(|p: &PathBuf| p.is_file());
     }
-    let path = env::var_os("PATH").unwrap_or_default();
-    env::split_paths(&path).chain(PLACES.map(PathBuf::from)).map(|dir| dir.join(name)).find(|p| p.is_file())
+    places().map(|dir| dir.join(name)).find(|p| p.is_file())
 }
 
 /// Locks a server's data, which the program then holds as its stdin. If it's held already, that's by one whose keeper
@@ -220,8 +222,7 @@ fn lock(data: &Path) -> io::Result<File> {
 fn look_after(task: &Task, tell: impl Fn(&Said)) -> Result<String, String> {
     let name = &task.command[0];
     let Some(program) = find(name) else {
-        let how = task.install.as_ref().map(|how| format!(". To install it: {how}")).unwrap_or_default();
-        return Err(format!("{name} isn't installed{how}"));
+        return Err(format!("{name} isn't installed"));
     };
     let text = |e: io::Error| format!("{}: {e}", task.data.display());
     for folder in task.folders.iter().chain([&task.data]) {

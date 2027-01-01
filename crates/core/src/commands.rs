@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 
 use cell_backup::Why;
 use cell_host::config::FILE;
+use cell_host::programs::Step;
 use cell_host::{App, Place, Status, Tools, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -98,6 +99,8 @@ impl Core {
                 say(registry.all().into_iter().map(|e| { let status = host.status(&e.id); Listed::of(e, status) }).collect::<Vec<_>>())
             }
             "look" => with!(args, |dir: PathBuf| say(apps::look(&dir)?)),
+            // Gets what a folder's app needs on this computer. `agreed` is what its `needs` said, as someone read it.
+            "get_programs" => with!(args, |job: String, dir: PathBuf, agreed: Vec<Step>| say(self.get_programs(&job, &dir, &agreed)?)),
             "add" => with!(args, |dir: PathBuf| say(registry.add(&dir, None)?)),
             "create" => with!(args, |dir: PathBuf, name: String| say(registry.add(&template::write(&dir, &name)?, None)?)),
             // Its data stays, and so does its folder, unless that's a clone of Cell's own.

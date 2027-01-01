@@ -20,6 +20,7 @@ mod cron;
 mod jobs;
 pub mod http;
 pub mod package;
+pub mod programs;
 pub mod secrets;
 mod service;
 mod supervisor;
@@ -322,9 +323,19 @@ fn choose_port(state: &Path, fixed: Option<u16>) -> Result<u16, String> {
     Ok(last.filter(|&p| p != 0 && free(p)).unwrap_or(0))
 }
 
-/// Whether a program by this name is on this computer. One in an app's folder comes with the app.
-pub fn has_program(name: &str) -> bool {
-    name.contains('/') || service::find(name).is_some()
+/// Where everything of Cell's is kept, unless the environment says otherwise.
+pub fn data_folder() -> Result<PathBuf, String> {
+    if let Some(dir) = env::var_os("CELL_DATA") {
+        return std::path::absolute(dir).map_err(|e| e.to_string());
+    }
+    let home = home()?;
+    let usual = if cfg!(target_os = "macos") { home.join("Library/Application Support") } else { home.join(".local/share") };
+    let named = env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|dir| cfg!(target_os = "linux") && dir.is_absolute());
+    Ok(named.unwrap_or(usual).join("cell"))
+}
+
+pub fn home() -> Result<PathBuf, String> {
+    env::home_dir().filter(|dir| dir.is_absolute()).ok_or_else(|| "there is no home folder. Name one for the data in CELL_DATA".into())
 }
 
 /// Fills in what a server is told at its start.
@@ -349,7 +360,7 @@ fn server(name: &str, s: &config::Service, dir: &Path, state: &Path, sockets: &P
         command[0] = dir.join(&command[0]).to_string_lossy().into_owned();
     }
     let env = s.env.iter().map(|(name, value)| (name.clone(), fill(value))).collect();
-    Ok(Task { command, env, at, data, folders, install: s.install.clone() })
+    Ok(Task { command, env, at, data, folders })
 }
 
 /// Asks an app's gate for something, with the session once there is one.
@@ -769,7 +780,7 @@ impl Inner {
     /// With `after`, only if nobody has started or stopped it since that turn. If someone has, there's nothing to do.
     fn run(&self, from: &Start, after: Option<u64>) -> Result<String, String> {
         let dir = from.dir.canonicalize().map_err(|e| format!("{}: {e}", from.dir.display()))?;
-        let app = App::load(&dir)?;
+        let mut app = App::load(&dir)?;
         let id = app.id.clone();
         {
             let mut apps = self.apps();
@@ -789,7 +800,13 @@ impl Inner {
             running.app = Some(Arc::new(app.clone()));
         }
         self.set(&id, Status::Starting);
-        let spec = self.prepare(&app, &dir, from).and_then(|spec| self.order(&Order::Start(Box::new(spec))));
+        let filled = if from.programs.is_none() { programs::fill(&mut app, &dir) } else { Ok(()) };
+        let spec = filled.and_then(|()| {
+            // Its jobs start from this one.
+            self.apps().get_mut(&id).unwrap().app = Some(Arc::new(app.clone()));
+            self.prepare(&app, &dir, from)
+        });
+        let spec = spec.and_then(|spec| self.order(&Order::Start(Box::new(spec))));
         if let Err(reason) = spec {
             self.log(&id, "host", reason.clone());
             self.set(&id, Status::failed(reason.clone()));

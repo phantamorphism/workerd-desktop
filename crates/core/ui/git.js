@@ -2,7 +2,7 @@
 // on in a dialog that says how far it is.
 import * as art from "./art.js";
 import { button, field, h, icon, invoke, listen } from "./dom.js";
-import { bringing, isExtension, reach } from "./market.js";
+import { bringing, isExtension, reach, runs } from "./market.js";
 
 /** A name for what's under way, to go on with it or to cancel it. */
 const newJob = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -139,7 +139,7 @@ function choose(got, x, job, does) {
     reach(x, host), steps(x), comes.draw(),
     here && h("p", { class: "ui-bad" }, `${here.name} is in the list already, with the same id. Remove it first.`),
     got.broken.length > 0 && h("details", {}, h("summary", {}, "Some of it can't be read"), got.broken.map((b) => h("pre", { class: "ui-code" }, b))),
-    h("footer", {}, button("Cancel", () => { no(); close(); }), main(x.build.length || x.with.some((w) => w.build.length) ? "Run this and install" : "Install", { disabled: !!here })));
+    h("footer", {}, button("Cancel", () => { no(); close(); }), main([x, ...x.with].some((w) => w.build.length || runs(w)) ? "Run this and install" : "Install", { disabled: !!here })));
 }
 
 const install = (x, job, does, more) => wait({
@@ -147,6 +147,20 @@ const install = (x, job, does, more) => wait({
   run: () => invoke("git_install", { job, folder: x.folder, agreed: true, with: more.map((w) => w.folder) }),
   then: async ({ id, with: came, failed }) => { close(); await does.came(id, x, came, failed); },
 });
+
+/** Gets the programs that an app in a folder needs, as someone saw and agreed to. Gives back whether they're here now. */
+export async function gets(x) {
+  const sure = x.needs.filter((n) => n.sure);
+  let here = !sure.length;
+  if (!here) {
+    await wait({
+      title: `Getting ${sure.map((n) => n.program).join(" and ")}`, say: `${x.name} needs it.`,
+      run: (job) => invoke("get_programs", { job, dir: x.dir, agreed: sure.map((n) => n.step).filter(Boolean) }),
+      then: () => { here = true; close(); },
+    });
+  }
+  return here;
+}
 
 // --- New versions ---
 

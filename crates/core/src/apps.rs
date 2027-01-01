@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::clones::Origin;
+use crate::programs::{Needed, needs};
 use crate::{Answer, replace};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,13 +201,20 @@ pub struct Listed {
     newer: Option<String>,
     /// Whether its maker says that the newer one may ask something of whoever updates.
     large: bool,
+    /// The programs that it can't start without and that aren't here.
+    needs: Vec<Needed>,
+    /// What commands installed for it, by program. That stays when it goes.
+    installed: BTreeMap<String, String>,
 }
 
 impl Listed {
     pub fn of(entry: Entry, status: Status) -> Self {
         let (at, newer) = entry.git.as_ref().map_or((None, None), |g| (Some(g.at.label()), g.newer.as_ref().map(crate::git::At::label)));
         let large = entry.git.as_ref().is_some_and(|g| g.newer.as_ref().and_then(crate::git::At::version).zip(g.at.version()).is_some_and(|(to, from)| to.is_large(&from)));
-        Self { status, at, newer, large, links: App::load(&entry.dir).map(Links::of).unwrap_or_default(), entry }
+        let app = App::load(&entry.dir).ok();
+        // What an app says nothing about may not be needed at once.
+        let needs = app.as_ref().map(|a| needs(a, &entry.dir).into_iter().filter(|n| n.sure).collect()).unwrap_or_default();
+        Self { status, at, newer, large, needs, installed: cell_host::programs::installed(&entry.id), links: app.map(Links::of).unwrap_or_default(), entry }
     }
 }
 
@@ -228,7 +236,7 @@ pub struct Found {
     public: Vec<String>,
     services: Vec<String>,
     /// The programs that it needs and that aren't on this computer yet.
-    needs: Vec<Needed>,
+    pub needs: Vec<Needed>,
     /// Whether anything on this computer can call it.
     open: bool,
     secrets: Vec<String>,
@@ -263,12 +271,6 @@ pub fn brings(app: &App, dir: &Path) -> Vec<String> {
     app.brings.iter().filter_map(|folder| App::load(&brought(app, dir, folder).ok()?).ok()).map(|own| own.id).collect()
 }
 
-#[derive(Debug, Serialize)]
-pub struct Needed {
-    program: String,
-    install: Option<String>,
-}
-
 /// Text from someone else's app.json, with nothing in it that could hide or turn round what's beside it.
 pub fn plain(text: &str) -> String {
     let hides = |c: char| c.is_control() || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
@@ -292,7 +294,6 @@ pub fn look(dir: &Path) -> Answer<Found> {
 fn found(dir: PathBuf, app: App) -> Found {
     let has = |n| app.workers.values().any(|w| w.network == n);
     Found {
-        dir,
         brings: Vec::new(),
         brings_broken: Vec::new(),
         description: app.description.clone(),
@@ -302,11 +303,12 @@ fn found(dir: PathBuf, app: App) -> Found {
         name: app.name.clone(),
         network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
         public: app.public.clone(),
-        services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
-        needs: app.services.values().filter(|s| s.is_server() && !cell_host::has_program(&s.command[0])).map(|s| Needed { program: plain(&s.command[0]), install: s.install.as_deref().map(plain) }).collect(),
+        services: app.commands().into_iter().map(|c| plain(&c.join(" "))).collect(),
+        needs: needs(&app, &dir),
         open: app.access == Access::Local,
         secrets: app.secrets(),
         links: Links::of(app),
+        dir,
     }
 }
 

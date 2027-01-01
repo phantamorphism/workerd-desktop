@@ -1,8 +1,8 @@
 // Milestone 11: an extension that adds a kind of binding to Cell, and two apps that share a bucket through
-// it, by clicking only. Run it with test/ui.sh. With "versitygw" after its name it takes that extension, whose program
-// has to be installed.
+// it, by clicking only. Run it with test/ui.sh. With "versitygw" after its name it takes that extension, which
+// needs the internet once, for its program.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { launch, shot, windowNamed, x } from "./driver.mjs";
 import { check, coreTree, finish, gone, sleep, temp } from "./lib.mjs";
@@ -20,6 +20,7 @@ const app = (name) => {
 const camera = app("Camera"), album = app("Album");
 const pidOf = (id) => coreTree(join(temp, "data")).find((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`))?.pid;
 
+const programs = join(data, "programs"), got = () => (existsSync(programs) ? readdirSync(programs).filter((f) => f.length === 64) : []);
 let p;
 const launched = async () => { p = await launch(manager, [], env); };
 /** Whether the picture, which is mostly yellow, shows where the app is. */
@@ -46,9 +47,14 @@ try {
   await p.click("css:[data-page=market]");
   await p.click(`Install ${called}`);
   check("the extension says what it adds to Cell first", await p.sees(`Install ${called} in Cell?`) && await p.sees("a kind of binding that any app can use"));
+  if (server) check("and what it downloads, and from where", await p.sees("once, from https://github.com/versity/versitygw/releases/") && !existsSync(programs));
+  await sleep(400); // It fades in.
   shot("kinds-install");
   await p.click("css:dialog .ui-main");
-  check("it runs once it's in", await p.sees("1 running", 15000));
+  if (server) { await p.until("on its way", () => p.run(() => /\d+ of \d+ MB/.test(document.querySelector("dialog .steps")?.innerText ?? "")), 300); shot("kinds-getting"); }
+  check("it runs once it's in", await p.sees("1 running", 60000));
+  await p.until("done", () => p.run((n) => [...document.querySelectorAll("#market button")].some((b) => b.getAttribute("aria-label") === n), `Manage ${called}`)); await sleep(400);
+  shot("kinds-runs");
 
   const share = async (which, others) => {
     await p.click(`css:#side [data-app="${which.id}"]`);
@@ -121,6 +127,7 @@ try {
   await p.tab("logs");
   check("and the app's log says why it gets nothing", await p.sees(`comes from the extension ${S}, which isn't running`, 15000));
   check("the files stay", existsSync(join(data, "apps", S, server ? "services/server/files/cell/photos.~" : "buckets/shared/objects")));
+  if (server) check("and its program is deleted", got().length === 0, got().join());
   await p.quit("Cell");
 } catch (e) {
   shot("failure");

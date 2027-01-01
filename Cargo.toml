@@ -11,6 +11,7 @@ rust-version = "1.92"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11.3"
 # "unstable" is what puts several webviews in one window: the apps inside the manager.
 cell-desktop = { path = "crates/desktop" }
 cell-backup = { path = "crates/backup" }
@@ -19,6 +20,7 @@ cell-host = { path = "crates/host" }
 cell-palette = { path = "crates/palette" }
 tauri = { version = "2.13", features = ["unstable"] }
 tauri-build = "2.8"
+ureq = { version = "3.6.1", default-features = false, features = ["rustls", "platform-verifier"] }
 time = { version = "0.3", features = ["formatting"] }
 
 # Tauri builds in about a third of the time without its debug info.

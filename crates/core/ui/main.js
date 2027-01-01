@@ -121,10 +121,27 @@ async function act(id, what) {
     return false;
   } finally { await refresh(); renderStatus(); }
 }
-const start = (id) => act(id, async () => {
-  await invoke("start", { id });
-  await view.load();
-});
+const start = async (id) => {
+  // A program can come and go with nobody telling.
+  await refresh();
+  const app = apps.find((a) => a.id === id);
+  if (app?.needs.length && !(await getFirst(app))) return false;
+  return act(id, async () => {
+    await invoke("start", { id });
+    await view.load();
+  });
+};
+/** Asks about the programs that it can't start without, and gets them. */
+async function getFirst(app) {
+  let got = false;
+  await ask({
+    title: `Get what ${app.name} needs?`, say: "It can't start without this.", more: market.needed(app), yes: market.runs(app) ? "Run this and start" : "Get it and start",
+    then: async () => { got = await git.gets(app); },
+  });
+  await refresh();
+  renderStatus();
+  return got;
+}
 /** Starts an app that someone wants to see. */
 const launch = async (id) => {
   const up = await start(id);
@@ -138,7 +155,7 @@ const launch = async (id) => {
 const shop = {
   apps: () => apps,
   render: () => render(),
-  install: async (found, x) => { if (!(await install(found))) await visit(x.id); },
+  install: async (found, x) => { if ((await install(found)) === false) await visit(x.id); },
   remove: (app) => removeDialog(app, render),
   /** An app from Git is here now. It runs at once, as that's what someone got it for. */
   came: async (id, x, more = [], failed = []) => {
@@ -429,9 +446,10 @@ const views = {
       h("header", {}, h("h3", {}, n), removeButton(`service ${n}`, (a) => { delete a.services[n]; })),
       h("div", { class: "grid" },
         field("Name", input(`s/${n}/name`, n, (a, v, el) => { if (!cfg.renameService(a, n, v)) el.value = n; })),
-        field("Program", input(`s/${n}/program`, s.command[0], (a, v) => { a.services[n].command[0] = v; }, { mono: true })),
+        field("Program", input(`s/${n}/program`, s.command[0], (a, v) => cfg.renameProgram(a, n, v), { mono: true })),
         field("Arguments, separated by spaces", input(`s/${n}/args`, s.command.slice(1).join(" "), (a, v) => { a.services[n].command.splice(1, Infinity, ...v.split(/\s+/).filter(Boolean)); }, { mono: true }))),
-      (s.install || s.env) && h("p", { class: "hint" }, [s.install && `To install it: ${s.install}.`, s.env && `It also gets ${Object.keys(s.env).join(" and ")}, from app.json.`].filter(Boolean).join(" ")))),
+      s.env && h("p", { class: "hint" }, `It also gets ${Object.keys(s.env).join(" and ")}, from app.json.`),
+      app.programs?.[s.command[0]] && h("p", { class: "hint" }, `app.json says how to get ${s.command[0]}: ${[...new Set(app.programs[s.command[0]].map((w) => (w.run ? `with ${w.run}` : w.download ? `from ${new URL(w.download).host}` : "from the app's folder")))].join(", or ")}.`))),
     button("Add service", () => edit((a) => { const s = (a.services ??= {}); s[cfg.free(s, "service")] = { command: ["./program"] }; })),
     jobs.draw(app, about()),
   ],
@@ -770,9 +788,10 @@ function installDialog(x) {
     title: own ? `Add ${x.name}?` : `Install ${x.name}${app ? ` in ${app.name}` : x.kinds.length ? " in Cell" : ""}?`,
     say: waits ? "It asks for secrets, so it doesn't start yet. Fill them in, then press Start." : app || !x.extends ? null : `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.`,
     more: [market.reach(x, app), comes.draw()],
-    yes: waits ? "Add" : own ? "Add and start" : "Install",
+    yes: market.runs(x) ? `Run this and ${own ? "add" : "install"}` : waits ? "Add" : own ? "Add and start" : "Install",
     then: async () => {
       if (own) {
+        if (!(await git.gets(x))) return;
         await added(await invoke("add", { dir: x.dir }));
         // They say themselves why one doesn't start.
         await (waits ? settle("secrets") : launch(x.id));
@@ -780,13 +799,16 @@ function installDialog(x) {
         return renderStatus();
       }
       const up = await install([x]);
+      if (up === null) return;
       await select(up && app && current === app.id ? app.id : x.id);
     },
   });
 }
-/** Adds these to the list. An extension starts too, since it has no window that someone would open. */
+/** Adds these to the list. An extension starts too, since it has no window that someone would open. Gives back whether
+ * the last of those did, and nothing when a program that one needs didn't come: then none of them is added. */
 async function install(found) {
   let up = true;
+  for (const x of found) if (!(await git.gets(x))) return null;
   try {
     for (const x of found) {
       await invoke("add", { dir: x.dir });
@@ -801,7 +823,7 @@ async function removeDialog(app, then) {
   const goes = app.git ? await git.removal(app) : "It stops and leaves this list. Its folder and its data stay where they are.";
   const users = apps.filter((a) => a.shares.some((s) => app.kinds.some((k) => k.from === s.from))).map((a) => a.name);
   ask({
-    title: `Remove ${app.name}?`, say: `${goes}${users.length ? ` What it gives ${users.join(", ")} stops working until it's back.` : ""}`, yes: "Remove",
+    title: `Remove ${app.name}?`, say: `${goes}${Object.entries(app.installed).map(([program, command]) => ` ${program} stays on this computer too: ${command} installed it.`).join("")}${users.length ? ` What it gives ${users.join(", ")} stops working until it's back.` : ""}`, yes: "Remove",
     then: async () => { await invoke("forget", { id: app.id }); open.delete(app.id); await refresh(); await then(); },
   });
 }
