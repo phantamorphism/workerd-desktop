@@ -4,7 +4,7 @@ const text = (o) => o && o.text();
 const failed = async (what) => { try { await what; return "it worked"; } catch (e) { return e.message.replace(/\s*\(.*$/, ""); } };
 const about = (o) => o && ({ key: o.key, size: o.size, etag: o.etag, http: o.httpMetadata, custom: o.customMetadata, md5: o.checksums.toJSON().md5, dated: Date.now() - o.uploaded < 60_000, version: typeof o.version });
 
-async function ask({ FILES: b, OTHER: other }) {
+async function ask({ FILES: b, OTHER: other }, long) {
   for (const each of [b, other]) await each.delete((await each.list()).objects.map((o) => o.key));
   const got = { empty: (await b.list()).objects.length, missing: await b.get("nothing"), none: await b.head("nothing") };
 
@@ -27,7 +27,7 @@ async function ask({ FILES: b, OTHER: other }) {
   got.race = (await Promise.all(Array.from({ length: 8 }, (_, i) => b.put("race", `${i}`, { onlyIf: { etagDoesNotMatch: "*" } })))).filter(Boolean).length;
 
   // Names that a folder of files would mix up.
-  const names = ["a", "a/b", "A", "a//b", "a/", " ", "é", "e\u0301", "%2F", "x".repeat(1024), ".hidden", "con\\nul:*?", "日本/語.txt"];
+  const names = ["a", "a/b", "A", "a//b", "a/", " ", "é", "e\u0301", "%2F", "x".repeat(long), ".hidden", "con\\nul:*?", "日本/語.txt"];
   for (const name of names) await other.put(name, name);
   got.names = [];
   for (const name of names) got.names.push(await text(await other.get(name)) === name);
@@ -61,8 +61,8 @@ async function ask({ FILES: b, OTHER: other }) {
 
 export default {
   async fetch(req, env) {
-    const { pathname } = new URL(req.url);
-    if (pathname === "/ask") return Response.json(await ask(env));
+    const { pathname, searchParams } = new URL(req.url);
+    if (pathname === "/ask") return Response.json(await ask(env, +(searchParams.get("long") ?? 1024)));
     if (pathname === "/unbound") return env.UNBOUND.fetch(req);
     const name = pathname.slice(1);
     if (req.method === "PUT") return Response.json({ size: (await env.FILES.put(name, req.body)).size });

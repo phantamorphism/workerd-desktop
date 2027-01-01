@@ -33,6 +33,28 @@ const storageKey = (app, worker, cls) => app.workers[worker].objects[cls].storag
 /** The worker and class that an object binding means. */
 export const target = (worker, object) => (object.includes(".") ? object.split(/\.(.*)/s).slice(0, 2) : [worker, object]);
 
+/** Whether a service or a job still needs something from `programs` or `files`. */
+function needs(app, field, name) {
+  const all = [...Object.values(app.services ?? {}), ...Object.values(app.jobs ?? {})];
+  return all.some((s) => (field === "programs" && s.command?.[0] === name) || [...s.command ?? [], ...Object.values(s.env ?? {})].some((part) => part.includes(`{${field === "files" ? "file" : "program"}:${name}}`)));
+}
+
+/** Gives a service or a job another program. What app.json says about how to get the one it had goes along. */
+export function renameProgram(app, one, to) {
+  const from = one.command[0];
+  one.command[0] = to;
+  if (app.programs && !needs(app, "programs", from)) renameKey(app.programs, from, to);
+}
+
+/** Takes away a service or a job, and how to get what only that one needed. */
+export function dropCommand(app, list, name) {
+  delete app[list][name];
+  for (const field of ["programs", "files"]) {
+    for (const key of Object.keys(app[field] ?? {})) if (!needs(app, field, key)) delete app[field][key];
+    if (app[field] && !Object.keys(app[field]).length) delete app[field];
+  }
+}
+
 /** Renames a worker. Its stored data stays with it, and whatever pointed at it still does. */
 export function renameWorker(app, from, to) {
   const keys = Object.keys(app.workers[from].objects ?? {}).map((c) => [c, storageKey(app, from, c)]);
@@ -60,7 +82,7 @@ export function renameObject(app, worker, from, to) {
 
 export function renameService(app, from, to) {
   if (!renameKey(app.services, from, to)) return false;
-  for (const { b } of bindings(app)) if (b.service === from) b.service = to;
+  for (const { b } of bindings(app)) { if (b.service === from) b.service = to; if (b.key === from) b.key = to; }
   return true;
 }
 

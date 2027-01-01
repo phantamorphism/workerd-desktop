@@ -166,6 +166,8 @@ terminal. Cell never asks for a password or a token, refuses an address with one
   for the browser.
 - **An app without `build` and without native programs** can only take in files from its own repository. One that imports
   a file of yours isn't installed.
+- **The programs that an app needs** and says how to get, in `"programs"`, come before its build. The address or the
+  command is in what you agree to, and a new version that changes it asks again.
 - **Cancel, or Ctrl-C,** ends the build and everything it started. So does the end of Cell. A program that a step leaves
   in the background ends with the step. On a Mac, one that takes a session of its own gets away.
 

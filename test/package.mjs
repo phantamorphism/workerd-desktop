@@ -1,8 +1,8 @@
 // Milestone 6: a published app, taken out of its package and run with none of this repo around it.
 // Run it with test/ui.sh. Linux only.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { shot, typeInto, windowNamed, x } from "./driver.mjs";
 import { buckets, check, finish, gone, queues, site, sleep, temp, tree } from "./lib.mjs";
 
@@ -93,6 +93,27 @@ try {
   const calls = await (await fetch(`http://127.0.0.1:${readFileSync(join(process.env.XDG_DATA_HOME, where), "utf8")}/calls`)).json(), known = JSON.parse(readFileSync("test/loader/expected.json"));
   const unlike = Object.keys(known).filter((k) => JSON.stringify(calls[k]) !== JSON.stringify(known[k]));
   check("and loads it as on Cloudflare", unlike.length === 0, unlike.join());
+
+  // And one whose job needs another program and data, each from a folder of its own.
+  p.kill();
+  await p.exited;
+  const needy = join(temp, "needy");
+  for (const [file, text] of Object.entries({
+    "app.json": JSON.stringify({ id: "dev.example.needy", name: "Needy", version: "0.1.0", access: "local", compatibilityDate: "2026-12-01", workers: { web: { main: "web.js", bindings: { J: { job: "say" } } } }, windows: { main: { title: "Needy" } },
+      jobs: { say: { command: ["./start.sh", "{program:reader}", "{file:words}"] } }, programs: { reader: [{ file: "tools/reader.sh" }] }, files: { words: [{ file: "data" }] } }),
+    "web.js": "export default { async fetch(req, env) { const run = await env.J.create(); let s; do { await new Promise((r) => setTimeout(r, 100)); s = await run.status(); } while (!['complete', 'errored'].includes(s.status)); return Response.json(s); } };",
+    "start.sh": '#!/bin/sh\n"$1" "$2/a model.txt"\n', "tools/reader.sh": '#!/bin/sh\ncat "$1"\n', "data/a model.txt": "what the model knows",
+  })) {
+    mkdirSync(dirname(join(needy, file)), { recursive: true });
+    writeFileSync(join(needy, file), text, { mode: 0o755 });
+  }
+  execFileSync("dpkg-deb", ["-x", make(needy), root]);
+  rmSync(needy, { recursive: true });
+  p = start("needy");
+  check("a published app that came with data opens", (await windowNamed("Needy", 15000)) !== null, p.log);
+  const told = readdirSync(process.env.XDG_DATA_HOME, { recursive: true }).map(String).find((f) => /dev\.example\.needy\/port$/.test(f));
+  const answer = await (await fetch(`http://127.0.0.1:${readFileSync(join(process.env.XDG_DATA_HOME, told), "utf8")}/`)).text();
+  check("and its job finds the program and the data that it took along", answer.includes("what the model knows"), answer);
 } catch (e) {
   check("the test ran to its end", false, e.stack);
 }

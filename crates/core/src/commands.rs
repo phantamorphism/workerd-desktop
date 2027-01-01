@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use cell_backup::Why;
 use cell_host::config::FILE;
+use cell_host::programs::Step;
 use cell_host::{App, Place, Status, StopsFor, Tools, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -46,12 +47,12 @@ struct Shown {
 
 #[derive(Serialize)]
 struct Stored {
-    /// A Durable Object class, a bucket, a job, or all the queues and topics.
+    /// A Durable Object class, a bucket, a server, a job, or all the queues and topics.
     name: String,
     kind: &'static str,
     /// The worker that has the class. The others belong to the whole app.
     worker: Option<String>,
-    /// How many Durable Objects, files, runs, or queues and topics.
+    /// How many Durable Objects, files, runs, or queues and topics. What a server keeps is up to the server.
     count: usize,
     bytes: u64,
     folder: PathBuf,
@@ -101,6 +102,8 @@ impl Core {
                 say(registry.all().into_iter().map(|e| { let status = host.status(&e.id); Listed::of(e, status) }).collect::<Vec<_>>())
             }
             "look" => with!(args, |dir: PathBuf| say(apps::look(&dir)?)),
+            // Gets what a folder's app needs on this computer. `agreed` is what its `needs` said, as someone read it.
+            "get_programs" => with!(args, |job: String, dir: PathBuf, agreed: Vec<Step>| say(self.get_programs(&job, &dir, &agreed)?)),
             "add" => with!(args, |dir: PathBuf| say(registry.add(&dir, None)?)),
             "create" => with!(args, |dir: PathBuf, name: String| say(registry.add(&template::write(&dir, &name)?, None)?)),
             // Its data stays, and so does its folder, unless that's a clone of Cell's own.
@@ -350,6 +353,10 @@ impl Core {
         if app.has_queues() {
             let folder = state.join("queues");
             all.push(Stored { name: "Queues and topics".into(), kind: "list", worker: None, count: app.queues.len() + app.topics.len(), bytes: settings::size(&folder), folder });
+        }
+        for (name, _) in app.services.iter().filter(|(_, s)| s.is_server()) {
+            let folder = state.join("services").join(name);
+            all.push(Stored { name: name.clone(), kind: "server", worker: None, count: 0, bytes: settings::size(&folder), folder });
         }
         for job in app.jobs.keys() {
             let folder = state.join("jobs").join(job);
