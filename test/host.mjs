@@ -1,6 +1,7 @@
 // Milestones 1 and 2: the library, without windows. Real workerd, real files, real kills.
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -321,6 +322,39 @@ try {
   check("a bucket isn't handed out as something to call", other.startsWith("503 Shared bucket in"), other);
   const unknown = await asks("unknown", { G: { added: { from: "dev.example.greeter/bye", name: "en" } } });
   check("a kind that the extension doesn't add is explained", unknown === '503 greeter doesn\'t add the kind "bye"', unknown);
+
+  // A folder that answers without a session.
+  await h.start(small("open", { app: { public: ["/files/"] } }, `export default { async fetch(req) {
+    const { pathname } = new URL(req.url);
+    if (pathname === "/files/away") return new Response(null, { status: 302, headers: { location: "/secret" } });
+    if (pathname === "/files/page") return new Response("<script>1</script>", { headers: { "content-type": "text/html", "content-security-policy": "default-src 'none'" } });
+    if (pathname === "/files/zipped") return new Response(new Response("much ".repeat(99)).body.pipeThrough(new CompressionStream("gzip")), { encodeBody: "manual", headers: { "content-encoding": "gzip" } });
+    return Response.json([req.method, req.url.slice(req.url.indexOf("/", 8)), req.headers.get("x-called-by"), req.headers.get("host-session"), req.headers.get("cookie")]);
+  } }`));
+  w = await h.window("dev.example.open");
+  /** As it's written, which fetch() would tidy up first. */
+  const raw = (path, { method = "GET", headers = {} } = {}) => new Promise((done, fail) => request(w.origin, { path, method, headers }, (res) => {
+    let text = "";
+    res.on("data", (d) => (text += d)).on("end", () => done({ status: res.statusCode, text, headers: res.headers }));
+  }).on("upgrade", (res, s) => { s.destroy(); done({ status: res.statusCode }); }).on("error", fail).end());
+  const picture = await raw("/files/a%20b.png?k=1", { headers: { "x-called-by": "someone-else", "host-session": "guess", cookie: "host-session=guess; a=b" } });
+  check("a public folder answers without the session, and the app isn't told who asks", picture.status === 200 && picture.text === '["GET","/files/a%20b.png?k=1",null,null,"a=b"]', picture.text);
+  const not = [];
+  for (const path of ["/", "/secret", "/files", "/filesystem/x", "/Files/x", "/files/../secret", "/files/%2e%2e/secret", "/files/.%2E/secret", "/files\\..\\secret", "/files/..%2fsecret", "/files/..%5Csecret", "/files/%252e%252e/secret", "/files/x%00", "/files//secret", "//files/x", "/.host/call/w/", "/.host/queues/", "/files/../.host/scheduled"])
+    if ((await raw(path)).status !== 403) not.push(path);
+  for (const method of ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"]) if ((await raw("/files/x", { method })).status !== 403) not.push(method);
+  if ((await raw("/files/x", { headers: { connection: "upgrade", upgrade: "websocket", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" } })).status !== 403) not.push("a WebSocket");
+  check("nothing else does, however it's written", not.length === 0, not.join(", "));
+  const around = await raw("/secret/../files/x");
+  check("the app reads the same address as the gate", around.status === 200 && around.text === '["GET","/files/x",null,null,null]', around.text);
+  const away = await raw("/files/away");
+  check("a redirect leads back to the gate", away.status === 302 && (await raw(away.headers.location)).status === 403);
+  const page = await raw("/files/page"), inApp = await w.get("/files/page");
+  check("a page from there can't act as the app when it's opened by itself", /sandbox$/.test(page.headers["content-security-policy"]) && page.headers["x-content-type-options"] === "nosniff" && inApp.headers.get("content-security-policy") === "default-src 'none'", page.headers["content-security-policy"]);
+  check("what's packed stays as it is", (await (await fetch(w.origin + "/files/zipped")).text()).length === 495);
+  const among = (cookie) => fetch(w.origin + "/secret", { headers: { cookie } });
+  check("another cookie of the session's name keeps nobody out", (await among(`host-session=x; ${w.cookie}`)).status === 200 && (await among(`${w.cookie}; host-session=x`)).status === 200);
+  check("nor lets anyone in, and the app sees neither", (await among("host-session=x; host-session=; host-session")).status === 403 && (await (await among(`a=b; host-session=x; ${w.cookie}`)).json())[4] === "a=b");
 
   await h.start("examples/files");
   w = await h.window("dev.example.files");

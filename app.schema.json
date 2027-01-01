@@ -93,6 +93,13 @@
       "maximum": 65535,
       "minimum": 0
     },
+    "public": {
+      "description": "Folders of the app, like `/files/`, that answer whoever reaches its port, also without being one of its windows.\nOnly to read, and the app itself checks who may. A page in a sandboxed frame has no session in a browser, so its\npictures need this.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "queues": {
       "description": "Messages that wait on disk until a worker has dealt with them.",
       "type": "object",

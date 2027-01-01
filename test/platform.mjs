@@ -119,7 +119,7 @@ try {
   let page;
   await p.until("its page", async () => page = await p.inside(() => p.run(() => { const el = document.querySelector("h1"); return el?.textContent === "From a module" && getComputedStyle(el).fontFamily.startsWith("Own") && performance.getEntriesByType("resource").map((r) => `${new URL(r.name).pathname} ${r.responseStatus}`).join(); })));
   check("a page gets its script, its style and its font from there", /style.css 200/.test(page) && /parts.js 200/.test(page) && /fonts\/own.woff2 200/.test(page), page);
-  await p.tab("workers");
+  await p.tab("workers"); await p.css("[data-key='web/assets']");
   check("the folders are in the form", await p.run(() => document.querySelector("[data-key='web/assets']").value === "public" && document.querySelector("[data-key='docs/none']").innerText.includes("404.html")));
   await p.picture("assets");
   await p.fill("[data-key='web/assets']", "pages");
