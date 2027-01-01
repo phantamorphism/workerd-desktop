@@ -3,11 +3,11 @@
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use cell_host::tend::{Cancel, Errand};
 use serde::{Deserialize, Serialize};
 
 use crate::Answer;
 use crate::apps::plain;
-use crate::tend::{Cancel, Errand};
 use crate::versions::{Version, newest};
 
 /// How long a look at a repository can take, and getting one.

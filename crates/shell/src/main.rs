@@ -53,7 +53,7 @@ fn start(handle: &AppHandle) -> Result<(), String> {
                 let _ = problem.close();
             }
         }
-        Event::Status { .. } | Event::Schedules { .. } => {}
+        Event::Status { .. } | Event::Schedules { .. } | Event::Containers { .. } => {}
     })?;
     let host = Arc::new(host);
     let windows = windows.get_or_init(|| Windows::of_host(handle, &host));

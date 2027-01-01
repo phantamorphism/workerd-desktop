@@ -1,0 +1,29 @@
+{
+  "id": "dev.example.agent",
+  "name": "Agent",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "src/web.js",
+      "objects": {
+        "Agent": { "container": { "image": { "dockerfile": "image/Dockerfile" }, "memory": 200, "cpus": 0.5, "grace": 20 } },
+        "Online": { "container": { "image": { "dockerfile": "image/Dockerfile" } } },
+        "Mounts": { "container": { "image": { "dockerfile": "image/Dockerfile" }, "fuse": true } }
+      },
+      "bindings": {
+        "Agent": { "object": "Agent" },
+        "Online": { "object": "Online" },
+        "Mounts": { "object": "Mounts" },
+        "Near": { "object": "near.Near" }
+      }
+    },
+    "near": {
+      "main": "src/near.js",
+      "network": "all",
+      "objects": { "Near": { "container": { "image": { "dockerfile": "image/Dockerfile" } } } }
+    }
+  },
+  "entry": "web",
+  "windows": { "main": {} },
+  "access": "local"
+}

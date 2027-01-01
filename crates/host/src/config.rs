@@ -391,6 +391,68 @@ pub struct Object {
     /// `<worker>.<Class>`, or the renamed class starts empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_key: Option<String>,
+    /// Gives each object of this class a Linux container of its own, as `ctx.container`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<Container>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Container {
+    /// The image that it starts when the code doesn't name one, as Cloudflare's library for containers doesn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Image>,
+    /// In place of that, several to choose from: by the names they have in `ctx.container.images`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub images: BTreeMap<String, Image>,
+    /// How many megabytes of memory each can have on this computer. Any amount if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<u32>,
+    /// How many processors each can keep busy on this computer, like 0.5 or 2. All of them if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<f64>,
+    /// How many seconds each has to finish what it's doing when the app stops or is updated. It's told with SIGTERM, and
+    /// no new ones start meanwhile. None if left out. Cloudflare gives 15 minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grace: Option<u32>,
+    /// Lets programs in it mount folders with FUSE, as they always can on Cloudflare. A program that wants to
+    /// can get out of its container with that, to all that Docker can reach on this computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fuse: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Image {
+    /// A Dockerfile in the app's folder.
+    pub dockerfile: String,
+    /// The folder that it can copy from, in the app's folder. The one that it's in if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+}
+
+impl Container {
+    fn all(&self) -> impl Iterator<Item = (Option<&str>, &Image)> {
+        self.image.iter().map(|i| (None, i)).chain(self.images.iter().map(|(name, i)| (Some(name.as_str()), i)))
+    }
+}
+
+/// A container image of an app, and whose it is.
+#[derive(Clone, Copy)]
+pub struct ImageOf<'a> {
+    pub worker: &'a str,
+    pub class: &'a str,
+    /// Nothing for the one that needs no name.
+    pub name: Option<&'a str>,
+    pub image: &'a Image,
+}
+
+impl ImageOf<'_> {
+    /// Where in app.json it is.
+    pub fn at(&self) -> String {
+        let image = self.name.map_or("image".into(), |name| format!("images.{name}"));
+        format!("{FILE}, workers.{}.objects.{}.container.{image}", self.worker, self.class)
+    }
 }
 
 /// What a worker's `fetch()` may reach.
@@ -616,6 +678,15 @@ impl App {
         all.sort_unstable();
         all.dedup();
         all
+    }
+
+    /// Every class that has containers, with its worker.
+    pub fn containers(&self) -> Vec<(&str, &str, &Container)> {
+        self.workers.iter().flat_map(|(worker, w)| w.objects.iter().filter_map(move |(class, o)| Some((worker.as_str(), class.as_str(), o.container.as_ref()?)))).collect()
+    }
+
+    pub fn images(&self) -> Vec<ImageOf<'_>> {
+        self.containers().into_iter().flat_map(|(worker, class, c)| c.all().map(move |(name, image)| ImageOf { worker, class, name, image })).collect()
     }
 
     /// The workers that the host calls by a handler of theirs other than `fetch()`.
@@ -885,6 +956,28 @@ impl App {
         if let Some(class) = w.objects.keys().find(|c| !is_identifier(c)) {
             return err(format!("{at}.objects.{class}"), "this isn't a class name".into());
         }
+        for (class, c) in w.objects.iter().filter_map(|(n, o)| Some((n, o.container.as_ref()?))) {
+            let at = format!("{at}.objects.{class}.container");
+            if c.image.is_some() != c.images.is_empty() {
+                return err(at, "give it one \"image\", or several \"images\" with a name for each".into());
+            }
+            if let Some(name) = c.images.keys().find(|n| !is_id(n)) {
+                return err(format!("{at}.images.{name}"), "use lower-case letters, digits and dashes in an image's name".into());
+            }
+            // Docker takes nothing under 6 MB.
+            if c.memory.is_some_and(|m| m < 6) {
+                return err(format!("{at}.memory"), "give a number of megabytes, 6 or more".into());
+            }
+            if c.cpus.is_some_and(|n| !(0.01..=1024.0).contains(&n)) {
+                return err(format!("{at}.cpus"), "give a number of processors, like 0.5 or 2".into());
+            }
+            if c.grace.is_some_and(|s| s > 24 * 60 * 60) {
+                return err(format!("{at}.grace"), "give a number of seconds, at most a day".into());
+            }
+            if w.network == Network::None {
+                return err(at, "\"network\": \"none\" doesn't hold for a container, so a worker can't have both".into());
+            }
+        }
         for (i, s) in w.schedules.iter().enumerate() {
             let at = format!("{at}.schedules[{i}].cron");
             if let Err(why) = Cron::parse(&s.cron) {
@@ -1019,6 +1112,10 @@ mod tests {
             (r#"{"windows":{"main":{"path":"//evil.example"}}}"#, "app.json, windows.main.path:"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"web.Notes"}}}}}"#, "same storage as"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"../x"}}}}}"#, "in storageKey"),
+            (r#"{"workers":{"web":{"objects":{"Notes":{"container":{"images":{}}}}}}}"#, "app.json, workers.web.objects.Notes.container: give it one"),
+            (r#"{"workers":{"web":{"network":"none","objects":{"Notes":{"container":{"images":{"base":{"dockerfile":"Dockerfile"}}}}}}}}"#, "app.json, workers.web.objects.Notes.container: \"network\""),
+            (r#"{"workers":{"web":{"objects":{"Notes":{"container":{"memory":1,"images":{"base":{"dockerfile":"Dockerfile"}}}}}}}}"#, "Notes.container.memory: give a number"),
+            (r#"{"workers":{"web":{"objects":{"Notes":{"container":{"cpus":0,"images":{"base":{"dockerfile":"Dockerfile"}}}}}}}}"#, "Notes.container.cpus: give a number"),
             (r#"{"version":"1.2"}"#, "app.json, version:"),
             (r#"{"build":["npm ci"," "]}"#, "app.json, build[1]: give one command"),
             (r#"{"build":["npm ci\nrm x"]}"#, "app.json, build[0]: give one command"),

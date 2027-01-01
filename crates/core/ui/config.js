@@ -122,6 +122,11 @@ export function tidy(app) {
   for (const w of Object.values(app.workers ?? {})) {
     for (const k of ["objects", "bindings", "compatibilityFlags", "schedules"]) drop(w, k, empty);
     for (const k of ["main", "assets"]) drop(w, k, empty);
+    for (const { container: c } of Object.values(w.objects ?? {})) {
+      for (const k of ["memory", "cpus", "grace", "images"]) drop(c, k, empty);
+      drop(c, "fuse", (v) => !v);
+      for (const i of [c?.image, ...Object.values(c?.images ?? {})]) drop(i, "context", empty);
+    }
     drop(w.assets, "notFoundHandling", (v) => v === "none");
     drop(w, "network", (v) => v === "public");
     for (const s of w.schedules ?? []) drop(s, "missed", (v) => v === "run");
