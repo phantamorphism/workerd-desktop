@@ -54,7 +54,7 @@ try {
   await p.fill("[data-key='c/web/Box/grace']", "30");
   const pid = async () => (await c.ask("apps"))[0].status.pid, before = await pid();
   await p.click("Save and restart");
-  const wrote = JSON.parse(readFileSync(file)).workers.web.objects.Box.container;
+  const wrote = await until(() => { const it = JSON.parse(readFileSync(file)).workers.web.objects.Box.container; return it.memory && it; }, 50) ?? {};
   check("limits go into app.json", wrote.memory === 256 && wrote.grace === 30 && !("cpus" in wrote) && !("fuse" in wrote), JSON.stringify(wrote));
   await until(async () => ![before, undefined].includes(await pid()));
   await (await c.app(B))("/box/one/look", { method: "POST", body: "" });

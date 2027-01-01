@@ -59,6 +59,9 @@ try {
     const got = await say("Agent", "a", "get", { url: `${scheme}://models.internal/v1`, headers: key });
     check(`its worker answers ${scheme}:// for a name that exists nowhere else`, got.status === 200 && JSON.parse(got.text).key === "real" && JSON.parse(got.text).url === `${scheme}://models.internal/v1`, JSON.stringify(got));
   }
+  const refused = [];
+  for (const url of ["http://elsewhere.internal/", "https://elsewhere.internal/", "http://example.com/"]) refused.push(await say("Agent", "a", "get", { url }));
+  check("and a name that it has no answer for is refused", refused.every((r) => !r.status || r.status >= 400), JSON.stringify(refused));
   other = docker("run", "-d", "--rm", "--entrypoint", "node", docker("images", "-q", ...ours)[0], "/server.js")[0];
   const near = docker("inspect", other, "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}")[0];
   const reached = async (kind) => {
