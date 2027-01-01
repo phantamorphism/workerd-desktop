@@ -109,6 +109,7 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path, within: Option<&
     fs::write(out.join(".queues.js"), include_str!("../../../packages/sdk/queues.desktop.js")).map_err(io)?;
     fs::write(out.join(".jobs.js"), include_str!("../../../packages/sdk/jobs.desktop.js")).map_err(io)?;
     fs::write(out.join(".folders.js"), include_str!("../../../packages/sdk/folders.desktop.js")).map_err(io)?;
+    fs::write(out.join(".whole.js"), include_str!("../../../packages/sdk/whole.desktop.js")).map_err(io)?;
     let file = out.join(CONFIG);
     fs::write(&file, config(app, dir, gate)?).map_err(io)?;
     Ok(file)
@@ -401,7 +402,7 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
         s += "    (name = \"objects\", disk = (writable = true)),\n";
     }
     s += "  ],\n  sockets = [(name = \"main\", http = (), service = \"gate\")],\n";
-    let modules: Vec<_> = [("cell:jobs", ".jobs.js", !app.jobs.is_empty()), ("cell:folders", ".folders.js", !app.folders.is_empty())]
+    let modules: Vec<_> = [("cell:jobs", ".jobs.js", !app.jobs.is_empty()), ("cell:folders", ".folders.js", !app.folders.is_empty()), ("cell:whole", ".whole.js", !app.jobs.is_empty() || !app.folders.is_empty())]
         .into_iter()
         .filter(|(.., used)| *used)
         .map(|(name, file, _)| format!("(name = {}, internal = true, esModule = embed {})", quote(name), quote(file)))

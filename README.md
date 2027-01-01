@@ -367,7 +367,8 @@ const { status, output, error } = await run.status();   // "complete", "errored"
 const text = await (await run.file("text.json")).text();
 ```
 
-- **The program** starts in the run's folder, with `files` in it. `{app}` in its command is the app's folder. `params`
+- **The program** starts in the run's folder, with `files` in it. If one of those breaks off on its way in,
+  `create` throws and nothing starts. `{app}` in its command is the app's folder. `params`
   come as JSON on stdin and `args` after the command. What it prints is `output`, what it prints on stderr goes to
   the app's log, and a line there that starts with `progress: ` is what `status()` says meanwhile.
 - **Limits:** a run ends after an hour, or after `timeout` seconds, and when it uses more than `memory` megabytes.

@@ -1024,7 +1024,14 @@ impl calls::Calls for Inner {
                 let args = serde_json::from_str(&asked("args").unwrap_or_default()).unwrap_or_default();
                 say(jobs.create(id, job, asked("id"), args, &params).map(Value::from))
             }
-            ("PUT", [job, run, "files", name]) => done(jobs.put(id, job, run, name, head.stream(from))),
+            ("PUT", [job, run, "files", name]) => match head.whole(head.stream(from)) {
+                Ok(mut body) => {
+                    done(jobs.put(id, job, run, name, &mut body))?;
+                    // Closing with some of it unread would cut off the answer.
+                    std::io::copy(&mut body, &mut std::io::sink()).map(drop)
+                }
+                Err(e) => say(Err(e)),
+            },
             ("GET", [job, run, "files", name]) => match jobs.open(id, job, run, name) {
                 Ok(Some(file)) => http::send_file(to, file),
                 Ok(None) => http::answer(to, 404, &[], b"there is no such file"),

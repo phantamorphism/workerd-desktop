@@ -212,35 +212,6 @@ fn pass(mut from: impl Read, mut to: impl Write, goes_on: impl Fn() -> bool) -> 
     }
 }
 
-/// A body that ends with a certain word. Without that it was cut off, and that's an error.
-struct Whole<R> {
-    from: R,
-    end: Vec<u8>,
-    /// What came, with what may be the start of the end.
-    held: Vec<u8>,
-    over: bool,
-}
-
-impl<R: Read> Read for Whole<R> {
-    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        while !self.over && self.held.len() <= self.end.len() {
-            let mut piece = vec![0; 1 << 18];
-            match self.from.read(&mut piece)? {
-                0 if self.held == self.end => self.over = true,
-                0 => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "what was to be written broke off")),
-                n => self.held.extend_from_slice(&piece[..n]),
-            }
-        }
-        if self.over {
-            return Ok(0);
-        }
-        let n = into.len().min(self.held.len() - self.end.len());
-        into[..n].copy_from_slice(&self.held[..n]);
-        self.held.drain(..n);
-        Ok(n)
-    }
-}
-
 /// Takes away what a write left that was cut off together with Cell. One that's under way is never this old.
 fn sweep(folder: &OwnedFd) {
     let now = clock::now();
@@ -419,10 +390,7 @@ impl Call<'_> {
                 Ok(done) => return done,
                 Err(e) => Err(e),
             },
-            ("PUT", "file") => match head.get("cell-end").filter(|e| !e.is_empty()) {
-                Some(end) => self.write(&at, &mut Whole { from: &mut body, end: end.into(), held: Vec::new(), over: false }),
-                None => Err("no such call".into()),
-            },
+            ("PUT", "file") => head.whole(&mut body).and_then(|mut all| self.write(&at, &mut all)),
             ("DELETE", "file") => self.delete(&at),
             _ => Err("no such call".into()),
         };
@@ -589,27 +557,6 @@ mod tests {
             assert!(c.delete("new").is_err_and(|e| e.contains("has something in it")) && c.delete("new/deep/b.txt") == Ok(true.into()) && c.delete("new/deep") == Ok(true.into()) && c.delete("new/deep") == Ok(false.into()));
         });
         assert!(fs::read_dir(&root).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(PART)));
-    }
-
-    #[test]
-    fn a_body_without_its_end_is_not_whole() {
-        /// Comes in pieces of this many bytes.
-        struct Slow<'a>(&'a [u8], usize);
-        impl Read for Slow<'_> {
-            fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-                let n = self.1.min(self.0.len()).min(into.len());
-                into[..n].copy_from_slice(&self.0[..n]);
-                self.0 = &self.0[n..];
-                Ok(n)
-            }
-        }
-        for piece in [1, 2, 3, 7, 100] {
-            let read = |text: &str| io::read_to_string(Whole { from: Slow(text.as_bytes(), piece), end: b"END".into(), held: Vec::new(), over: false }).map_err(|e| e.kind());
-            assert_eq!((read("helloEND"), read("END"), read("ENDEND"), read("ENEND")), (Ok("hello".into()), Ok(String::new()), Ok("END".into()), Ok("EN".into())), "{piece}");
-            for cut in ["", "hello", "helloEN", "ENDx"] {
-                assert_eq!(read(cut), Err(io::ErrorKind::UnexpectedEof), "{cut} {piece}");
-            }
-        }
     }
 
     #[test]
