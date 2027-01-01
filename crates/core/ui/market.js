@@ -39,6 +39,7 @@ export function reach(x, app) {
     x.extends && ["Can call", x.uses.length ? `${list(x.uses)} from ${app?.name ?? x.extends.app}` : "Nothing in the app"],
     x.follows.length > 0 && ["Follows", `${list(x.follows.map((f) => { const [id, topic] = f.split("/"); return `${topic} from ${nameOf(id)}`; }))}. It gets every event there`],
     ["Network", { public: "The public internet", all: "The internet and your local network", none: "None" }[x.network]],
+    x.public.length > 0 && ["Open to all", `${list(x.public)}. Whoever reaches its address can ask for what's there, with no need to be one of its windows. The app decides what they get.`],
     x.secrets.length > 0 && ["Asks for", `Secrets: ${list(x.secrets)}`],
     x.services.length > 0 && ["Runs", `${list(x.services)}. A native program can do anything that you can on this computer.`, { class: "ui-bad" }]);
 }

@@ -287,6 +287,9 @@ fn config(app: &App, dir: &Path) -> Result<String, String> {
     if app.access == Access::Local {
         gate.push(text("OPEN", "yes"));
     }
+    if !app.public.is_empty() {
+        gate.push(format!("(name = \"PUBLIC\", json = {})", quote(&json!(app.public).to_string())));
+    }
     gate.extend(app.callable().iter().map(|w| service(&format!("call/{w}"), &reach(app, w))));
     gate.extend(app.kinds.values().filter_map(|k| k.bucket.as_ref()).map(|b| service(&format!("call/{}", bucket_call(b)), &format!("host/files/{b}"))));
     gate.extend(app.handlers().iter().map(|w| service(&format!("on/{w}"), &format!("worker/{w}"))));

@@ -337,7 +337,8 @@ const views = {
       field("Answers the windows", pick("app/entry", app.entry ?? (Object.keys(app.workers).length === 1 ? Object.keys(app.workers)[0] : ""), Object.keys(app.workers), (a, v) => { a.entry = v; })),
       field("Compatibility date", input("app/date", app.compatibilityDate, (a, v) => { a.compatibilityDate = v; })),
       field("Who can call it", pick("app/access", app.access ?? "windows", [["windows", "Only its own windows"], ["local", "Anything on this computer"]], (a, v) => { a.access = v; })),
-      field("Port", input("app/port", app.port, (a, v) => { a.port = /^\d+$/.test(v) ? +v : v || undefined; }, { placeholder: "Any free port" })))),
+      field("Port", input("app/port", app.port, (a, v) => { a.port = /^\d+$/.test(v) ? +v : v || undefined; }, { placeholder: "Any free port" }))),
+      app.public?.length > 0 && app.access !== "local" && h("p", { class: "hint", id: "public" }, `Open also to others who reach its address, only to read: ${app.public.join(", ")}. The app decides what they get.`)),
     ...Object.entries(app.workers).map(([n, w]) => workerSection(app, n, w)),
     button("Add worker", () => edit((a) => {
       a.entry ??= Object.keys(a.workers)[0];
