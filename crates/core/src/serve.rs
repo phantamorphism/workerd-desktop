@@ -129,7 +129,21 @@ pub fn serve(apps: Vec<PathBuf>, apart: bool) -> Answer<()> {
     begin(apps, apart, !apart || named("CELL_KEEP").is_some())
 }
 
+/// Lets this process have as many files as it may. What a Mac starts at login gets 256, and a connection takes two or more.
+fn more_files() {
+    // SAFETY: both calls get a struct that lives here.
+    unsafe {
+        let mut limit = std::mem::zeroed::<libc::rlimit>();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) == 0 && limit.rlim_cur < 10_240 {
+            // macOS says no to more than this, also when it says that there's no limit.
+            limit.rlim_cur = limit.rlim_max.min(10_240);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit);
+        }
+    }
+}
+
 fn begin(apps: Vec<PathBuf>, apart: bool, kept: bool) -> Answer<()> {
+    more_files();
     let data = data_folder()?;
     let (asked, to, port) = asked_address()?;
     let (end, ended) = mpsc::channel();
@@ -169,6 +183,7 @@ fn begin(apps: Vec<PathBuf>, apart: bool, kept: bool) -> Answer<()> {
     core.run_all(core.registry.all().into_iter().filter(|e| (resume && e.on) || given.iter().any(|g| g.id == e.id)).collect());
     let copying = core.clone();
     thread::spawn(move || copying.watch_backups());
+    core.settle_outside();
     let watching = core.clone();
     let folder = socket.parent().filter(|f| *f != data).map(Path::to_owned);
     thread::spawn(move || watch(&watching, folder.as_deref()));
@@ -197,6 +212,7 @@ fn watch(core: &Arc<Core>, sockets: Option<&Path>) {
     });
     loop {
         thread::sleep(Duration::from_secs(1));
+        core.watch_outside();
         if core.in_use() {
             used = Instant::now();
         } else if used.elapsed() > IDLE {

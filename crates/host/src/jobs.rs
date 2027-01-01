@@ -613,9 +613,24 @@ fn memory_of(group: i32) -> u64 {
     lines.lines().filter_map(|l| l.trim().split_once(char::is_whitespace)).filter(|(g, _)| g.parse() == Ok(group)).filter_map(|(_, rss)| rss.trim().parse::<u64>().ok()).sum::<u64>() * 1024
 }
 
-fn signal(group: i32, signal: i32) {
+pub(crate) fn signal(group: i32, signal: i32) {
     // SAFETY: plain system call. The group has the id of a child that hasn't been waited on, or has its own members.
     unsafe { libc::kill(-group, signal) };
+}
+
+/// Ends a program if it still runs, and whatever it started and left behind.
+pub(crate) fn end(child: &mut Child, group: i32) {
+    if matches!(child.try_wait(), Ok(None)) {
+        signal(group, libc::SIGTERM);
+        let asked = Instant::now();
+        while asked.elapsed() < GRACE && matches!(child.try_wait(), Ok(None)) {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    if has_members(group) {
+        signal(group, libc::SIGKILL);
+    }
+    let _ = child.wait();
 }
 
 /// Whether anyone is left in a group.
@@ -683,19 +698,10 @@ fn carry_out(task: &Task) -> Result<Ended, String> {
             None
         };
         if let Some(over) = over {
-            signal(group, libc::SIGTERM);
-            let asked = Instant::now();
-            while asked.elapsed() < GRACE && matches!(child.try_wait(), Ok(None)) {
-                thread::sleep(Duration::from_millis(20));
-            }
             break over;
         }
     };
-    // What it started and left behind goes too.
-    if has_members(group) {
-        signal(group, libc::SIGKILL);
-    }
-    let _ = child.wait();
+    self::end(&mut child, group);
     Ok(end)
 }
 
