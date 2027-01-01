@@ -51,6 +51,29 @@ The same address works in Cell's marketplace, under **Install from Git**.
   update may need attention, and Cell says that beside the button. From `1.0.0` on the first number does that.
 - **Never move a tag.** Who has that version isn't told.
 
+## When it needs a newer Cell
+
+An app that uses something new in Cell can go out before everyone has that Cell. Its `app.json` says which one it needs:
+
+```json
+"cell": "0.1.15"
+```
+
+That's the oldest Cell that the app runs on, and every later one is fine too. Which one you have is at `version` in the
+`package.json` of your clone of Cell.
+
+- **An older Cell takes the newest version that it can run,** both when it installs the app and when it looks for updates. It
+  says which one is out and which Cell that needs. So whoever has a version that works stays on it.
+- **If there is none,** the app isn't installed, and the message names the Cell that it needs. The same goes for a branch, a tag
+  that someone named, and a repository without version tags, where there is nothing older to take.
+- **Once Cell is updated,** it looks again by itself, unless Settings says not to look.
+- **Write it in the version that needs it,** and leave it in from then on. Nothing else in the file is read before it, so it can
+  be full of what an older Cell never heard of.
+- **It works from Cell 0.1.15 on.** One from before that doesn't know this line either, and refuses the file.
+
+Without it, Cell refuses an app with anything in `app.json` that it doesn't know, and names the line. It never leaves one out and
+goes on: that may be the one that limits what the app reaches, or that asks for something.
+
 ## What an update does
 
 Cell looks for new versions once a day, and shows a button. When someone presses it:
