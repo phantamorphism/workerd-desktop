@@ -1,6 +1,6 @@
 // The marketplace: every source and what it has, or one app with all that it says about itself.
 import * as art from "./art.js";
-import { $, ask, bar, button, check, code, crumb, dialog, empty, facts, folderForm, h, icon, invoke, oneOf, problem, title } from "./dom.js";
+import { $, ask, bar, button, check, code, crumb, dialog, empty, facts, folderForm, h, icon, invoke, large, oneOf, problem, title } from "./dom.js";
 import * as git from "./git.js";
 
 let shelves = [], kind = "all", query = "", notice = null;
@@ -32,13 +32,15 @@ export const called = (a) => a.info?.name ?? a.info?.title ?? a.worker;
 const list = (l) => l.join(", ");
 
 const nameOf = (id) => all().find((y) => y.id === id)?.name ?? id;
-/** How it gets the programs that it needs here. A command can do anything, so that stands apart. */
+/** How it gets the programs and the data that it needs here. A command can do anything, so that stands apart. */
 export function needed(x) {
   const steps = x.needs.map((n) => n.step).filter(Boolean), from = shelves.find((s) => s.items.includes(x));
-  return [facts(...steps.filter((s) => s.how === "download").map((s) => ["Downloads", [`${s.program}, once, from `, code(s.url), `. Cell checks that it's the one that ${x.name} names, and deletes it when no app needs it any more.`]]),
-    ...x.needs.filter((n) => n.why).map((n) => ["Needs", `${n.program}. ${n.why}.`, { class: "ui-bad" }])),
-  ...steps.filter((s) => s.how === "run").map((s) => h("div", { class: "ui-stack runs", "data-gets": s.program },
-    h("div", { class: "ui-notice ui-is-wait" }, icon("warn"), h("span", { class: "ui-grow" }, `It needs ${s.program}. To install that, this runs on your computer. The command comes from ${x.name}${from ? `, in ${from.name}` : ""}, and can do anything that you can. What it installs stays when you remove ${x.name}.`)),
+  const gets = steps.filter((s) => s.how === "download"), sum = (of) => large(gets.reduce((n, s) => n + of(s), 0));
+  return [facts(...gets.map((s) => ["Downloads", [`${s.name}, ${large(s.bytes)}, from `, code(s.url)]]),
+    gets.length > 0 && ["Size", `${sum((s) => s.bytes)} to download, and ${sum((s) => s.unpacked ?? s.bytes)} on this computer. Cell checks that it's what ${x.name} names, and deletes it when no app needs it any more.`],
+    ...x.needs.filter((n) => n.why).map((n) => ["Needs", `${n.name}. ${n.why}.`, { class: "ui-bad" }])),
+  ...steps.filter((s) => s.how === "run").map((s) => h("div", { class: "ui-stack runs", "data-gets": s.name },
+    h("div", { class: "ui-notice ui-is-wait" }, icon("warn"), h("span", { class: "ui-grow" }, `It needs ${s.name}. To install that, this runs on your computer. The command comes from ${x.name}${from ? `, in ${from.name}` : ""}, and can do anything that you can. What it installs stays when you remove ${x.name}.`)),
     h("pre", { class: "ui-code" }, s.command)))];
 }
 /** Whether a command runs to get it ready, which the button then says. */

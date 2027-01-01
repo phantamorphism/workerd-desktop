@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::config::{App, FILE};
-use crate::programs::{self, Found};
+use crate::config::{App, FILE, Way};
+use crate::programs::{self, Found, Kind, Need};
 use crate::build;
 
 /// The folder in a published app that holds its workers and config.
@@ -24,9 +24,9 @@ pub struct Package {
     pub programs: BTreeMap<String, PathBuf>,
 }
 
-/// The file of a program that the app names, if it can be shipped. Its license goes along, from wherever it came.
-fn shipped(app: &App, name: &str, found: Found, dir: &Path, out: &Path) -> Result<PathBuf, String> {
-    let at = |why: String| format!("{FILE}, programs.{name}: {why}");
+/// Where something that the app names is, if it can be shipped. Its license goes along, from wherever it came.
+fn shipped(app: &App, kind: Kind, name: &str, found: Found, dir: &Path, out: &Path) -> Result<PathBuf, String> {
+    let at = |why: String| format!("{FILE}, {}.{name}: {why}", if kind == Kind::File { "files" } else { "programs" });
     let file = match found {
         Found::Here(file) => file,
         Found::Get(programs::Step::Download { .. }) => return Err(at(format!("it isn't on this computer yet, so it can't be shipped. `cell get '{}'` gets it", dir.display()))),
@@ -49,6 +49,16 @@ fn shipped(app: &App, name: &str, found: Found, dir: &Path, out: &Path) -> Resul
     Ok(file)
 }
 
+/// A file, or a folder with all that's in it. What a link leads to goes along.
+fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.is_dir() {
+        fs::create_dir_all(to.parent().expect("in a folder"))?;
+        return fs::copy(from, to).map(drop);
+    }
+    fs::create_dir_all(to)?;
+    fs::read_dir(from)?.try_for_each(|entry| entry.and_then(|e| copy(&e.path(), &to.join(e.file_name()))))
+}
+
 /// Writes the app in `dir` to `out`, ready for `Host::start_published`.
 pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> {
     let mut app = App::load(dir)?;
@@ -69,13 +79,25 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
     }
     build::build(&app, dir, &out.join(BUILD), esbuild, None, None)?;
     build::copy_assets(&app, dir, |name| out.join(BUILD).join("assets").join(name))?;
-    for (name, found) in programs::look(&app, dir)?.into_iter().filter(|(name, _)| app.programs.contains_key(name)).collect::<Vec<_>>() {
-        let file = shipped(&app, &name, found, dir, out)?.to_string_lossy().into_owned();
-        let commands = app.services.values_mut().map(|s| &mut s.command).chain(app.jobs.values_mut().map(|j| &mut j.command));
-        commands.filter(|c| c[0] == name).for_each(|c| c[0].clone_from(&file));
-    }
-    app.programs.clear();
     let mut programs = BTreeMap::new();
+    for Need { kind, name, found, .. } in programs::look(&app, dir)?.into_iter().filter(|n| n.sure) {
+        let file = shipped(&app, kind, &name, found, dir, out)?;
+        if kind == Kind::File {
+            let to = Path::new("files").join(&name);
+            copy(&file, &out.join(&to)).map_err(|e| format!("{}: {e}", file.display()))?;
+            app.files.insert(name, vec![Way { file: Some(to.to_string_lossy().into_owned()), ..Way::default() }]);
+            continue;
+        }
+        let commands = app.services.values_mut().map(|s| &mut s.command).chain(app.jobs.values_mut().map(|j| &mut j.command));
+        commands.filter(|c| c[0] == name).for_each(|c| c[0] = file.to_string_lossy().into_owned());
+        app.programs.remove(&name);
+        let stands = format!("{{program:{name}}}");
+        if app.services.values().flat_map(|s| s.command.iter().chain(s.env.values())).chain(app.jobs.values().flat_map(|j| &j.command)).any(|part| part.contains(&stands)) {
+            let called = format!("program-{name}");
+            programs.insert(called.clone(), file);
+            app.programs.insert(name, vec![Way { file: Some(called), ..Way::default() }]);
+        }
+    }
     for (name, s) in &mut app.services {
         let shipped = format!("service-{name}");
         let file = dir.join(&s.command[0]);

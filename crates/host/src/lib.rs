@@ -821,7 +821,7 @@ impl Inner {
             running.app = Some(Arc::new(app.clone()));
         }
         self.set(&id, Status::Starting);
-        let filled = if from.programs.is_none() { programs::fill(&mut app, &dir) } else { Ok(()) };
+        let filled = programs::fill(&mut app, &dir, from.programs.as_deref());
         let spec = filled.and_then(|()| {
             // Its jobs start from this one.
             self.apps().get_mut(&id).unwrap().app = Some(Arc::new(app.clone()));

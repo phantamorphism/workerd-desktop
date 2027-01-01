@@ -65,6 +65,16 @@
         }
       ]
     },
+    "files": {
+      "description": "Data that those programs read and that isn't in the app's folder, such as a model. It's got in the same ways,\nexcept with a command. `{file:<name>}` in the command of a service or a job is where it is then.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/Way"
+        }
+      }
+    },
     "frames": {
       "description": "Other sites whose pages the app's windows can show in a frame, such as `www.youtube.com`, or `*.example.com` for all\nbelow it. No other site's frame shows there. In a browser every site's does, as on any page.",
       "type": "array",
@@ -128,7 +138,7 @@
       "minimum": 0
     },
     "programs": {
-      "description": "How to get the programs that services and jobs name and that aren't in the app's folder, each with the ways to it.\nCell takes the first that fits the system, shows it, and does nothing before someone agrees.",
+      "description": "How to get the programs that services and jobs need and that aren't in the app's folder, each with the ways to it.\nCell takes the first that fits the system, shows it, and does nothing before someone agrees. A command starts with\nthe name, or has `{program:<name>}` where a script wants to know where it is.",
       "type": "object",
       "additionalProperties": {
         "type": "array",
@@ -986,9 +996,18 @@
       "additionalProperties": false
     },
     "Way": {
-      "description": "One way to get a program: in the app's own folder, as a download, or with a command.",
+      "description": "One way to get a program, or a file for one: in the app's own folder, as a download, or with a command.",
       "type": "object",
       "properties": {
+        "bytes": {
+          "description": "How many bytes the download has. Someone sees that before they agree to it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "download": {
           "description": "The address of one version of it, such as a .tar.gz from its makers' releases. Cell keeps it in a folder of its\nown, and deletes it once no app needs it.",
           "type": [
@@ -997,7 +1016,7 @@
           ]
         },
         "file": {
-          "description": "Where the program is: in the app's folder, or in the archive that `download` names. A download without this is\nthe program itself.",
+          "description": "Where it is: in the app's folder, or in the archive that `download` names. Of a file for a program that can also\nbe a folder, and `.` is all of an archive. A download without this isn't an archive, but the thing itself.",
           "type": [
             "string",
             "null"
@@ -1020,6 +1039,15 @@
             "string",
             "null"
           ]
+        },
+        "unpacked": {
+          "description": "About how many bytes an archive takes on the disk once it's unpacked.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -1078,6 +1106,10 @@
           "additionalProperties": {
             "$ref": "#/$defs/Binding"
           }
+        },
+        "bundled": {
+          "description": "Whether `main` is one file that's ready to run, made by another tool such as Wrangler. Cell then leaves it as it is.",
+          "type": "boolean"
         },
         "compatibilityFlags": {
           "type": "array",

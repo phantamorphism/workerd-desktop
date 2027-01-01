@@ -532,7 +532,7 @@ impl Core {
         let app = App::load(dir)?;
         let tell = |line: &str| self.events.tell("git", json!({ "job": job, "line": line }));
         // First, since a build can write another app.json.
-        get(&app, dir, shown, cancel, &tell)?;
+        get(&app, dir, shown, cancel, &|heard| self.events.tell("git", heard.event(job)))?;
         let steps = app.build_steps(dir);
         for step in &steps {
             tell(step);

@@ -237,14 +237,15 @@ that a disk would mix up; the server listens on no port, and is gone when Cell i
 was told is saved is there after the server was killed; and a backup made while an app writes goes back whole. Tested with
 VersityGW 1.12.0 on Linux, and without a window on a Mac with either chip.
 
-## 26. The programs that an app needs
+## 26. The programs and files that an app needs
 
-An app says how to get a program that it doesn't keep in its folder: a download, a file or a command, for each system.
-Cell shows that, and does it after a yes.
+An app says how to get a program that it doesn't keep in its folder, and data for it: a download, a file or a command, for
+each system. Cell shows that with its size, and does it after a yes.
 
 **Works when** one press on Install brings VersityGW and its first bucket; nothing is fetched or run before a yes, in a
 window, a browser or a terminal; only the download with the right checksum is taken; a no, a failure or Cancel adds no app;
-an update that changes a download or a command asks again; and a download goes with the last app that needs it. Tested
+an update that changes a download or a command asks again; a large download that breaks off goes on, and half of one is
+never used; and a download goes with the last app that needs it. Tested
 on Linux, and without a window on a Mac with either chip. The system that's in the format and not built is Windows.
 
 ## Next

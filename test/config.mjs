@@ -60,6 +60,15 @@ const app = () => ({
   assert.ok(cfg.renameJob(a, "say", "write") && cfg.renameQueue(a, "over", "ended") && !cfg.renameJob(a, "write", ""));
   assert.deepEqual([cfg.tidy(a).jobs, a.workers.api.bindings], [{ write: { command: ["x"], done: "ended" } }, { J: { job: "write" } }]);
 }
+{
+  const way = (x) => [{ file: x }], a = { services: { v: { command: ["tool", "{file:words}"], env: { B: "{program:both}" } } }, jobs: { j: { command: ["./j", "{program:both}"] } }, programs: { tool: way("t"), both: way("b") }, files: { words: way("w") } };
+  cfg.renameProgram(a, a.services.v, "other");
+  assert.deepEqual([Object.keys(a.programs), a.services.v.command[0]], [["other", "both"], "other"]);
+  cfg.dropCommand(a, "services", "v");
+  assert.deepEqual(a, { services: {}, jobs: a.jobs, programs: { both: way("b") } });
+  cfg.dropCommand(a, "jobs", "j");
+  assert.deepEqual(a, { services: {}, jobs: {} });
+}
 assert.deepEqual(cfg.tidy({ workers: { w: { main: "", assets: { directory: "x", notFoundHandling: "none" } }, v: { main: "v.js", assets: undefined } } }), { workers: { w: { assets: { directory: "x" } }, v: { main: "v.js" } } });
 for (const v of ["plain", "", "8080", "true", "{x", '"quoted"', "-", 8080, true, null, { a: [1, "b"] }, ["x"]]) {
   assert.deepEqual(cfg.readValue(cfg.showValue(v)), v, `the value ${JSON.stringify(v)} should survive the form`);

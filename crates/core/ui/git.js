@@ -1,7 +1,7 @@
 // Apps from Git: installing one by its address, and new versions of those that are here. What takes a while goes
 // on in a dialog that says how far it is.
 import * as art from "./art.js";
-import { button, field, h, icon, invoke, listen } from "./dom.js";
+import { button, field, h, icon, invoke, large, listen } from "./dom.js";
 import { bringing, isExtension, reach, runs } from "./market.js";
 
 /** A name for what's under way, to go on with it or to cancel it. */
@@ -37,17 +37,23 @@ const bad = (text) => {
   return h("div", { class: "ui-stack", role: "alert" }, h("p", { class: "ui-bad" }, first), more && h("pre", { class: "ui-code" }, more));
 };
 
-/** Where the lines go that a job prints. */
+/** Where the lines go that a job prints, and how far a download is. */
 let hears = null;
-await listen("git", ({ payload: { job, line } }) => { if (hears?.job === job) hears.say(line); });
+await listen("git", ({ payload: { job, line, done, total } }) => { if (hears?.job === job) total ? hears.part(done, total) : hears.say(line); });
 
 /** Something that takes a while. `run` gets its name, and what it throws shows here. */
 async function wait({ title, say, job = newJob(), run, then }) {
   const log = h("ui-log", { class: "ui-mono steps", style: { "--ui-gap": "2px" }, label: "What it prints", hidden: true });
   const stop = button("Cancel", () => { stop.disabled = true; drop(job); });
   // The Escape key would only hide it.
-  const form = show(title, { class: "waits", no: false }, say && h("p", {}, say), h("progress", { "aria-label": title }), log, h("footer", {}, stop));
-  hears = { job, say: (line) => {
+  const far = h("progress", { "aria-label": title }), count = h("p", { class: "ui-soft far", hidden: true });
+  const form = show(title, { class: "waits", no: false }, say && h("p", {}, say), far, count, log, h("footer", {}, stop));
+  hears = { job, part: (done, total) => {
+    [far.max, far.value, count.hidden] = [total, done, false];
+    count.textContent = `${large(done)} of ${large(total)}`;
+  }, say: (line) => {
+    far.removeAttribute("value");
+    count.hidden = true;
     log.hidden = false;
     log.append(h("div", {}, line));
     if (log.childElementCount > 500) log.firstElementChild.remove();
@@ -150,13 +156,13 @@ const install = (x, job, does, more) => wait({
   then: async ({ id, with: came, failed }) => { close(); await does.came(id, x, came, failed); },
 });
 
-/** Gets the programs that an app in a folder needs, as someone saw and agreed to. Gives back whether they're here now. */
+/** Gets the programs and the data that an app in a folder needs, as someone saw and agreed to. Gives back whether they're here now. */
 export async function gets(x) {
   const sure = x.needs.filter((n) => n.sure);
   let here = !sure.length;
   if (!here) {
     await wait({
-      title: `Getting ${sure.map((n) => n.program).join(" and ")}`, say: `${x.name} needs it.`,
+      title: `Getting ${sure.map((n) => n.name).join(" and ")}`, say: `${x.name} needs ${sure.length > 1 ? "them" : "it"}.`,
       run: (job) => invoke("get_programs", { job, dir: x.dir, agreed: sure.map((n) => n.step).filter(Boolean) }),
       then: () => { here = true; close(); },
     });

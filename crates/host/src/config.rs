@@ -46,10 +46,15 @@ pub struct App {
     /// Native programs that run once for each call, such as one that makes a transcript.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub jobs: BTreeMap<String, Job>,
-    /// How to get the programs that services and jobs name and that aren't in the app's folder, each with the ways to it.
-    /// Cell takes the first that fits the system, shows it, and does nothing before someone agrees.
+    /// How to get the programs that services and jobs need and that aren't in the app's folder, each with the ways to it.
+    /// Cell takes the first that fits the system, shows it, and does nothing before someone agrees. A command starts with
+    /// the name, or has `{program:<name>}` where a script wants to know where it is.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub programs: BTreeMap<String, Vec<Way>>,
+    /// Data that those programs read and that isn't in the app's folder, such as a model. It's got in the same ways,
+    /// except with a command. `{file:<name>}` in the command of a service or a job is where it is then.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, Vec<Way>>,
     /// Messages that wait on disk until a worker has dealt with them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub queues: BTreeMap<String, Queue>,
@@ -270,6 +275,9 @@ pub struct Worker {
     /// The script. A worker with `assets` can do without one: then it only serves those files.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub main: String,
+    /// Whether `main` is one file that's ready to run, made by another tool such as Wrangler. Cell then leaves it as it is.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub bundled: bool,
     /// A folder of files to serve, such as pages with their scripts, pictures and fonts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<Assets>,
@@ -527,15 +535,15 @@ pub struct Window {
     pub open: bool,
 }
 
-/// One way to get a program: in the app's own folder, as a download, or with a command.
+/// One way to get a program, or a file for one: in the app's own folder, as a download, or with a command.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Way {
     /// The systems that it's for. Without this, it's for all of them.
     #[serde(default, skip_serializing_if = "On::is_any")]
     pub on: On,
-    /// Where the program is: in the app's folder, or in the archive that `download` names. A download without this is
-    /// the program itself.
+    /// Where it is: in the app's folder, or in the archive that `download` names. Of a file for a program that can also
+    /// be a folder, and `.` is all of an archive. A download without this isn't an archive, but the thing itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// The address of one version of it, such as a .tar.gz from its makers' releases. Cell keeps it in a folder of its
@@ -545,6 +553,12 @@ pub struct Way {
     /// The SHA-256 of that download, in hex. Anything else that comes is thrown away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// How many bytes the download has. Someone sees that before they agree to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    /// About how many bytes an archive takes on the disk once it's unpacked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpacked: Option<u64>,
     /// A command that installs it, such as `brew install ffmpeg`, for `sh` in the app's folder. What it installs stays
     /// when the app goes. It can't ask for a password, and sudo isn't allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -617,7 +631,7 @@ impl System {
 
 impl Way {
     /// What's wrong with it, and in which field.
-    fn wrong(&self) -> Option<(&'static str, String)> {
+    fn wrong(&self, data: bool) -> Option<(&'static str, String)> {
         let said = |field, why: &str| Some((field, why.to_owned()));
         if self.on == On::Some(Vec::new()) {
             return said(".on", "name a system, or leave this out for all of them");
@@ -625,7 +639,11 @@ impl Way {
         if self.download.is_some() && self.run.is_some() || (self.download.is_none() && self.run.is_none() && self.file.is_none()) {
             return said("", "give one of file, download and run");
         }
-        if self.file.as_ref().is_some_and(|f| f.is_empty() || Path::new(f).components().any(|c| !matches!(c, Component::Normal(_)))) {
+        if data && self.run.is_some() {
+            return said(".run", "a command installs a program. Name a file or a download");
+        }
+        let all = data && self.download.is_some() && self.file.as_deref() == Some(".");
+        if !all && self.file.as_ref().is_some_and(|f| f.is_empty() || Path::new(f).components().any(|c| !matches!(c, Component::Normal(_)))) {
             return said(".file", "name a file in the app's folder or in the download, like bin/tool");
         }
         if self.sha256.is_some() != self.download.is_some() {
@@ -633,6 +651,12 @@ impl Way {
         }
         if self.sha256.as_ref().is_some_and(|s| s.len() != 64 || !s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))) {
             return said(".sha256", "give the 64 digits of a SHA-256, in lower case");
+        }
+        if self.bytes.is_some() != self.download.is_some() || self.bytes == Some(0) {
+            return said(".bytes", "say how many bytes the download has. Nothing else needs it");
+        }
+        if self.unpacked.is_some() != (self.download.is_some() && self.file.is_some()) {
+            return said(".unpacked", "say how many bytes an archive, which is a download with a file in it, takes once it's unpacked. Nothing else needs it");
         }
         // Without encryption only from this computer itself, as a test does.
         if self.download.as_ref().is_some_and(|d| !(d.starts_with("https://") || d.starts_with("http://127.0.0.1:")) || !d.chars().all(|c| c.is_ascii_graphic())) {
@@ -758,6 +782,13 @@ impl App {
 
     pub fn uses_windows(&self) -> bool {
         self.workers.values().any(|w| w.bindings.values().any(|b| matches!(b, Binding::Windows(_))))
+    }
+
+    /// Whether a worker gets Node's modules.
+    pub(crate) fn has_node(&self, w: &Worker) -> bool {
+        let says = |flag: &str| w.compatibility_flags.iter().any(|f| f == flag);
+        // workerd has them without a flag from this date on.
+        says("nodejs_compat") || says("nodejs_compat_v2") || (self.compatibility_date.as_str() >= "2026-08-04" && !says("no_nodejs_compat"))
     }
 
     /// Whether it can run code that isn't in its folder.
@@ -963,19 +994,27 @@ impl App {
                 }
             }
         }
-        for (name, ways) in &self.programs {
-            let at = format!("programs.{name}");
-            if name.is_empty() || name.starts_with(['-', '.']) || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c)) {
-                return err(at, "give the program's name as a command has it, like ffmpeg".into());
+        let parts = || self.services.values().flat_map(|s| s.command.iter().chain(s.env.values())).chain(self.jobs.values().flat_map(|j| &j.command));
+        for (field, ways, data) in [("programs", &self.programs, false), ("files", &self.files, true)] {
+            let stands = if data { "{file:" } else { "{program:" };
+            let named: Vec<&str> = parts().flat_map(|part| part.split(stands).skip(1)).filter_map(|rest| rest.split_once('}')).map(|(name, _)| name).collect();
+            if let Some(name) = named.iter().find(|name| !ways.contains_key(**name)) {
+                return err(field.into(), format!("a command has {stands}{name}}}, and this doesn't say how to get it"));
             }
-            if !self.commands().iter().any(|c| c.first() == Some(name)) {
-                return err(at, "no service or job has a command that starts with this".into());
-            }
-            if ways.is_empty() {
-                return err(at, "give at least one way to get it".into());
-            }
-            if let Some((i, (field, why))) = ways.iter().enumerate().find_map(|(i, way)| Some((i, way.wrong()?))) {
-                return err(format!("{at}[{i}]{field}"), why);
+            for (name, ways) in ways {
+                let at = format!("{field}.{name}");
+                if name.is_empty() || name.starts_with(['-', '.']) || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c)) {
+                    return err(at, "use letters, digits, and - _ . + in the name, like ffmpeg or model.onnx".into());
+                }
+                if !named.contains(&name.as_str()) && (data || !self.commands().iter().any(|c| c.first() == Some(name))) {
+                    return err(at, format!("no service or job has {}{stands}{name}}} in its command", if data { "" } else { "a command that starts with this, or " }));
+                }
+                if ways.is_empty() {
+                    return err(at, "give at least one way to get it".into());
+                }
+                if let Some((i, (field, why))) = ways.iter().enumerate().find_map(|(i, way)| Some((i, way.wrong(data)?))) {
+                    return err(format!("{at}[{i}]{field}"), why);
+                }
             }
         }
         if let Some(folder) = self.public.iter().find(|f| !is_folder(f)) {
@@ -1139,7 +1178,7 @@ impl App {
             }
         }
         if w.main.is_empty() {
-            let uses = [("objects", w.objects.is_empty()), ("bindings", w.bindings.is_empty()), ("schedules", w.schedules.is_empty())];
+            let uses = [("bundled", !w.bundled), ("objects", w.objects.is_empty()), ("bindings", w.bindings.is_empty()), ("schedules", w.schedules.is_empty())];
             if w.assets.is_none() {
                 return err(format!("{at}.main"), "name the worker's script".into());
             }

@@ -24,6 +24,7 @@
 
 mod secret;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -32,6 +33,7 @@ use std::sync::Arc;
 
 use cell_core::client::Client;
 
+use cell_core::programs::Heard;
 use cell_core::{Answer, Hello, already, data_folder, programs, serve};
 use cell_host::App;
 use cell_host::programs::Step;
@@ -62,6 +64,28 @@ fn open(apps: Vec<PathBuf>) -> Answer<()> {
     status()
 }
 
+/// Says in the terminal what someone hears who waits, and how far a download is at each tenth of it.
+#[derive(Default)]
+struct Far(u64);
+
+impl Far {
+    fn hear(&mut self, heard: Heard) {
+        match heard {
+            Heard::Line(line) => {
+                self.0 = 0;
+                eprintln!("  {}", plain(line));
+            }
+            Heard::Part { done, total } => {
+                let tenth = done * 10 / total.max(1);
+                if tenth > self.0 {
+                    self.0 = tenth;
+                    eprintln!("  {} of {}", cell_host::programs::size(done), cell_host::programs::size(total));
+                }
+            }
+        }
+    }
+}
+
 /// The core, and a name for what it does for this command. What it prints on the way shows here, and Ctrl-C
 /// cancels it there too.
 fn with_job() -> Answer<(Client, String)> {
@@ -69,8 +93,13 @@ fn with_job() -> Answer<(Client, String)> {
     let job = cell_host::random_hex()?;
     let (happens, mine) = (core.watch()?, job.clone());
     std::thread::spawn(move || {
+        let mut far = Far::default();
         for event in happens.filter(|e| e.event == "git" && e.payload["job"] == mine.as_str()) {
-            eprintln!("  {}", plain(event.payload["line"].as_str().unwrap_or_default()));
+            match (event.payload["line"].as_str(), event.payload["done"].as_u64(), event.payload["total"].as_u64()) {
+                (Some(line), ..) => far.hear(Heard::Line(line)),
+                (_, Some(done), Some(total)) => far.hear(Heard::Part { done, total }),
+                _ => {}
+            }
         }
     });
     let (to, mine) = (core.clone(), job.clone());
@@ -129,7 +158,8 @@ fn get(named: &str, yes: bool) -> Answer<()> {
     let cancel = Arc::new(Cancel::default());
     let signal = cancel.clone();
     serve::on_signal(move || signal.cancel());
-    programs::get(&app, &dir, &steps, &cancel, &|line| eprintln!("  {}", plain(line)))?;
+    let far = RefCell::new(Far::default());
+    programs::get(&app, &dir, &steps, &cancel, &|heard| far.borrow_mut().hear(heard))?;
     println!("{} has all that it needs now.", plain(&app.name));
     Ok(())
 }

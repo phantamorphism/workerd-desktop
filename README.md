@@ -234,7 +234,9 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
 ```
 
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
-  `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports, which can have
+  `import page from "./page.html"` work. Packages get Node's modules, as `events` or as `node:events`, with the flag
+  `nodejs_compat` or a `compatibilityDate` from 2026-08-04 on. If another tool has made one file of it already, such as
+  `wrangler deploy --dry-run --outdir dist`, `"bundled": true` runs that as it is. `objects` lists the Durable Object classes a worker exports, which can have
   [containers](#containers), and `assets` a [folder of files](#a-folder-of-files) that it serves.
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `key`, `job`, `bucket`, `queue`,
   `topic`, `secret`, `assets`, `loader`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
@@ -726,33 +728,48 @@ Such a program doesn't know that it runs for an app. So its service says where t
 - **It ends with the app,** whatever happens to Cell, and what it started ends too. When it ends by itself, the app
   starts again.
 
-### The programs that an app needs
+### The programs and files that an app needs
 
-A service or a job can name a program that isn't in the app's folder. `programs` says how to get it, for each system:
+A service or a job can need a program that isn't in the app's folder, and data for it, such as a model. `programs` and
+`files` say how to get each, for each system:
 
 ```json
+"jobs": {
+  "listen": { "command": ["./listen.sh", "{program:ffmpeg}", "{file:model}"] }
+},
 "programs": {
-  "some-server": [
-    { "on": "mac-arm64", "download": "https://example.com/some-server-1.2.0-mac-arm64.tar.gz", "sha256": "...", "file": "some-server-1.2.0/some-server" },
-    { "on": "linux-x64", "file": "bin/linux-x64/some-server" },
-    { "on": ["mac-x64", "linux"], "run": "brew install some-server" }
+  "ffmpeg": [
+    { "on": "mac-arm64", "download": "https://example.com/ffmpeg-8.0-mac-arm64.tar.gz", "sha256": "...", "bytes": 24000000, "unpacked": 79000000, "file": "ffmpeg-8.0/ffmpeg" },
+    { "on": "linux-x64", "file": "bin/linux-x64/ffmpeg" },
+    { "on": ["mac-x64", "linux"], "run": "brew install ffmpeg" }
   ]
+},
+"files": {
+  "model": [{ "download": "https://example.com/model-2.onnx", "sha256": "...", "bytes": 560000000 }]
 }
 ```
 
-- **Nothing happens before you agree.** Cell shows the address or the exact command where it shows what the app can do,
-  and when you say no, nothing was fetched or run. In a terminal `cell get <app or folder>` asks the same, and `--yes`
-  is the answer where nobody can give one. An update from Git that changes any of it asks again.
+- **A command finds them by name.** One that starts with a name from `programs` runs that program. Anywhere else in a
+  command, and in a service's `env`, `{program:<name>}` and `{file:<name>}` become the whole path of the thing.
+- **Nothing happens before you agree.** Cell shows the address and the size, or the exact command, where it shows what
+  the app can do, and when you say no, nothing was fetched or run. In a terminal `cell get <app or folder>` asks the same,
+  and `--yes` is the answer where nobody can give one. An update from Git that changes any of it asks again.
 - **The first way that fits is the one,** so put the best first. `on` is `mac`, `linux` or `windows`, with `-arm64` or
   `-x64` for one chip, or a list. Without it, it's for every system. Cell doesn't run on Windows yet.
-- **`download`** is one version of the program, in a `.tar.gz` or the like with `file` in it, or the program itself. Cell
-  takes it only if its `sha256` is right, and keeps it once for all the apps that name it, with the license that came
-  along. It's deleted with the last app that needs it. It isn't in the backups.
-- **`file`** alone is a program in the app's own folder. Each system needs one, and Git keeps every version of it, so this
-  is for small ones. Put its license beside it.
-- **`run`** is a command, for `sh` in the app's folder. It counts as done when the program is there. Cell looks where
-  Homebrew puts programs too, and when Homebrew isn't there, it says so or takes the next way. A command can't use
-  `sudo` or ask for a password: then it fails, and you see what it printed. What it installed stays when the app goes.
+- **`download`** is one version of it, and `bytes` is how large that is. With `file` it's an archive, such as a `.tar.gz`,
+  and `file` is the program in it. Then `unpacked` is about what all of it takes on the disk. Of an archive for `files`,
+  `file` can be a folder, and `.` is all of it. Without `file`, the download is the thing itself, and gets its name from
+  app.json, such as `model.onnx`.
+- **Cell takes a download only if its `sha256` is right,** and keeps it once for all the apps that name it, with the license
+  that came along. It's deleted with the last app that needs it. Backups don't have it, since Cell can get it again.
+- **One that breaks off goes on from where it was,** by itself at first and then when you try again within a day. Half of
+  one is never used. Cancel deletes what came so far, and one that doesn't fit on the disk isn't begun.
+- **`file`** alone is in the app's own folder. Git keeps every version of it, so this is for small ones. Put its
+  license beside it.
+- **`run`** is a command that installs a program, for `sh` in the app's folder. It counts as done when the program is there.
+  Cell looks where Homebrew puts programs too, and when Homebrew isn't there, it says so or takes the next way. A command
+  can't use `sudo` or ask for a password: then it fails, and you see what it printed. What it installed stays when the
+  app goes.
 - **When something goes wrong,** the app isn't added, and an update leaves the old version as it was. What a command did
   before it failed can stay.
 - **On a Mac** what Cell downloads, and what Git fetches, isn't held back as a browser's download is. Programs for Apple

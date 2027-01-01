@@ -7,7 +7,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::config::{Access, Added, App, Assets, Binding, Bucket, Gives, Network};
+use crate::config::{Access, Added, App, Assets, Binding, Bucket, Gives, Network, Worker};
 use crate::engine::{self, Gate};
 
 /// Where the environment carries a secret to workerd.
@@ -40,21 +40,53 @@ fn list(items: impl IntoIterator<Item = String>) -> String {
     format!("[{}]", items.into_iter().collect::<Vec<_>>().join(", "))
 }
 
-/// Bundles one worker with esbuild: TypeScript, npm packages, and text files as strings. Gives back
-/// the names that it exports. With `within`, every file in it has to be in that folder: what someone else wrote
-/// could name a file of yours, and carry it off in the bundle.
-pub(crate) fn bundle(esbuild: &Path, dir: &Path, main: &str, out: &Path, within: Option<&Path>) -> Result<Vec<String>, String> {
-    let entry = dir.join(main);
-    if !entry.is_file() {
-        return Err(format!("{main}: there is no such file in {}", dir.display()));
+/// Node's own modules, which workerd has too. A package can name them without `node:`.
+const NODE: &str = "assert assert/strict async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns dns/promises \
+    domain events fs fs/promises http http2 https inspector inspector/promises module net os path path/posix path/win32 perf_hooks process punycode \
+    querystring readline readline/promises repl stream stream/consumers stream/promises stream/web string_decoder sys timers timers/promises tls \
+    trace_events tty url util util/types v8 vm wasi worker_threads zlib";
+
+fn is_node(name: &str) -> bool {
+    name.starts_with("node:") || NODE.split_whitespace().any(|n| n == name)
+}
+
+/// What a script needs so that the packages in it that say `require("events")` get Node's modules. They do in Node and on
+/// Cloudflare. It goes before the first line, so that every line keeps its number.
+const REQUIRE: &str = "import { createRequire as __cell_require } from \"node:module\"; const require = __cell_require(\"file:///\"); ";
+
+/// What's in a script, as esbuild tells it.
+struct Made {
+    exports: Vec<String>,
+    /// What it still asks workerd for.
+    imports: Vec<String>,
+    /// Whether any of that is one of Node's modules, by `require`.
+    requires_node: bool,
+    /// Every file in it, from the app's folder.
+    inputs: Vec<String>,
+}
+
+impl Made {
+    fn read(meta: &Path) -> Option<Self> {
+        let told: Value = serde_json::from_slice(&fs::read(meta).ok()?).ok()?;
+        let _ = fs::remove_file(meta);
+        let output = told["outputs"].as_object()?.values().next()?;
+        let imports: Vec<_> = output["imports"].as_array()?.iter().filter(|i| i["external"] == true).collect();
+        let path = |i: &Value| i["path"].as_str().unwrap_or_default().to_owned();
+        Some(Self {
+            exports: output["exports"].as_array()?.iter().filter_map(|e| e.as_str().map(str::to_owned)).collect(),
+            requires_node: imports.iter().any(|i| i["kind"] == "require-call" && is_node(&path(i))),
+            imports: imports.into_iter().map(path).collect(),
+            inputs: told["inputs"].as_object()?.keys().cloned().collect(),
+        })
     }
+}
+
+fn esbuild(program: &Path, dir: &Path, entry: &Path, out: &Path, more: &[String]) -> Result<Made, String> {
     let meta = out.with_extension("json");
-    let run = Command::new(esbuild)
-        .arg(&entry)
-        .args(["--bundle", "--format=esm", "--target=esnext", "--platform=neutral", "--log-level=warning", "--color=false"])
-        .args(["--conditions=workerd,worker,browser", "--main-fields=module,main"])
-        .args(["--external:cloudflare:*", "--external:node:*"])
-        .args(["html", "txt", "css", "md", "sql", "svg"].map(|ext| format!("--loader:.{ext}=text")))
+    let run = Command::new(program)
+        .arg(entry)
+        .args(["--format=esm", "--target=esnext", "--platform=neutral", "--log-level=warning", "--log-limit=0", "--color=false"])
+        .args(more)
         .arg(format!("--outfile={}", out.display()))
         .arg(format!("--metafile={}", meta.display()))
         .current_dir(dir)
@@ -63,29 +95,68 @@ pub(crate) fn bundle(esbuild: &Path, dir: &Path, main: &str, out: &Path, within:
     if !run.status.success() {
         return Err(String::from_utf8_lossy(&run.stderr).trim().to_owned());
     }
-    let told: Option<Value> = fs::read(&meta).ok().and_then(|m| serde_json::from_slice(&m).ok());
-    let _ = fs::remove_file(&meta);
-    let read = |meta: &Value| -> Option<Vec<String>> {
-        let output = meta["outputs"].as_object()?.values().next()?;
-        Some(output["exports"].as_array()?.iter().filter_map(|e| e.as_str().map(str::to_owned)).collect())
-    };
-    let told = told.ok_or("esbuild didn't say what it made")?;
-    if let Some(within) = within {
-        // A package's file that's left out in a browser has nothing in it.
-        let used = told["inputs"].as_object().into_iter().flatten().map(|(file, _)| file).filter(|f| !f.starts_with("(disabled):"));
-        if let Some(other) = used.into_iter().find(|f| !dir.join(f).canonicalize().is_ok_and(|f| f.starts_with(within))) {
-            // What was made has that file in it.
-            let _ = fs::remove_file(out);
-            return Err(format!("{main}: it takes in {other}, which isn't in the app's own repository"));
-        }
+    Made::read(&meta).ok_or_else(|| "esbuild didn't say what it made".into())
+}
+
+/// Bundles one worker with esbuild: TypeScript, npm packages, and text files as strings. Gives back
+/// the names that it exports. With `within`, every file in it has to be in that folder: what someone else wrote
+/// could name a file of yours, and carry it off in the bundle.
+pub(crate) fn bundle(program: &Path, app: &App, w: &Worker, dir: &Path, out: &Path, within: Option<&Path>) -> Result<Vec<String>, String> {
+    let (main, entry) = (&w.main, dir.join(&w.main));
+    if !entry.is_file() {
+        return Err(format!("{main}: there is no such file in {}", dir.display()));
     }
-    read(&told).ok_or_else(|| "esbuild didn't say what it made".into())
+    let inside = |file: &str| within.is_none_or(|within| dir.join(file).canonicalize().is_ok_and(|f| f.starts_with(within)));
+    let outside = |file: &str| format!("{main}: it takes in {file}, which isn't in the app's own repository");
+    if w.bundled {
+        if !inside(main) {
+            return Err(outside(main));
+        }
+        // Only to read what's in it: what runs is the file itself.
+        let made = esbuild(program, dir, &entry, out, &[])?;
+        if let Some(other) = made.imports.iter().find(|i| !is_node(i) && !i.starts_with("cloudflare:")) {
+            return Err(format!("{main}: it's said to be bundled, and it still imports {other}"));
+        }
+        return fs::copy(&entry, out).map(|_| made.exports).map_err(|e| format!("{}: {e}", out.display()));
+    }
+    let mut more: Vec<String> = ["--bundle", "--conditions=workerd,worker,browser", "--main-fields=module,main", "--external:cloudflare:*", "--external:node:*"].map(str::to_owned).into();
+    more.extend(["html", "txt", "css", "md", "sql", "svg"].map(|ext| format!("--loader:.{ext}=text")));
+    let has_node = app.has_node(w);
+    let made = esbuild(program, dir, &entry, out, &more).or_else(|e| {
+        // A package from npm with the name of one of Node's modules is found before this, and stays.
+        let mut missing: Vec<_> = e.lines().filter_map(|l| l.split_once("Could not resolve \"")?.1.split_once('"')).map(|(name, _)| name).filter(|n| is_node(n)).collect();
+        missing.sort_unstable();
+        missing.dedup();
+        if missing.is_empty() {
+            return Err(e);
+        }
+        if !has_node {
+            let what = format!("{main}: {} {} Node's. Add \"nodejs_compat\" to this worker's compatibilityFlags to have that", missing.join(", "), if missing.len() == 1 { "is" } else { "are" });
+            // esbuild's own words on these are about its options.
+            let others = e.split("\n\n\u{2718} ").any(|one| !one.contains("is built into node"));
+            return Err(if others { format!("{what}\n\n{e}") } else { what });
+        }
+        more.extend(missing.iter().map(|name| format!("--external:{name}")));
+        esbuild(program, dir, &entry, out, &more)
+    })?;
+    // A package's file that's left out in a browser has nothing in it.
+    if let Some(other) = made.inputs.iter().find(|f| !f.starts_with("(disabled):") && !inside(f)) {
+        // What was made has that file in it.
+        let _ = fs::remove_file(out);
+        return Err(outside(other));
+    }
+    if has_node && made.requires_node {
+        let io = |e: std::io::Error| format!("{}: {e}", out.display());
+        let script = fs::read_to_string(out).map_err(io)?;
+        fs::write(out, format!("{REQUIRE}{script}")).map_err(io)?;
+    }
+    Ok(made.exports)
 }
 
 /// Bundles one of an app's workers, and checks that it exports its Durable Object classes.
 pub(crate) fn worker(app: &App, dir: &Path, name: &str, out: &Path, esbuild: &Path, within: Option<&Path>) -> Result<(), String> {
     let w = &app.workers[name];
-    let exports = bundle(esbuild, dir, &w.main, out, within)?;
+    let exports = bundle(esbuild, app, w, dir, out, within)?;
     match w.objects.keys().find(|class| !exports.contains(class)) {
         Some(class) => Err(format!("{}, workers.{name}.objects.{class}: {} doesn't export this class", crate::config::FILE, w.main)),
         None => Ok(()),
