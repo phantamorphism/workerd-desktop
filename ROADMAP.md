@@ -166,6 +166,16 @@ killed at any moment of a restore and the app has the one or the other whole, wh
 another Cell with the same place can take an app over. In a bucket all of that holds when the server fails now and
 then, and the bucket's key is only in the keychain. Tried with two servers that speak S3, not with Amazon or Cloudflare.
 
+## 18. An app on the internet
+
+Someone shares an app through a tunnel of theirs at Tailscale or Cloudflare, and makes a pass for each agent or browser
+that may use it.
+
+**Works when** a call with a pass reaches that app with its streams and WebSockets, and one without reaches nothing; no
+name, address or header in a call leads to Cell itself or another app; ending a pass or the sharing closes what was open;
+and no tunnel is left after `cell stop`, a crash, or a kill of any of the programs. Tested with stand-ins for the two
+tunnels' programs. It hasn't been tried with a real one.
+
 ## Next
 
 - **A page for backups** in the settings.

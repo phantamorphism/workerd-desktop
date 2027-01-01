@@ -144,6 +144,8 @@ pub struct Links {
     follows: Vec<String>,
     /// Whether it has a picture of its own.
     icon: bool,
+    /// The paths that others can reach once it's shared. Nothing when it doesn't say.
+    outside: Option<Vec<String>>,
 }
 
 /// A kind of binding that an extension adds, as the list of kinds shows it.
@@ -163,7 +165,7 @@ impl Links {
         let kinds = app.kinds.iter().map(|(id, k)| NewKind { from: format!("{}/{id}", app.id), name: k.name.clone(), about: k.about.clone(), gives: k.gives }).collect();
         let topics = app.shares().map(str::to_owned).collect();
         let follows = app.follows().into_iter().map(|(id, topic)| format!("{id}/{topic}")).collect();
-        Self { topics, follows, uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
+        Self { topics, follows, uses, kinds, shares, icon: app.icon.is_some(), outside: app.outside, accepts: app.accepts, extends: app.extends }
     }
 }
 

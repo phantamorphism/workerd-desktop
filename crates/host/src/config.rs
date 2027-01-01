@@ -56,6 +56,10 @@ pub struct App {
     /// pictures need this.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub public: Vec<String>,
+    /// What others can reach when someone shares this app on the internet: paths, each with all that's below it, like
+    /// `/mcp`. Everything if left out, and nothing if it's empty. Whoever calls needs a pass either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<Vec<String>>,
     /// The points where extensions can add something to this app.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepts: Vec<String>,
@@ -508,6 +512,12 @@ impl App {
         Ok(app)
     }
 
+    /// Whether someone with a pass can reach this path from the internet.
+    pub fn is_outside(&self, path: &str) -> bool {
+        let below = |all: &String| path.strip_prefix(all.as_str()).is_some_and(|rest| all.ends_with('/') || rest.is_empty() || rest.starts_with('/'));
+        self.outside.as_ref().is_none_or(|paths| paths.iter().any(below))
+    }
+
     /// The worker that answers the app's windows.
     pub fn entry(&self) -> &str {
         self.entry.as_ref().or_else(|| self.workers.keys().next()).map_or("", String::as_str)
@@ -690,6 +700,12 @@ impl App {
         }
         if let Some(folder) = self.public.iter().find(|f| !is_folder(f)) {
             return err("public".into(), format!("give a folder of the app, like /files/, not \"{folder}\""));
+        }
+        for (i, path) in self.outside.iter().flatten().enumerate() {
+            let plain = path.bytes().all(|b| b.is_ascii_graphic() && !b"?#%*\\".contains(&b)) && !path.split('/').any(|p| p == "." || p == "..");
+            if !is_path(path) || !plain {
+                return err(format!("outside[{i}]"), "give a path like /mcp. What's below it counts too".into());
+            }
         }
         if let Some(point) = self.accepts.iter().find(|p| !is_name(p)) {
             return err("accepts".into(), format!("use letters, digits, - and _ in a point's name, not \"{point}\""));
@@ -963,6 +979,9 @@ mod tests {
             (r#"{"jobs":{"make":{"command":[]}}}"#, "app.json, jobs.make.command: name the program"),
             (r#"{"jobs":{"make":{"command":["x"],"timeout":0}}}"#, "app.json, jobs.make.timeout: give a number from 1"),
             (r#"{"jobs":{"make":{"command":["x"],"done":"due"}}}"#, "app.json, jobs.make.done: there is no queue \"due\""),
+            (r#"{"outside":["/mcp","v1"]}"#, "app.json, outside[1]: give a path like /mcp"),
+            (r#"{"outside":["/v1/*"]}"#, "app.json, outside[0]: give a path"),
+            (r#"{"outside":["/v1/../chat"]}"#, "app.json, outside[0]: give a path"),
             (r#"{"queues":{"Due":{}}}"#, "app.json, queues.Due: use lower-case"),
             (r#"{"queues":{"due":{"consumer":"api"}}}"#, "app.json, queues.due.consumer: there is no worker"),
             (r#"{"queues":{"due":{"consumer":"web","deadLetterQueue":"lost"}}}"#, "app.json, queues.due.deadLetterQueue: there is no queue \"lost\""),
@@ -1010,5 +1029,15 @@ mod tests {
         let app = with(r#"{"entry":"web","workers":{"api":{"main":"b.js","bindings":{"N":{"object":"web.Notes"}}}}}"#).unwrap();
         assert_eq!(app.object("api", "web.Notes"), Some(("web", "Notes")));
         assert_eq!(app.object("api", "Notes"), None);
+    }
+
+    #[test]
+    fn a_path_from_outside_has_to_be_listed() {
+        let listed = with(r#"{"outside":["/mcp","/v1/","/files"]}"#).unwrap();
+        for (path, yes) in [("/mcp", true), ("/mcp/x", true), ("/mcpx", false), ("/", false), ("/v1", false), ("/v1/a", true), ("/files", true), ("/start", false), ("/MCP", false)] {
+            assert_eq!(listed.is_outside(path), yes, "{path}");
+        }
+        assert!(with("{}").unwrap().is_outside("/anything") && with(r#"{"outside":["/"]}"#).unwrap().is_outside("/a"));
+        assert!(!with(r#"{"outside":[]}"#).unwrap().is_outside("/"));
     }
 }

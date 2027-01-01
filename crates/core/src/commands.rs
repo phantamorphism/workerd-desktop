@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::apps::{self, Listed};
 use crate::backup::{Backup, Given};
+use crate::outside::Way;
 use crate::settings::{self, Settings};
 use crate::{Answer, Core, login, logs, market, replace, template};
 
@@ -102,6 +103,7 @@ impl Core {
             "create" => with!(args, |dir: PathBuf, name: String| say(registry.add(&template::write(&dir, &name)?)?)),
             // Its folder and its data stay.
             "forget" => with!(args, |id: String| {
+                self.forget_outside(&id)?;
                 self.host().stop(&id);
                 say(registry.change(|all| { all.retain(|e| e.id != id); Ok(()) })?)
             }),
@@ -194,6 +196,14 @@ impl Core {
                 Folder::Logs => store.logs(),
                 Folder::Log(id) => logs::file(&store.logs(), &registry.find(&id)?.id),
             })),
+            // --- On the internet ---
+            "outside" => say(self.shown_outside()),
+            "choose_tunnel" => with!(args, |way: Way, tunnel: Option<String>| say(self.choose_tunnel(way, tunnel)?)),
+            "share" => with!(args, |id: String, port: Option<u16>, host: Option<String>| say(self.share(&id, port, host)?)),
+            "unshare" => with!(args, |id: String| say(self.unshare(&id)?)),
+            // The one answer that has a pass in it.
+            "make_pass" => with!(args, |id: String, name: String, days: Option<u32>| say(self.make_pass(&id, &name, days)?)),
+            "end_pass" => with!(args, |id: String, pass: String| say(self.end_pass(&id, &pass)?)),
             // --- The marketplace ---
             "market" => say(market::market(store)),
             "add_source" => with!(args, |dir: PathBuf| say(market::add_source(&dir, store)?)),

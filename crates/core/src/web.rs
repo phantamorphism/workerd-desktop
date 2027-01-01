@@ -25,11 +25,14 @@ const LONGEST: u64 = 16 * 1024 * 1024;
 /// How often a stream of events says something, so that both sides notice when the other has gone.
 const BEAT: Duration = Duration::from_secs(15);
 
+/// What the tunnels that Cell knows put in each call. A browser on this computer says none of it.
+const TUNNELS: [&str; 4] = ["cf-ray", "cf-connecting-ip", "tailscale-funnel-request", "tailscale-user-login"];
+
 macro_rules! page {
     ($($name:literal),+) => { &[$(($name, include_bytes!(concat!("../ui/", $name)))),+] };
 }
 const PAGE: Files = page!(
-    "index.html", "style.css", "main.js", "art.js", "choose.js", "config.js", "desktop.js", "dom.js", "jobs.js", "market.js", "queues.js", "settings.js", "view.js", "web.js"
+    "index.html", "style.css", "main.js", "art.js", "choose.js", "config.js", "desktop.js", "dom.js", "internet.js", "jobs.js", "market.js", "queues.js", "settings.js", "view.js", "web.js"
 );
 
 /// Cell's page, and the library that it's made with. The desktop window shows the same files.
@@ -113,6 +116,10 @@ fn from_browser(s: &Stream, inside: &impl Inside) -> io::Result<()> {
     let head = Head::read(&mut from)?;
     let named = head.get("host").unwrap_or("").to_owned();
     let (access, path) = (inside.access(), head.target.split('?').next().unwrap_or(""));
+    // A tunnel leads to the door of a shared app, and this isn't one.
+    if TUNNELS.iter().any(|name| head.get(name).is_some()) {
+        return say(s, 421, "Cell can't be reached through a tunnel. Share an app of it instead.");
+    }
     let port = named.rsplit_once(':').filter(|(_, p)| p.parse::<u16>().is_ok()).map_or(String::new(), |(_, p)| format!(":{p}"));
     match (access.site(&named), inside.core()) {
         (Site::Unknown, _) => say(s, 421, &format!(
@@ -160,7 +167,7 @@ fn to_app(s: &Stream, head: &Head, from: BufReader<&Stream>, inside: &impl Insid
     if head.target.starts_with("/.host/") && !head.target.starts_with("/.host/open?") {
         return say(s, 404, "There is no such page.");
     }
-    forward(head, from, &Forward { port, path: &head.target, says: &[("host", named)], drops: &["host-session", "x-called-by"], upgrades: true })
+    forward(head, from, &Forward { port, path: &head.target, says: &[("host", named)], drops: &["host-session", "x-called-by", "cell-caller"], upgrades: true, guards: None })
 }
 
 fn command(s: &Stream, head: &Head, from: BufReader<&Stream>, core: &Arc<Core>, local: bool) -> io::Result<()> {

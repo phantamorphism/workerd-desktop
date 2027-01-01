@@ -2,6 +2,7 @@ import * as art from "./art.js";
 import { choose, opened, reopen } from "./choose.js";
 import * as cfg from "./config.js";
 import { $, ask, bar, button, bytes, check, closeDialog, code, crumb, desktop, dialog, empty, facts, field, folderForm, glyph, h, icon, invoke, listen, oneOf, problem, title } from "./dom.js";
+import * as internet from "./internet.js";
 import * as jobs from "./jobs.js";
 import * as market from "./market.js";
 import * as queues from "./queues.js";
@@ -9,14 +10,14 @@ import * as settings from "./settings.js";
 import * as view from "./view.js";
 
 /** The settings of one app. */
-const TABS = { workers: "Workers", windows: "Windows", services: "Programs", queues: "Queues", extensions: "Extensions", secrets: "Secrets", storage: "Storage", logs: "Logs", file: "app.json" };
+const TABS = { workers: "Workers", windows: "Windows", services: "Programs", queues: "Queues", extensions: "Extensions", secrets: "Secrets", internet: "Internet", storage: "Storage", logs: "Logs", file: "app.json" };
 let apps = [], memory = {}, current = null, tab = "workers";
 /** Whether the settings of the current app show, in place of the app. */
 let setup = false;
 /** Whether the sidebar is only a strip of icons. */
 let folded = false;
 /** What isn't about one app has the whole of the main part. Each has load() and draw(). */
-const PAGES = { market: { load: market.load, draw: () => market.draw(shop) }, settings };
+const PAGES = { market: { load: market.load, draw: () => market.draw(shop) }, settings: { load: settings.load, draw: settings.draw } };
 let page = null;
 /** What the core says about itself. */
 let hello = {};
@@ -24,7 +25,7 @@ let hello = {};
 const open = new Map();
 
 async function refresh() {
-  apps = await invoke("apps");
+  [apps] = await Promise.all([invoke("apps"), internet.load()]);
   await art.load(apps);
 }
 const status = (id) => apps.find((a) => a.id === id)?.status ?? { state: "stopped" };
@@ -88,6 +89,7 @@ async function turnTo(name, ...what) {
 
 async function refreshTab() {
   const doc = open.get(current);
+  if (setup && tab === "internet") await internet.load().catch(() => {});
   if (!setup || !doc?.app || doc.broken) return;
   try {
     if (tab === "secrets") doc.secrets = await invoke("secrets", { id: current, names: cfg.secrets(doc.app).map((s) => s.name) });
@@ -330,6 +332,13 @@ async function renderInside() {
   for (const el of document.querySelectorAll(".inside")) el.replaceWith(queues.inside(el.dataset.kind, el.dataset.name, about()));
 }
 
+/** It goes by what the app said when it started, and not by what's being edited here. */
+const drawInternet = () => internet.draw(apps.find((a) => a.id === current), { act, when });
+function renderInternet() {
+  $("internet")?.replaceWith(drawInternet());
+  renderSide();
+}
+
 const views = {
   workers: (app) => [
     h("section", {}, h("div", { class: "grid" },
@@ -432,6 +441,8 @@ const views = {
     ];
   },
 
+  internet: () => [drawInternet()],
+
   storage: (_, id) => {
     const list = open.get(id).storage, shares = apps.find((a) => a.id === id).shares;
     const kept = shares.map((s) => h("p", {}, code(s.name), ` is shared, and ${newKinds().find((k) => k.from === s.from)?.by.name ?? s.from} keeps it.`));
@@ -502,7 +513,7 @@ const AS_TEXT = ["file", "logs"];
 const LABEL = { stopped: "Stopped", starting: "Starting", stopping: "Stopping", running: "Running", failed: "Stopped with an error" };
 
 /** What the strip has no room for shows when the mouse rests on an icon. */
-const says = (a) => [a.name, LABEL[a.status.state], view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && "In its own window"].filter(Boolean).join(" · ");
+const says = (a) => [a.name, LABEL[a.status.state], view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && "In its own window", internet.shared(a.id) && "On the internet"].filter(Boolean).join(" · ");
 
 /** The dot that says how an app is. One that's stopped has none. */
 const TONE = { running: "ok", failed: "bad", starting: "wait", stopping: "wait" };
@@ -511,7 +522,7 @@ const dot = (a) => h("i", { class: `ui-dot ui-is-${TONE[a.status.state] ?? "off"
 function renderSide() {
   if (waits(renderSide)) return;
   const row = (a) => h("li", {}, h("button", { type: "button", class: `ui-item ${a.status.state}${hosted(a) ? " extension" : ""}`, "aria-current": !page && a.id === current, "data-app": a.id, "data-key": `app/${a.id}`, title: says(a), onclick: () => visit(a.id) },
-    art.keep("side", a), h("span", { class: "ui-item-text" }, a.name), view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && icon("out"), h("small", { "data-memory": a.id }), dot(a)));
+    art.keep("side", a), h("span", { class: "ui-item-text" }, a.name), view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && icon("out"), internet.shared(a.id) && icon("globe"), h("small", { "data-memory": a.id }), dot(a)));
   const go = (name, drawing, label) => h("li", {}, h("button", { type: "button", class: "ui-item", "data-page": name, "data-key": `page/${name}`, "aria-current": page === name, title: label, onclick: () => turnTo(name) }, icon(drawing), h("span", { class: "ui-item-text" }, label)));
   keepFocus($("side"), () => $("side").replaceChildren(
     h("header", {}, h("h1", { class: "ui-title ui-grow ui-wide" }, hello.name ?? "Cell"), glyph("plus", "Add app", () => addDialog()), glyph("side", folded ? "Open the sidebar" : "Fold the sidebar", null, { "data-ui-fold": "", "data-key": "fold" })),
@@ -609,6 +620,7 @@ function renderStatus() {
   renderSide();
   renderHead();
   renderSave();
+  renderInternet();
   $("installed")?.replaceWith(installed(open.get(current).app, current));
   const app = apps.find((a) => a.id === current), doc = open.get(current);
   $("stage")?.replaceWith(view.draw(app, doc, wrong(app, doc), does));
@@ -748,6 +760,12 @@ await listen("status", async ({ payload: [id, s] }) => {
   render();
 });
 await listen("schedules", ({ payload: id }) => id === current && tab === "workers" && renderGoing());
+// Something is shared, or no longer, or its tunnel has news.
+await listen("outside", async () => {
+  await internet.load();
+  if (page === "settings") settings.redraw();
+  if (!waits(renderInternet)) renderInternet();
+});
 // A window opened, closed, moved or has a new title.
 await listen("windows", async () => {
   await view.load();
@@ -775,6 +793,8 @@ setInterval(async () => {
 }, 3000);
 // A queue changes all the time, so this looks rather than listens.
 setInterval(() => { if (setup && !page && ["queues", "services"].includes(tab) && running(current) && !held) renderInside(); }, 1500);
+// Nor does anyone say when a pass is used.
+setInterval(async () => { if (setup && !page && tab === "internet" && !held) { await refreshTab(); renderInternet(); } }, 3000);
 // Someone may have edited the file elsewhere.
 window.addEventListener("focus", async () => {
   const id = current, doc = open.get(id);

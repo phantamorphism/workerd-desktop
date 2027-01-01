@@ -28,6 +28,17 @@ Apps in the manager go on when its window closes.
   cell copies <app>            lists an app's backups
   cell restore <app> <backup>  puts its data back to how it was then
 
+On the internet, for whoever has a pass:
+
+  cell share <app>             puts an app on the internet, through Tailscale
+  cell share                   says what's shared, and where
+  cell unshare <app>           takes it off again
+  cell pass <app> <who> [days] makes a pass for it. It's shown once
+  cell pass <app>              lists its passes
+  cell end-pass <app> <who>    ends one
+  cell tunnel cloudflare <tunnel>    uses a tunnel of yours at Cloudflare instead, and then
+  cell share <app> <name>      takes the name that leads to it, such as notes.example.com
+
 With no window, for a container or a machine without a screen:
 
   cell [folder] --headless                the manager, for a browser, until Ctrl-C
@@ -133,8 +144,9 @@ for (const [option, variable] of [["port", "CELL_PORT"], ["listen", "CELL_LISTEN
 if (values.data) process.env.CELL_DATA = resolve(values.data);
 
 // A folder with one of these names still opens as ./start
-const command = ["start", "status", "stop", "backup", "copies", "restore"].includes(positionals[0]) ? positionals.shift() : null;
-const [least, most, wrong] = { status: [0, 0, "cell status takes no app."], stop: [0, 0, "cell stop takes no app."], copies: [1, 1, "Name the app, for example: cell copies notes"], restore: [2, 2, "Name the app and the backup. `cell copies <app>` lists them."] }[command] ?? [0, 1, "Name one app at a time."];
+const SHARING = ["share", "unshare", "pass", "end-pass", "tunnel"];
+const command = ["start", "status", "stop", "backup", "copies", "restore", ...SHARING].includes(positionals[0]) ? positionals.shift() : null;
+const [least, most, wrong] = { status: [0, 0, "cell status takes no app."], stop: [0, 0, "cell stop takes no app."], copies: [1, 1, "Name the app, for example: cell copies notes"], restore: [2, 2, "Name the app and the backup. `cell copies <app>` lists them."] }[command] ?? (SHARING.includes(command) ? [0, 3, "That's more than it takes. `cell --help` shows how."] : null) ?? [0, 1, "Name one app at a time."];
 if (positionals.length < least || positionals.length > most) stop(wrong);
 const about = ["to", "endpoint", "region", "every", "days"].filter((o) => values[o] !== undefined);
 if (about.length && command !== "backup") stop(`--${about[0]} goes with cell backup.`);
@@ -142,7 +154,7 @@ if (command && (values.standalone || values.headless)) stop(`cell ${command} is 
 if (values.standalone && !positionals.length) stop("Name the app to run, for example: cell examples/notes --standalone");
 
 // These name an app in Cell's list, by its id or its name.
-const named = ["backup", "copies", "restore"].includes(command);
+const named = ["backup", "copies", "restore", ...SHARING].includes(command);
 const app = named ? [...positionals, ...about.flatMap((o) => [`--${o}`, values[o]])] : positionals.map(appFolder);
 const screen = process.platform === "darwin" || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 const headless = values.headless || !screen;
