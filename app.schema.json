@@ -72,6 +72,13 @@
         "$ref": "#/$defs/Folder"
       }
     },
+    "frames": {
+      "description": "Other sites whose pages the app's windows can show in a frame, such as `www.youtube.com`, or `*.example.com` for all\nbelow it. No other site's frame shows there. In a browser every site's does, as on any page.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "icon": {
       "description": "For the marketplace and a published app: a square PNG, 1024 pixels wide or more.",
       "type": [

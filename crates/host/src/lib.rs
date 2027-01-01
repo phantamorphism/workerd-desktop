@@ -23,6 +23,7 @@ mod jobs;
 pub mod http;
 pub mod package;
 pub mod secrets;
+pub mod sites;
 mod supervisor;
 mod swap;
 pub mod tend;
