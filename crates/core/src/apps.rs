@@ -250,6 +250,8 @@ pub struct Found {
     services: Vec<String>,
     /// Its own containers, each with what it gets, in words.
     beside: Vec<String>,
+    /// Whether it can run code that isn't in its folder.
+    loads: bool,
     /// Whether its containers can mount folders, which makes their walls weaker.
     fuse: bool,
     /// Whether anything on this computer can call it.
@@ -322,6 +324,7 @@ fn found(dir: PathBuf, app: App) -> Found {
         frames: app.frames.clone(),
         services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
         beside: app.standing().into_iter().map(|(name, s)| plain(&gets(name, s))).collect(),
+        loads: app.loads_code(),
         fuse: app.containers().iter().any(|(_, _, c)| c.fuse),
         open: app.access == Access::Local,
         secrets: app.secrets(),

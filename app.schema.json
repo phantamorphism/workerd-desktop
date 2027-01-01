@@ -442,6 +442,19 @@
           ]
         },
         {
+          "description": "Cloudflare's Worker Loader, to run code that the app gets while it runs: always `true`.",
+          "type": "object",
+          "properties": {
+            "loader": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "loader"
+          ]
+        },
+        {
           "description": "A plain value. Text arrives as a string, anything else as parsed JSON.",
           "type": "object",
           "properties": {

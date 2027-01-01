@@ -83,6 +83,14 @@ try {
   const differs = Object.keys(want).filter((k) => !isDeepStrictEqual(served[k], want[k]));
   check("and they're served the same there", differs.length === 0, differs.map((k) => `${k} is ${JSON.stringify(served[k])}`).join("\n"));
 
+  const loader = make("loader", "test/loader");
+  check("an app that loads code passes a dry run, and it says what that needs", deploys(loader) && loader.said.includes("needs a paid Workers plan"));
+  const l = await dev(loader, 8891, "dev-example-loader.jsonc");
+  stops.push(l.stop);
+  const calls = await (await fetch(`${l.origin}/calls`)).json(), known = JSON.parse(readFileSync("test/loader/expected.json"));
+  const unlike = Object.keys(known).filter((k) => !isDeepStrictEqual(calls[k], known[k]));
+  check("and loads it the same there", unlike.length === 0, unlike.map((k) => `${k} is ${JSON.stringify(calls[k])}`).join("\n"));
+
   const job = make("job", "test/job");
   check("it says that jobs don't run there", job.said.includes("create() and get() throw"));
   const j = await dev(job, 8871, "dev-example-job.jsonc");
