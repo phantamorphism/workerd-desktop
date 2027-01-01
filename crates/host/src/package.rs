@@ -50,6 +50,18 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
         s.command[0] = shipped;
         s.cloudflare = None;
     }
+    for (name, j) in &mut app.jobs {
+        let shipped = format!("job-{name}");
+        let file = dir.join(&j.command[0]);
+        if Path::new(&j.command[0]).components().count() < 2 || !file.is_file() {
+            return Err(format!("{FILE}, jobs.{name}.command: {} isn't a program in or near the app's folder, so it can't be shipped", j.command[0]));
+        }
+        if j.command.iter().any(|part| part.contains("{app}")) {
+            return Err(format!("{FILE}, jobs.{name}.command: {{app}} stands for the app's folder, which isn't in a published app. Only the program itself is"));
+        }
+        programs.insert(shipped.clone(), file);
+        j.command[0] = format!("./{shipped}");
+    }
     app.schema = None;
     let icon = app.icon.take().map(|i| dir.join(i));
     if let Some(icon) = icon.as_ref().filter(|i| !i.is_file()) {
