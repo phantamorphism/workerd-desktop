@@ -69,10 +69,12 @@ function main() {
   const as = ["-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com"];
   if (out("git", "status", "--porcelain", "--untracked-files=no")) run("git", ...as, "commit", "-qam", `${version}${names && `: ${names}`}`);
   run("git", "tag", `${PREFIX}${version}`);
-  // Both or neither. It fails if somebody merged meanwhile, which is no fault: a run after that merge, or the next day's, does it.
+  // Both or neither, unless somebody merged while the tests ran. What was tested is a version all the same, so then only the
+  // tag goes up, and the next run counts on from it. But an update belongs on the branch, so that waits for the next time.
   try { run("git", "push", "--atomic", "origin", `HEAD:refs/heads/${branch}`, `refs/tags/${PREFIX}${version}`); } catch (e) {
     if (out("git", "ls-remote", "origin", `refs/heads/${branch}`).startsWith(start)) throw e;
-    return console.log(`Somebody merged meanwhile, so this isn't ${PREFIX}${version}. The next run does it.`);
+    if (moved.length) return console.log(`Somebody merged meanwhile, so ${names} waits for the next time.`);
+    run("git", "push", "origin", `refs/tags/${PREFIX}${version}`);
   }
   console.log(`This is ${PREFIX}${version} now.`);
   if (GITHUB_OUTPUT) appendFileSync(GITHUB_OUTPUT, `tag=${PREFIX}${version}\n`);
