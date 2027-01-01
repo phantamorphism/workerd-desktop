@@ -5,7 +5,7 @@ import * as internet from "./internet.js";
 
 /** `all` gives the apps, and `told` runs when something changed that the side shows. */
 let now = null, notice = null, all = () => [], told = () => {};
-export const load = async () => { [now] = await Promise.all([invoke("settings"), backups.load(), internet.load()]); };
+export const load = async () => { const [s, , , kept] = await Promise.all([invoke("settings"), backups.load(), internet.load(), invoke("kept")]); now = { ...s, kept }; };
 
 async function change(edit) {
   notice = null;
@@ -60,6 +60,10 @@ function column() {
           title: "Move the storage back?", say: "It goes to the usual folder. Every app stops while its data moves, and those that run now start again.", yes: "Move back",
           then: () => tell(async () => { await moved(await moveStorage(null)); }),
         })))),
+    now.kept.length > 0 && part("Containers that stay up", "They go on when their app stops and when Cell quits, in Docker.",
+      h("div", { class: "rows" }, now.kept.map((k) => { const app = all().find((a) => a.id === k.app), up = app && !["stopped", "failed"].includes(app.status.state); return h("div", { class: "row kept" },
+        h("span", {}, k.service, h("small", {}, `${app?.name ?? k.app}, from ${k.image}`)),
+        button("Stop", () => tell(() => invoke("stop_kept", { id: k.app })), { disabled: up, title: up ? `Stop ${app.name} first` : null, "aria-label": `Stop ${k.service} of ${app?.name ?? k.app}` })); }))),
     part("Backups", "Copies of every app's data, somewhere else.", backups.part(all(), tell)),
     part("Logs", "What apps print, one file for each app.",
       yesOrNo("saveLogs", "Save what apps print"),

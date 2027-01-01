@@ -18,7 +18,7 @@ export const open = (app) => app.folders.filter((f) => !app.picked?.[f.name]);
 function leaves(doc) {
   const app = doc?.app;
   if (!app) return null;
-  if (Object.keys(app.services ?? {}).length || Object.keys(app.jobs ?? {}).length) return "It also runs native programs, which can reach all that you can.";
+  if (Object.values(app.services ?? {}).some((s) => !s.container) || Object.keys(app.jobs ?? {}).length) return "It also runs native programs, which can reach all that you can.";
   // Its page can, whatever app.json says of its workers.
   return "It can reach the internet, so it could send files there.";
 }

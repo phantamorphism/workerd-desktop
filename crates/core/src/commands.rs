@@ -102,7 +102,7 @@ impl Core {
             "add" => with!(args, |dir: PathBuf| say(registry.add(&dir, None)?)),
             "create" => with!(args, |dir: PathBuf, name: String| say(registry.add(&template::write(&dir, &name)?, None)?)),
             // Its data stays, and so does its folder, unless that's a clone of Cell's own.
-            "forget" => with!(args, |id: String| say(self.forget(&id)?)),
+            "forget" => with!(args, |id: String, volumes: Option<bool>| say(self.forget(&id, volumes.unwrap_or(false))?)),
             // --- Apps from Git. `job` is a name that whoever asks makes up, to go on with or to cancel it by ---
             "git_look" => with!(args, |job: String, address: String| say(self.git_look(&job, &address)?)),
             "git_install" => with!(args, |job: String, folder: String, agreed: bool, with: Option<Vec<String>>| match with {
@@ -158,10 +158,14 @@ impl Core {
                 let dir = registry.find(&id)?.dir;
                 let host = self.host();
                 let app = if self.is_up(&id) { host.app(&id).map(|a| (*a).clone()) } else { App::load(&dir).ok() };
-                say(app.filter(|a| !a.containers().is_empty()).map(|a| host.containers(&a)))
+                say(app.filter(App::has_containers).map(|a| host.containers(&a)))
             }),
             // What keeps each app that runs from having its containers, where something does.
             "container_troubles" => say(self.container_troubles()),
+            // The containers that stay up by themselves, whether their apps run or not.
+            "kept" => say(self.host().kept()),
+            "stop_kept" => with!(args, |id: String| say(self.host().stop_kept(&id)?)),
+            "volumes" => with!(args, |id: String| say(self.host().volumes(&id))),
             "delete_saved" => with!(args, |id: String, name: String| {
                 registry.find(&id)?;
                 say(self.host().delete_saved(&id, &name)?)

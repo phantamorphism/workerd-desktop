@@ -18,6 +18,7 @@ use cell_host::config::{Access, Container, FILE, Network};
 use cell_host::sites::covered;
 use cell_host::tend::{Cancel, Errand};
 use cell_host::{App, Host, STOPPED, Start, secrets};
+use crate::apps;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -285,6 +286,12 @@ fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<Strin
     }
     if has(new, |c| c.fuse) && !old_app.is_some_and(|o| has(o, |c| c.fuse)) {
         all.push("Its containers can mount folders (FUSE). A program that wants to can get out of one with that, and then reach your files and your network".into());
+    }
+    for (name, now) in new.standing() {
+        let before = old_app.and_then(|o| o.services.get(name)?.container.as_ref());
+        if before.is_none_or(|before| apps::gets_more(before, now)) {
+            all.push(format!("It runs the container {}", apps::gets(name, now)));
+        }
     }
     if widest(new) > old_app.map_or(0, widest) {
         all.push(format!("It can reach {}", if widest(new) == 2 { "the internet and your local network" } else { "the public internet" }));
@@ -572,7 +579,7 @@ impl Core {
     fn install_one(&self, job: &str, stage: &Stage, folder: &str, agreed: bool, cancel: &Cancel) -> Answer<String> {
         let dir = app_folder(&stage.clone, folder)?;
         let app = App::load(&dir)?;
-        if (within(&app, &dir, &stage.clone).is_none() || !app.containers().is_empty()) && !agreed {
+        if (within(&app, &dir, &stage.clone).is_none() || app.has_containers()) && !agreed {
             return Err(format!("{} runs programs on this computer, so someone has to agree first.", app.name));
         }
         self.registry.vacant(&app.id, &app.name)?;
@@ -822,14 +829,20 @@ impl Core {
     }
 
     /// Takes an app out of the list. Its data stays, and so does its folder, unless that's a clone of Cell's own.
-    pub fn forget(self: &Arc<Self>, id: &str) -> Answer<()> {
+    /// With `volumes`, what its containers kept is deleted too.
+    pub fn forget(self: &Arc<Self>, id: &str, volumes: bool) -> Answer<()> {
         let entry = self.registry.find(id)?;
         let busy = format!("{} is being updated. Try again when that's done.", entry.name);
         let _holds = (self.clones.hold(format!("app {id}"), &busy)?, self.clones.hold(format!("start {id}"), &busy)?);
         self.forget_outside(id)?;
         self.host().stop(id);
-        if App::load(&entry.dir).is_ok_and(|a| !a.containers().is_empty()) {
+        if App::load(&entry.dir).is_ok_and(|a| a.has_containers()) {
             self.host().delete_images(id);
+        }
+        // None of them may stay up with nobody to stop it.
+        self.host().stop_kept(id)?;
+        if volumes {
+            self.host().delete_volumes(id)?;
         }
         let copies = Copies::of(&self.store.storage(), id);
         if copies.whole.exists() && entry.git.as_ref().is_some_and(|g| g.before.is_some()) {
@@ -931,9 +944,21 @@ mod tests {
 
         let boxes = |more: &str| app(&format!(r#","workers":{{"web":{{"main":"a.js","objects":{{"Room":{{"container":{{"image":{{"dockerfile":"Dockerfile"}}{more}}}}}}}}}}}"#));
         let (plain, mounts) = (boxes(""), boxes(r#","fuse":true"#));
-        let said = |old, new| grown(Some((old, here)), (new, here));
-        assert!(said(&old, &plain).iter().any(|s| s.contains("Linux containers")) && !said(&old, &plain).iter().any(|s| s.contains("FUSE")));
-        assert!(said(&plain, &mounts).len() == 1 && said(&plain, &mounts)[0].contains("FUSE") && said(&mounts, &plain).is_empty());
+        fn asks(old: &App, new: &App) -> Vec<String> {
+            grown(Some((old, Path::new("/nowhere"))), (new, Path::new("/nowhere")))
+        }
+        assert!(asks(&old, &plain).iter().any(|s| s.contains("Linux containers")) && !asks(&old, &plain).iter().any(|s| s.contains("FUSE")));
+
+        let with = |services: &str| app(&format!(r#","workers":{{"web":{{"main":"a.js","network":"none"}}}},"services":{{{services}}}"#));
+        let db = |more: &str| with(&format!(r#""db":{{"container":{{"image":"postgres:17"{more}}}}}"#));
+        let (bare, newer) = (db(r#","network":"none""#), with(r#""db":{"container":{"image":"postgres:18@sha256:0a","network":"none"}}"#));
+        assert_eq!(asks(&with(""), &bare), ["It runs the container db from the image postgres:17, it reaches nothing outside of the app"]);
+        assert!(asks(&bare, &newer).is_empty() && asks(&db(r#","keep":true"#), &bare).is_empty());
+        for more in [r#","network":"public""#, r#","network":"none","keep":true"#, r#","network":"none","ports":{"5432":5432}"#, r#","network":"none","volumes":{"data":"/data"}"#] {
+            assert_eq!(asks(&bare, &db(more)).len(), 1, "{more}");
+        }
+        assert_eq!(asks(&bare, &with(r#""db":{"container":{"image":"another:17","network":"none"}}"#)).len(), 1);
+        assert!(asks(&plain, &mounts).len() == 1 && asks(&plain, &mounts)[0].contains("FUSE") && asks(&mounts, &plain).is_empty());
     }
 
     #[test]

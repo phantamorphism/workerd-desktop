@@ -55,6 +55,11 @@ const app = () => ({
   assert.deepEqual([a.topics, a.workers.api.bindings], [{ seen: {} }, { D: { queue: "due" }, L: { queue: "aside" }, F: { topic: "seen" } }]);
 }
 {
+  const a = { ...app(), services: { db: { container: { image: "postgres:17", protocol: "http", network: "public", keep: undefined, ports: {}, env: { A: "" }, memory: undefined, command: [] } } } };
+  assert.ok(cfg.renameService(a, "db", "store"));
+  assert.deepEqual(cfg.tidy(a).services, { store: { container: { image: "postgres:17", env: { A: "" } } } });
+}
+{
   const a = { ...app(), jobs: { say: { command: ["x"], done: "over", timeout: undefined } }, queues: { over: {} } };
   a.workers.api.bindings = { J: { job: "say" } };
   assert.ok(cfg.renameJob(a, "say", "write") && cfg.renameQueue(a, "over", "ended") && !cfg.renameJob(a, "write", ""));

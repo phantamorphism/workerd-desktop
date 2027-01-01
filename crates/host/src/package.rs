@@ -41,6 +41,9 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
     if let Some(i) = app.images().first() {
         return Err(format!("{}: a published app can't bring its containers along yet", i.at()));
     }
+    if let Some((name, _)) = app.standing().first() {
+        return Err(format!("{FILE}, services.{name}.container: a published app can't bring its containers along yet"));
+    }
     build::build(&app, dir, &out.join(BUILD), esbuild, None, None)?;
     build::copy_assets(&app, dir, |name| out.join(BUILD).join("assets").join(name))?;
     let mut programs = BTreeMap::new();
