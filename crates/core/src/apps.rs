@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use cell_host::config::{Access, Added, Extends, FILE, Gives, Network};
+use cell_host::config::{Access, Added, Extends, FILE, Gives, Network, Source, Standing};
 use cell_host::{App, Place, Status};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -172,8 +172,9 @@ pub struct Links {
     /// Its topics that other apps can follow, and those of others that it follows, as `<app>/<topic>`.
     topics: Vec<String>,
     follows: Vec<String>,
-    /// Whether any of its Durable Objects has a container.
+    /// Whether it runs containers, and whether any of its Durable Objects has one.
     containers: bool,
+    classes: bool,
     /// Whether it has a picture of its own.
     icon: bool,
     /// The paths that others can reach once it's shared. Nothing when it doesn't say.
@@ -197,7 +198,7 @@ impl Links {
         let kinds = app.kinds.iter().map(|(id, k)| NewKind { from: format!("{}/{id}", app.id), name: k.name.clone(), about: k.about.clone(), gives: k.gives }).collect();
         let topics = app.shares().map(str::to_owned).collect();
         let follows = app.follows().into_iter().map(|(id, topic)| format!("{id}/{topic}")).collect();
-        Self { containers: !app.containers().is_empty(), topics, follows, uses, kinds, shares, icon: app.icon.is_some(), outside: app.outside, accepts: app.accepts, extends: app.extends }
+        Self { containers: app.has_containers(), classes: !app.containers().is_empty(), topics, follows, uses, kinds, shares, icon: app.icon.is_some(), outside: app.outside, accepts: app.accepts, extends: app.extends }
     }
 }
 
@@ -247,6 +248,8 @@ pub struct Found {
     /// Other sites whose frames its windows can show.
     frames: Vec<String>,
     services: Vec<String>,
+    /// Its own containers, each with what it gets, in words.
+    beside: Vec<String>,
     /// Whether it can run code that isn't in its folder.
     loads: bool,
     /// Whether its containers can mount folders, which makes their walls weaker.
@@ -320,12 +323,48 @@ fn found(dir: PathBuf, app: App) -> Found {
         public: app.public.clone(),
         frames: app.frames.clone(),
         services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
+        beside: app.standing().into_iter().map(|(name, s)| plain(&gets(name, s))).collect(),
         loads: app.loads_code(),
         fuse: app.containers().iter().any(|(_, _, c)| c.fuse),
         open: app.access == Access::Local,
         secrets: app.secrets(),
         links: Links::of(app),
     }
+}
+
+/// What a container of an app's own gets, for someone who decides whether that's fine.
+pub fn gets(name: &str, s: &Standing) -> String {
+    let list = |all: Vec<String>| all.join(" and ");
+    let mut all = vec![match &s.image {
+        Source::Name(image) => format!("{name} from the image {image}"),
+        Source::Build(i) => format!("{name}, built from {}", i.dockerfile),
+    }];
+    all.push(match s.network {
+        Network::All => "it reaches the internet and your local network",
+        Network::Public => "it reaches the internet",
+        Network::None => "it reaches nothing outside of the app",
+    }.into());
+    if !s.volumes.is_empty() {
+        all.push(format!("it keeps {} with the app's data", list(s.volumes.keys().cloned().collect())));
+    }
+    if !s.ports.is_empty() {
+        all.push(format!("other programs on this computer can use its port {}", list(s.ports.keys().map(u16::to_string).collect())));
+    }
+    if s.keep {
+        all.push("it stays up when the app stops and Cell quits".into());
+    }
+    all.join(", ")
+}
+
+/// Whether one gets something that it didn't get before. A newer version of the same image is no more than that.
+pub fn gets_more(old: &Standing, new: &Standing) -> bool {
+    let wide = |n| match n { Network::None => 0, Network::Public => 1, Network::All => 2 };
+    let image = |s: &Standing| match &s.image {
+        Source::Name(name) => { let name = name.split('@').next().unwrap_or_default(); name.rsplit_once(':').filter(|(_, tag)| !tag.contains('/')).map_or(name, |(name, _)| name).to_owned() }
+        Source::Build(_) => String::new(),
+    };
+    image(old) != image(new) || wide(new.network) > wide(old.network) || (new.keep && !old.keep)
+        || new.volumes.keys().any(|v| !old.volumes.contains_key(v)) || new.ports.keys().any(|p| !old.ports.contains_key(p))
 }
 
 /// What's wrong with an app.json, if anything.
