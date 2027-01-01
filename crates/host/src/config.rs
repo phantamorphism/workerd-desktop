@@ -10,8 +10,11 @@ use serde_json::Value;
 use crate::cron::Cron;
 pub use crate::reach::{Address, Kept, Network, Secret};
 use crate::sites::Site;
+use crate::versions::Version;
 
 pub const FILE: &str = "app.json";
+/// The version of this Cell.
+pub const THIS: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -27,6 +30,10 @@ pub struct App {
     /// For a published app, like 1.2.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// The oldest Cell that this runs on, like 0.1.14. An older one says that it needs that version, and neither installs
+    /// this nor updates to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<String>,
     /// For the marketplace and a published app: a square PNG, 1024 pixels wide or more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -733,6 +740,30 @@ pub fn is_id(s: &str) -> bool {
         })
 }
 
+/// What an app says about the Cell that it needs, when that's a newer one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Needs {
+    name: String,
+    pub cell: Version,
+}
+
+impl Needs {
+    /// Reads no more than that, so that it can be said of an app that `this` Cell can't read.
+    pub fn of(text: &str, this: &str) -> Option<Self> {
+        let app: Value = serde_json::from_str(text).ok()?;
+        let cell = Version::parse(app["cell"].as_str()?)?;
+        // Nobody has looked at the name yet, and this goes to a terminal too.
+        let name = app["name"].as_str().filter(|n| n.len() <= 100 && !n.chars().any(char::is_control)).unwrap_or("This app");
+        (Version::parse(this)? < cell).then(|| Self { name: name.to_owned(), cell })
+    }
+}
+
+impl std::fmt::Display for Needs {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} needs Cell {} or later, and this is {THIS}. Update Cell first.", self.name, self.cell)
+    }
+}
+
 impl App {
     pub fn load(dir: &Path) -> Result<Self, String> {
         let file = dir.join(FILE);
@@ -741,10 +772,21 @@ impl App {
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
+        // Before anything else, since what else is in there may be new too.
+        if let Some(needs) = Needs::of(text, THIS) {
+            return Err(needs.to_string());
+        }
         let mut input = serde_json::Deserializer::from_str(text);
         let app: Self = serde_path_to_error::deserialize(&mut input).map_err(|e| {
-            let at = e.path().to_string();
-            if at == "." { format!("{FILE}: {}", e.inner()) } else { format!("{FILE}, {at}: {}", e.inner()) }
+            let (at, mut why) = (e.path().to_string(), e.inner().to_string());
+            // It could be what limits the app or asks for something, so it's never passed over.
+            if why.starts_with("unknown ") {
+                let (said, known) = why.split_once(", expected ").map_or((&*why, ""), |(said, known)| (said, known));
+                // All the fields that there are would bury what's wrong.
+                let known = if said.starts_with("unknown variant") && !known.is_empty() { format!(", expected {known}") } else { String::new() };
+                why = format!("{said}{known}. Cell {THIS} doesn't know it. It may be a typing mistake, or something that a newer Cell knows.");
+            }
+            if at == "." { format!("{FILE}: {why}") } else { format!("{FILE}, {at}: {why}") }
         })?;
         input.end().map_err(|e| format!("{FILE}: {e}"))?;
         app.check().map_err(|(at, why)| format!("{FILE}, {at}: {why}"))?;
@@ -990,6 +1032,9 @@ impl App {
             && (v.split('.').count() != 3 || !v.split('.').all(|n| n.parse::<u16>().is_ok()))
         {
             return err("version".into(), "use three numbers, like 1.2.0".into());
+        }
+        if self.cell.as_ref().is_some_and(|v| !v.starts_with(|c: char| c.is_ascii_digit()) || Version::parse(v).is_none_or(|v| v.is_early())) {
+            return err("cell".into(), "give a version of Cell, like 0.1.14. That one and every later one is fine then".into());
         }
         if let Some(i) = self.build.iter().flatten().position(|line| line.trim().is_empty() || line.chars().any(char::is_control)) {
             return err(format!("build[{i}]"), "give one command on one line".into());
@@ -1390,6 +1435,28 @@ mod tests {
             std::fs::write(&file, App::json_schema()).unwrap();
         }
         assert!(std::fs::read_to_string(&file).unwrap() == App::json_schema(), "run: npm run schema");
+    }
+
+    #[test]
+    fn an_app_can_name_the_cell_it_needs() {
+        // Whatever else is in there, and however much of it is new.
+        let text = |cell: &str| format!(r#"{{"name":"Later","cell":"{cell}","workers":5,"spells":{{}}}}"#);
+        let cell = |needs: &str, this: &str| Needs::of(&text(needs), this).map(|n| n.cell.to_string());
+        assert_eq!(cell("0.1.11", "0.1.10").as_deref(), Some("0.1.11"));
+        assert_eq!((cell("0.1.11", "0.1.11"), cell("0.1.9", "0.1.10"), cell("0.1.11", "1.0.0")), (None, None, None));
+        assert_eq!(App::parse(&text("99.0.0")).unwrap_err(), format!("Later needs Cell 99.0.0 or later, and this is {THIS}. Update Cell first."));
+        assert_eq!(with(&format!(r#"{{"cell":"{THIS}"}}"#)).unwrap().cell.as_deref(), Some(THIS));
+        for odd in ["0.1", ">=0.1.11", "v0.1.11", "new", ""] {
+            assert!(with(&format!(r#"{{"cell":"{odd}"}}"#)).unwrap_err().starts_with("app.json, cell: give a version of Cell"), "{odd}");
+        }
+    }
+
+    #[test]
+    fn what_cell_does_not_know_says_that_a_newer_one_may() {
+        let said = with(r#"{"spells":["x"]}"#).unwrap_err();
+        assert_eq!(said, format!("app.json, spells: unknown field `spells`. Cell {THIS} doesn't know it. It may be a typing mistake, or something that a newer Cell knows."));
+        let said = with(r#"{"workers":{"web":{"bindings":{"M":{"magic":"x"}}}}}"#).unwrap_err();
+        assert!(said.contains("unknown variant `magic`, expected one of `object`") && said.contains("a newer Cell knows"), "{said}");
     }
 
     #[test]

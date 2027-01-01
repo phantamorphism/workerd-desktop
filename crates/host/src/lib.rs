@@ -28,6 +28,7 @@ pub mod sites;
 mod supervisor;
 mod swap;
 pub mod tend;
+pub mod versions;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsStr;

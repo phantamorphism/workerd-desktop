@@ -46,6 +46,21 @@ try {
   await p.picture("git-building");
   check("until it's done", await closed() && await p.sees("2 running", 15000) && await p.inside(() => p.sees("builder")));
 
+  const ahead = repo("ahead"), needs = (cell, version) => ahead.put({ "app.json": app("dev.test.ahead", { name: "Ahead", access: "local", ...(cell && { cell }) }), "web.js": windows("ahead") }, version);
+  needs("99.0.0", "v2.0.0");
+  await p.click("css:[data-page=market]"); await ask(ahead.bare);
+  check("an app for a newer Cell says so", await p.sees("Ahead needs Cell 99.0.0 or later"));
+  await p.picture("git-ahead");
+  await p.click("Cancel");
+  needs(null, "v1.0.0");
+  await ask(ahead.bare);
+  check("the newest version that runs here is offered in its place", await p.sees("This is the newest version that runs here. 2.0.0 is out, and needs Cell 99.0.0 or later."));
+  await p.picture("git-older");
+  await p.click("css:dialog .ui-main"); await closed();
+  await p.click("css:[data-page=market]"); await p.click("Check for updates");
+  check("and no update that wouldn't run", await p.sees("Newest that runs here") && await p.sees("2.0.0 is out, and needs Cell 99.0.0") && await p.run(() => !document.querySelector("[data-mine='dev.test.ahead'] .update")));
+  await p.picture("git-waits");
+
   one.put({ "web.js": windows("This is 1.1.0") }, "v1.1.0");
   await p.click("css:[data-page=market]");
   await p.click("Check for updates");
