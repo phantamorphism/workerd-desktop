@@ -413,7 +413,13 @@ part is this:
 - It answers them with `Content-Security-Policy: sandbox`, so a page from there that's opened by itself runs nothing.
 - The app's settings and the marketplace show the folders.
 
-## Frames of other sites
+## Links and frames of other sites
+
+In a window, a link to another site opens in your own browser, and so does `window.open()`. That takes a click, and one
+click opens one page. A page can't open Cell's own addresses, those that end in `cell.localhost`.
+
+In Cell in a browser, such a link opens a tab if it has `target="_blank"`. Without that it leads the app's frame away,
+which the browser refuses.
 
 Some sites have a page that's made to be shown in others, such as a video or a post with its pictures. A window of an
 app shows them in a frame if its `app.json` names the site:
@@ -429,8 +435,7 @@ app shows them in a frame if its `app.json` names the site:
 - **A frame that stays empty** is of a site that isn't named, or leads to one that isn't. Cell says which one where it
   logs, as in the terminal that it was started from. Some sites refuse to be in any frame, here as in a browser.
 - **It's for showing, and nothing else.** A frame can't see the app's page, and the list doesn't let a worker reach the
-  site. The window itself never goes to another site: if a link in a frame takes it to one that's named, the app's own
-  page comes back.
+  site. The window itself stays at the app.
 
 In a browser, and so on Cloudflare, every site's frame shows, as on any page.
 
