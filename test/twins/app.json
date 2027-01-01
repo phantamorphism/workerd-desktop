@@ -1,0 +1,13 @@
+{
+  "id": "dev.example.twins",
+  "name": "Twins",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "web.js",
+      "bindings": { "OWN": { "bucket": "twins" }, "OTHER": { "bucket": { "from": "dev.example.versitygw/bucket", "name": "twins" } } },
+      "network": "none"
+    }
+  },
+  "access": "local"
+}

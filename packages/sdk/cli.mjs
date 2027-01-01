@@ -26,6 +26,8 @@ Apps in the manager go on when its window closes.
 
   cell install <address>       adds an app from a Git repository, and runs it
   cell update [app]            gets new versions of the apps that came from Git
+  cell get <app or folder>     gets the programs that an app needs on this computer, such as a
+                               server, once you agree to how
   cell secret <app>            lists the passwords and keys that an app asks for
   cell secret <app> <name>     sets one. It asks for the value without showing it, or reads
                                it from another program: cell secret notes KEY < key.txt
@@ -57,7 +59,8 @@ With no window, for a container or a machine without a screen:
   --name <name>       what to call it, when there are several
   --now               with stop, restart, update and restore: doesn't wait for an app that says
                       it's in the middle of something
-  --yes               with install and update: go ahead without asking
+  --yes               with install, update and get, or an app that runs with no window: go ahead
+                      without asking
   --delete            with secret: deletes it
   --region <name>     with backup: where an S3 bucket is, such as eu-west-1
   --endpoint <url>    with backup: the address of another server that speaks S3
@@ -164,20 +167,20 @@ if (["share", "unshare", "pass", "end-pass", "tunnel"].includes(positionals[0]))
 }
 
 // A folder with one of these names still opens as ./start
-const command = ["start", "status", "stop", "restart", "install", "update", "secret", "backup", "copies", "restore"].includes(positionals[0]) ? positionals.shift() : null;
-const [least, most, wrong] = { status: [0, 0, "cell status takes no app."], stop: [0, 0, "cell stop takes no app."], restart: [1, 1, "Name the app, for example: cell restart notes"], install: [1, 1, "Give the address of a Git repository, for example: cell install https://github.com/someone/app"], secret: [1, 2, "Name the app, or the app and the secret: cell secret notes API_KEY. The value isn't part of the command, where the shell would keep it: Cell asks for it."], copies: [1, 1, "Name the app, for example: cell copies notes"], restore: [2, 2, "Name the app and the backup. `cell copies <app>` lists them."] }[command] ?? [0, 1, "Name one app at a time."];
+const command = ["start", "status", "stop", "restart", "install", "update", "get", "secret", "backup", "copies", "restore"].includes(positionals[0]) ? positionals.shift() : null;
+const [least, most, wrong] = { status: [0, 0, "cell status takes no app."], stop: [0, 0, "cell stop takes no app."], restart: [1, 1, "Name the app, for example: cell restart notes"], install: [1, 1, "Give the address of a Git repository, for example: cell install https://github.com/someone/app"], get: [1, 1, "Name the app or its folder, for example: cell get notes"], secret: [1, 2, "Name the app, or the app and the secret: cell secret notes API_KEY. The value isn't part of the command, where the shell would keep it: Cell asks for it."], copies: [1, 1, "Name the app, for example: cell copies notes"], restore: [2, 2, "Name the app and the backup. `cell copies <app>` lists them."] }[command] ?? [0, 1, "Name one app at a time."];
 if (positionals.length < least || positionals.length > most) stop(wrong);
 const about = ["to", "endpoint", "region", "every", "days"].filter((o) => values[o] !== undefined), git = ["install", "update"].includes(command);
 if (about.length && command !== "backup") stop(`--${about[0]} goes with cell backup.`);
-if (values.yes && !git) stop("--yes is for cell install and cell update.");
+if (values.yes && !git && !["get", "start"].includes(command) && !(values.headless && positionals.length)) stop("--yes is for cell install, update, get and start, and for an app with --headless.");
 if (values.now && !["stop", "restart", "update", "restore"].includes(command)) stop("--now is for cell stop, restart, update and restore.");
 if (values.delete && (command !== "secret" || positionals.length !== 2)) stop("--delete is for one secret: cell secret <app> <name> --delete");
 if (command && (values.standalone || values.headless)) stop(`cell ${command} is for the manager's apps. An app that runs by itself ends with its own window or command.`);
 if (values.standalone && !positionals.length) stop("Name the app to run, for example: cell examples/notes --standalone");
 
 // These name an app in Cell's list, by its id or its name, or an address.
-const named = git || ["restart", "secret", "backup", "copies", "restore"].includes(command);
-const app = [...(values.now ? ["--now"] : []), ...(named ? [...positionals, ...about.flatMap((o) => [`--${o}`, values[o]]), ...(values.yes ? ["--yes"] : []), ...(values.delete ? ["--delete"] : [])] : positionals.map(appFolder))];
+const named = git || ["get", "restart", "secret", "backup", "copies", "restore"].includes(command);
+const app = [...(values.now ? ["--now"] : []), ...(named ? [...positionals, ...about.flatMap((o) => [`--${o}`, values[o]]), ...(values.delete ? ["--delete"] : [])] : positionals.map(appFolder)), ...(values.yes ? ["--yes"] : [])];
 const screen = process.platform === "darwin" || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 const headless = values.headless || !screen;
 const [program, ...first] = command ? ["cell-core", command] : !headless ? [values.standalone ? "shell" : "Cell"] : ["cell-core", values.standalone ? "run" : "open"];
