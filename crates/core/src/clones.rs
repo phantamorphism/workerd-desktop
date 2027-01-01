@@ -930,14 +930,15 @@ mod tests {
         }
         assert!(asks(&old, &plain).iter().any(|s| s.contains("Linux containers")) && !asks(&old, &plain).iter().any(|s| s.contains("FUSE")));
 
-        let db = |more: &str| app(&format!(r#","services":{{"db":{{"container":{{"image":"postgres:17"{more}}}}}}}"#));
-        let (bare, newer) = (db(r#","network":"none""#), app(r#","services":{"db":{"container":{"image":"postgres:18@sha256:0a","network":"none"}}}"#));
-        assert_eq!(asks(&app(""), &bare), ["It runs the container db from the image postgres:17, it reaches nothing outside of the app"]);
+        let with = |services: &str| app(&format!(r#","workers":{{"web":{{"main":"a.js","network":"none"}}}},"services":{{{services}}}"#));
+        let db = |more: &str| with(&format!(r#""db":{{"container":{{"image":"postgres:17"{more}}}}}"#));
+        let (bare, newer) = (db(r#","network":"none""#), with(r#""db":{"container":{"image":"postgres:18@sha256:0a","network":"none"}}"#));
+        assert_eq!(asks(&with(""), &bare), ["It runs the container db from the image postgres:17, it reaches nothing outside of the app"]);
         assert!(asks(&bare, &newer).is_empty() && asks(&db(r#","keep":true"#), &bare).is_empty());
         for more in [r#","network":"public""#, r#","network":"none","keep":true"#, r#","network":"none","ports":{"5432":5432}"#, r#","network":"none","volumes":{"data":"/data"}"#] {
             assert_eq!(asks(&bare, &db(more)).len(), 1, "{more}");
         }
-        assert_eq!(asks(&bare, &app(r#","services":{"db":{"container":{"image":"another:17","network":"none"}}}"#)).len(), 1);
+        assert_eq!(asks(&bare, &with(r#""db":{"container":{"image":"another:17","network":"none"}}"#)).len(), 1);
         assert!(asks(&plain, &mounts).len() == 1 && asks(&plain, &mounts)[0].contains("FUSE") && asks(&mounts, &plain).is_empty());
     }
 
