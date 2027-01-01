@@ -471,7 +471,8 @@ browser ---------+- core -- supervisor -- workerd, app 1 -- its native services
 - **The core** is a program without Tauri. It starts with the first window, `cell start` or `cell --headless`, and there
   is one for each folder of data. The window and the command talk to it over a Unix socket in that folder,
   and a browser over HTTP, with the same commands. One that a window started ends by itself once no app runs
-  and nobody watches. After an update, `cell` puts the new one in its place and starts the apps again.
+  and nobody watches. After an update, `cell` first checks that the new one can
+  start, then puts it in the old one's place and starts the apps again. A copy of Cell in another folder asks first.
 - **The supervisor** is the core's program run a second time. If the core dies, its stdin closes and it stops
   everything, so nothing is left behind.
 - **`--standalone`** has no core: the shell, or the core's program without a window, runs the one app itself.

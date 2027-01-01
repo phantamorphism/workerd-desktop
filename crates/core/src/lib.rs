@@ -20,6 +20,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, RwLock};
@@ -71,11 +72,16 @@ fn replace(file: &Path, bytes: &[u8]) -> Answer<()> {
     })
 }
 
-/// What a core says about itself to whoever finds it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// What a core says about itself to whoever finds it. That may be another version, which has to understand
+/// enough to take over, so anything that's missing here gets its default.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Hello {
     pub pid: u32,
+    /// Where its program is, and with which others it runs. Cores before this was added don't say.
+    pub program: Option<PathBuf>,
+    pub workerd: PathBuf,
+    pub esbuild: PathBuf,
     /// Tells one build of the core from another.
     pub build: String,
     pub data: PathBuf,
@@ -91,6 +97,30 @@ pub struct Hello {
     pub secrets_file: Option<PathBuf>,
     /// The apps that run now, by id.
     pub running: BTreeMap<String, String>,
+}
+
+/// Whether this build can read what's there and run what it needs. An update asks before the core that works has
+/// to end, so this changes nothing.
+pub fn check(data: &Path) -> Answer<()> {
+    Store::load(data.join("settings.json"), data.join("apps"), data.join("logs")).and_then(|store| kept_in(&store))?;
+    Registry::load(data.join("apps.json"))?;
+    let Tools { workerd, esbuild } = Tools::from_env();
+    for program in [workerd, esbuild] {
+        let said = Command::new(&program).arg("--version").output().map_err(|e| format!("{}: {e}", program.display()))?;
+        if !said.status.success() {
+            return Err(format!("{} doesn't run here. {}", program.display(), String::from_utf8_lossy(&said.stderr).trim()));
+        }
+    }
+    Ok(())
+}
+
+/// Where the apps' data is. An unplugged disk must not look like a lot of apps with no data.
+fn kept_in(store: &Store) -> Answer<PathBuf> {
+    let storage = store.storage();
+    if store.get().storage.is_some() && !storage.exists() {
+        return Err(format!("The apps' data is in {}, which isn't there. Connect that disk and try again.", storage.display()));
+    }
+    Ok(storage)
 }
 
 pub struct Core {
@@ -125,11 +155,7 @@ impl Core {
         fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
         let access = Access::load(&data, name.as_deref())?;
         let store = Store::load(data.join("settings.json"), data.join("apps"), logs_folder)?;
-        let storage = store.storage();
-        // An unplugged disk must not look like a lot of apps with no data.
-        if store.get().storage.is_some() && !storage.exists() {
-            return Err(format!("The apps' data is in {}, which isn't there. Connect that disk and try again.", storage.display()));
-        }
+        let storage = kept_in(&store)?;
         let login = Login::of(&data)?;
         login.refresh();
         let (logs, events) = (Arc::new(Mutex::new(Logs::default())), Arc::new(Events::default()));
@@ -256,7 +282,11 @@ impl Core {
 
     fn hello(&self) -> Hello {
         let listens = *self.listens.lock().unwrap();
+        let Tools { workerd, esbuild } = Tools::from_env();
         Hello {
+            program: std::env::current_exe().ok(),
+            workerd,
+            esbuild,
             pid: std::process::id(),
             build: self.build.clone(),
             data: self.data.clone(),

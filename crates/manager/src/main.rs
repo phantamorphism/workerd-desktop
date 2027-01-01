@@ -22,7 +22,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tauri::ipc::{InvokeResponseBody, Response};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 type Answer<T> = Result<T, String>;
 
@@ -280,11 +280,50 @@ fn follow(handle: &AppHandle, windows: &Arc<Windows>, core: &Core, events: impl 
 
 // --- This program ---
 
-fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let handle = app.handle().clone();
+type Setup<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// Finds the core or starts it, and opens the window on it.
+fn setup(handle: &AppHandle) -> Setup<()> {
+    let (mut other, program) = (None, std::env::current_exe()?.with_file_name("cell-core"));
+    let found = Client::find_or_start(&data_folder()?, &program, |running| {
+        other = Some(running.to_owned());
+        false
+    });
+    let Some(other) = other else { return open(handle, found?) };
+    // Another copy of Cell runs with this data, and nothing takes its place without a word. A dialog shows only
+    // once this function has returned.
+    let handle = handle.clone();
+    thread::spawn(move || {
+        let ask = handle.dialog().message(format!("{other} If this one takes over, the apps stop for a moment.")).title("Cell runs already");
+        if !ask.buttons(MessageDialogButtons::OkCancelCustom("Use this one".into(), "Leave it".into())).blocking_show() {
+            eprintln!("{}", found.err().unwrap_or_default());
+            std::process::exit(1);
+        }
+        let found = data_folder().and_then(|data| Client::find_or_start(&data, &program, |_| true));
+        let on_main = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if let Err(e) = found.map_err(Into::into).and_then(|client| open(&on_main, client)) {
+                give_up(&on_main, e.to_string());
+            }
+        });
+    });
+    Ok(())
+}
+
+/// Says why there's no window, and ends.
+fn give_up(handle: &AppHandle, problem: String) {
+    eprintln!("{problem}");
+    let handle = handle.clone();
+    thread::spawn(move || {
+        handle.dialog().message(problem).title("Cell can't start").blocking_show();
+        std::process::exit(1);
+    });
+}
+
+fn open(app: &AppHandle, client: Client) -> Setup<()> {
+    let handle = app.clone();
     let given = std::env::args_os().nth(1).map(|dir| std::path::absolute(&dir).unwrap_or_else(|_| dir.into()));
     let data = data_folder()?;
-    let client = Client::find_or_start(&data, &std::env::current_exe()?.with_file_name("cell-core"))?;
     let core = Core { client, seen: Arc::default() };
     // There is one window. A second one hands over what it was given, and leaves.
     let Some(events) = core.client.watch_as_window()? else {
@@ -367,10 +406,8 @@ fn main() {
             core, stop, forget, move_storage, open_window, windows, show_window, picture, place_window, pick, reveal, browse
         ])
         .setup(|app| {
-            if let Err(e) = setup(app) {
-                eprintln!("{e}");
-                app.dialog().message(e.to_string()).title("Cell can't start").blocking_show();
-                std::process::exit(1);
+            if let Err(e) = setup(app.handle()) {
+                give_up(app.handle(), e.to_string());
             }
             Ok(())
         })
@@ -379,7 +416,7 @@ fn main() {
     app.run(|app, event| match event {
         // Quit stops everything, unlike closing the window.
         RunEvent::Exit => {
-            if !app.state::<Leaves>().0.swap(true, Ordering::SeqCst) {
+            if app.try_state::<Leaves>().is_some_and(|leaves| !leaves.0.swap(true, Ordering::SeqCst)) {
                 let _ = app.state::<Core>().ask::<Value>("quit", json!({}));
             }
         }
