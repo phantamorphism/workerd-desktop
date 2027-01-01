@@ -48,6 +48,7 @@ export function reach(x, app) {
     x.open && ["Open to", "Anything on this computer can call it"],
     x.public.length > 0 && ["Open to all", `${list(x.public)}. Whoever reaches its address can ask for what's there, with no need to be one of its windows. The app decides what they get.`],
     x.secrets.length > 0 && ["Asks for", `Secrets: ${list(x.secrets)}`],
+    ...x.needs.map((n) => ["Needs", `${n.program}, a program that isn't on this computer yet.${n.install ? ` To install it: ${n.install}` : ""}`, { class: "ui-bad" }]),
     x.services.length > 0 && ["Runs", `${list(x.services)}. A native program can do anything that you can on this computer.`, { class: "ui-bad" }]);
 }
 

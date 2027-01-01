@@ -43,12 +43,12 @@ struct Shown {
 
 #[derive(Serialize)]
 struct Stored {
-    /// A Durable Object class, a bucket, a job, or all the queues and topics.
+    /// A Durable Object class, a bucket, a server, a job, or all the queues and topics.
     name: String,
     kind: &'static str,
     /// The worker that has the class. The others belong to the whole app.
     worker: Option<String>,
-    /// How many Durable Objects, files, runs, or queues and topics.
+    /// How many Durable Objects, files, runs, or queues and topics. What a server keeps is up to the server.
     count: usize,
     bytes: u64,
     folder: PathBuf,
@@ -286,6 +286,10 @@ impl Core {
         if app.has_queues() {
             let folder = state.join("queues");
             all.push(Stored { name: "Queues and topics".into(), kind: "list", worker: None, count: app.queues.len() + app.topics.len(), bytes: settings::size(&folder), folder });
+        }
+        for (name, _) in app.services.iter().filter(|(_, s)| s.is_server()) {
+            let folder = state.join("services").join(name);
+            all.push(Stored { name: name.clone(), kind: "server", worker: None, count: 0, bytes: settings::size(&folder), folder });
         }
         for job in app.jobs.keys() {
             let folder = state.join("jobs").join(job);

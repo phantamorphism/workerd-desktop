@@ -1,0 +1,50 @@
+{
+  "$schema": "../../app.schema.json",
+  "id": "dev.example.versitygw",
+  "name": "VersityGW",
+  "description": "Adds a kind of binding to Cell: buckets that apps share, on a storage server that runs on this computer.",
+  "icon": "icon.png",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "bucket": {
+      "main": "src/bucket.ts",
+      "bindings": {
+        "SERVER": { "service": "server" },
+        "KEY": { "key": "server" }
+      },
+      "network": "none"
+    }
+  },
+  "services": {
+    "server": {
+      "command": [
+        "versitygw",
+        "--port",
+        "{socket}",
+        "--socket-perm",
+        "0600",
+        "--region",
+        "us-east-1",
+        "--quiet",
+        "posix",
+        "--dir-perms",
+        "0700",
+        "--file-perms",
+        "0600",
+        "--sidecar",
+        "{data}/about/",
+        "{data}/files/"
+      ],
+      "env": { "ROOT_ACCESS_KEY_ID": "cell", "ROOT_SECRET_ACCESS_KEY": "{key}" },
+      "install": "brew install versitygw"
+    }
+  },
+  "kinds": {
+    "bucket": {
+      "name": "VersityGW bucket",
+      "about": "Files for more than one app, on a storage server of your own. The same name means the same files.",
+      "gives": "bucket",
+      "worker": "bucket"
+    }
+  }
+}

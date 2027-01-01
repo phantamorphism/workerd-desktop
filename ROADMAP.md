@@ -199,11 +199,19 @@ An app says which extensions come with it, and they're added with it and start a
 Git and for an app that a command opens; and one Restart runs the new code of the app and of its extensions, where a
 mistake in the app stops nothing and one in an extension leaves that one running as it was.
 
+## 22. Buckets on a storage server
+
+An extension that runs a storage server and adds its buckets to Cell. MinIO, the first idea, isn't maintained any more, so
+it's VersityGW. What's particular to that is in two places, so that another one that speaks S3 can take over.
+
+**Works when** two apps that choose the same bucket share its files and get the answers that R2 gives, also for names
+that a disk would mix up; the server listens on no port, and is gone when Cell is, however Cell ended; whatever an app
+was told is saved is there after the server was killed; a backup made while an app writes goes back whole; and without the
+program, Cell says how to get it. Tested on Linux, with VersityGW 1.12.0.
+
 ## Next
 
-- **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.
-  MinIO, the first idea for a server, isn't maintained any more. A server that wasn't written for Cell
-  needs `services` to give it a port or a socket, a folder for its data and a key.
+- **More kinds from extensions of Cell:** a mounted folder.
 
 ## Later
 

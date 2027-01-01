@@ -20,8 +20,10 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::service::{Kept, Task};
+
 const DRAIN: Duration = Duration::from_secs(3);
-const SERVICE_START: Duration = Duration::from_secs(10);
+pub(crate) const SERVICE_START: Duration = Duration::from_secs(10);
 /// How often to say that a folder of sockets is in use. macOS clears what nothing has touched for three
 /// days out of its temporary folder, and apps can run for longer.
 const TOUCH: Duration = Duration::from_secs(6 * 60 * 60);
@@ -35,7 +37,8 @@ const CONTROL_FD: i32 = 100;
 pub(crate) enum Order {
     Start(Box<Spec>),
     Stop { id: String },
-    /// Stops workerd in its tracks, with nothing closed and nothing lost, until `Release`.
+    /// Stops workerd in its tracks, and the servers that keep data for it, with nothing closed and nothing lost,
+    /// until `Release`.
     Hold { id: String },
     Release { id: String },
 }
@@ -55,7 +58,9 @@ pub(crate) struct Spec {
     /// The host's own socket, for an app that calls it.
     pub host: Option<PathBuf>,
     pub cwd: PathBuf,
+    /// The programs that were written for Cell, and the others.
     pub services: BTreeMap<String, Vec<String>>,
+    pub servers: BTreeMap<String, Task>,
     pub has_objects: bool,
     pub has_buckets: bool,
     pub has_queues: bool,
@@ -121,7 +126,7 @@ impl Drop for RemoveDir {
     }
 }
 
-fn exited_within(child: &mut Child, limit: Duration) -> bool {
+pub(crate) fn exited_within(child: &mut Child, limit: Duration) -> bool {
     let end = Instant::now() + limit;
     loop {
         if !matches!(child.try_wait(), Ok(None)) {
@@ -134,7 +139,7 @@ fn exited_within(child: &mut Child, limit: Duration) -> bool {
     }
 }
 
-fn try_lock(file: &File) -> io::Result<bool> {
+pub(crate) fn try_lock(file: &File) -> io::Result<bool> {
     match file.try_lock() {
         Ok(()) => Ok(true),
         Err(TryLockError::WouldBlock) => Ok(false),
@@ -276,10 +281,12 @@ enum Change {
     Hold,
     Release,
     WorkerdGone,
+    /// A server that wasn't told to ended, which is why the app can't go on.
+    ServerGone(String),
 }
 
 /// Stops a child in its tracks and waits until all of its threads have. Whatever it was writing is written by then.
-fn hold(pid: u32) -> bool {
+pub(crate) fn hold(pid: u32) -> bool {
     // SAFETY: the child hasn't been waited on, so the id is still its own.
     unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
     let end = Instant::now() + DRAIN;
@@ -305,6 +312,13 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
     let mut services = Vec::new();
     for (name, command) in &spec.services {
         services.push(start_service(spec, name, command)?);
+    }
+    let mut servers = Vec::new();
+    for (name, task) in &spec.servers {
+        let say = |why: &str| format!("service {name}: {why}");
+        let (said, gone) = (say(""), stop.clone());
+        let tell = move |why: String| drop(gone.send(Change::ServerGone(said + &why)));
+        servers.push(Kept::start(task, |out| drop(forward(&spec.id, name, out, None)), tell).map_err(|why| say(&why))?);
     }
 
     let mut cmd = Command::new(&spec.workerd);
@@ -332,6 +346,9 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
     }
     for name in spec.services.keys() {
         cmd.arg("--external-addr").arg(format!("service/{name}=unix:{}", socket_path(&spec.sockets, name).display()));
+    }
+    for (name, task) in &spec.servers {
+        cmd.arg("--external-addr").arg(format!("service/{name}={}", task.at.address()));
     }
     if let Some(host) = &spec.host {
         cmd.arg("--external-addr").arg(format!("host=unix:{}", host.display()));
@@ -381,24 +398,28 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
     });
 
     // SAFETY: the child is waited on only after this, so the id is still its own.
-    let go_on = || unsafe { libc::kill(pid as i32, libc::SIGCONT) };
+    let go_on = |servers: &mut Vec<Kept>| unsafe {
+        servers.iter_mut().for_each(Kept::release);
+        libc::kill(pid as i32, libc::SIGCONT)
+    };
     let mut still = false;
     let change = loop {
         match changes.recv_timeout(if still { HOLD } else { TOUCH }) {
             Err(RecvTimeoutError::Timeout) if still => {
-                go_on();
+                go_on(&mut servers);
                 still = false;
             }
             Err(RecvTimeoutError::Timeout) => touch(&spec.sockets),
             Ok(Change::Hold) => {
-                still = hold(pid);
+                // First whoever asks, then whoever answers.
+                still = hold(pid) && servers.iter_mut().all(Kept::hold);
                 if !still {
-                    go_on();
+                    go_on(&mut servers);
                 }
                 report(&Report::Held { id: spec.id.clone(), still });
             }
             Ok(Change::Release) => {
-                go_on();
+                go_on(&mut servers);
                 report(&Report::Released { id: spec.id.clone(), still: std::mem::take(&mut still) });
             }
             change => break change,
@@ -406,7 +427,7 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
     };
     if still {
         // It can't hear that it should stop until it goes on.
-        go_on();
+        go_on(&mut servers);
     }
     let result = match change {
         Ok(Change::WorkerdGone) => {
@@ -414,6 +435,12 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
             let _ = err.join();
             let why = last.lock().unwrap().join("\n");
             Err(if why.is_empty() { format!("workerd stopped ({status})") } else { why })
+        }
+        Ok(Change::ServerGone(why)) => {
+            report(&Report::Log { id: spec.id.clone(), source: "host".into(), line: why.clone() });
+            let _ = workerd.0.kill();
+            let _ = err.join();
+            Err(why)
         }
         _ => {
             // SAFETY: the child hasn't been waited on, so the id is still its own.

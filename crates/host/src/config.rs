@@ -408,6 +408,8 @@ pub enum Binding {
     Worker(String),
     /// A native service of this app.
     Service(String),
+    /// The key that Cell made for a service of this app, as text. It's another one at each start.
+    Key(String),
     /// A bucket for files. A worker sees what an R2 binding gives it.
     Bucket(Bucket),
     /// A job of this app, to run.
@@ -448,15 +450,34 @@ pub struct Window {
     pub open: bool,
 }
 
-/// A native program that runs beside workerd and answers HTTP on a Unix socket.
+/// A native program that runs beside workerd and answers HTTP.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Service {
-    /// The program and its arguments. The socket's path is added at the end.
+    /// The program and its arguments. One that was written for Cell gets the path of its Unix socket at the end, and
+    /// says "ready" when that's open.
+    ///
+    /// Any other server is told where to answer by `{socket}` or `{port}` in an argument, which stand for a path and
+    /// for a free port on this computer. `{data}` is a folder of its own in the app's data, and one that's named in
+    /// there with a `/` at the end is made first. `{key}` is a new random key at each start, for a binding of the kind
+    /// `key` too, and `{app}` is the app's folder.
     pub command: Vec<String>,
+    /// For a server that takes settings from its environment. The same can stand in these.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// How to get the program, for someone who doesn't have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<String>,
     /// The worker that takes its place on Cloudflare, where native programs don't run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloudflare: Option<Worker>,
+}
+
+impl Service {
+    /// Whether it's a server that wasn't written for Cell.
+    pub fn is_server(&self) -> bool {
+        self.command.iter().chain(self.env.values()).any(|part| part.contains("{socket}") || part.contains("{port}"))
+    }
 }
 
 fn root() -> String { "/".into() }
@@ -701,6 +722,16 @@ impl App {
             if s.command.first().is_none_or(String::is_empty) {
                 return err(format!("{at}.command"), "name the program to start".into());
             }
+            let parts = || s.command.iter().chain(s.env.values());
+            if !s.is_server() && (!s.env.is_empty() || parts().any(|p| p.contains("{data}") || p.contains("{key}"))) {
+                return err(format!("{at}.command"), "say with {socket} or {port} where it has to answer".into());
+            }
+            if parts().any(|p| p.contains("{socket}")) && parts().any(|p| p.contains("{port}")) {
+                return err(format!("{at}.command"), "use {socket} or {port}, not both".into());
+            }
+            if let Some(name) = s.env.keys().find(|n| !is_identifier(n)) {
+                return err(format!("{at}.env.{name}"), "use letters, digits and _ in a variable's name".into());
+            }
             if let Some(w) = &s.cloudflare {
                 self.check_worker(name, w, &format!("{at}.cloudflare"))?;
                 if !w.objects.is_empty() || w.bindings.values().any(|b| matches!(b, Binding::Service(_))) {
@@ -900,6 +931,9 @@ impl App {
                 }
                 Binding::Service(t) if !self.services.contains_key(t) => {
                     return err(at, format!("there is no service \"{t}\""));
+                }
+                Binding::Key(t) if !self.services.get(t).is_some_and(Service::is_server) => {
+                    return err(at, format!("there is no service \"{t}\" that Cell makes a key for"));
                 }
                 Binding::Job(t) if !self.jobs.contains_key(t) => return err(at, format!("there is no job \"{t}\"")),
                 Binding::Queue(t) if !self.queues.contains_key(t) => {

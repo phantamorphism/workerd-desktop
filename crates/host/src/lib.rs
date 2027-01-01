@@ -21,10 +21,11 @@ mod jobs;
 pub mod http;
 pub mod package;
 pub mod secrets;
+mod service;
 mod supervisor;
 mod swap;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -52,6 +53,7 @@ use jobs::Jobs;
 pub use jobs::{Run as JobRun, Shown as JobShown, State as JobState};
 pub use supervisor::touch;
 pub use swap::{Replaced, STAYS};
+use service::{At, Task};
 use supervisor::{Order, Report, Spec};
 
 const SUPERVISE: &str = "--cell-host-supervise";
@@ -73,6 +75,10 @@ pub fn init() {
     let role = args.next();
     if jobs::is_keeper(role.as_deref()) {
         jobs::keep();
+        std::process::exit(0);
+    }
+    if service::is_keeper(role.as_deref()) {
+        service::keep();
         std::process::exit(0);
     }
     if role.as_deref() != Some(OsStr::new(SUPERVISE)) {
@@ -314,6 +320,36 @@ fn choose_port(state: &Path, fixed: Option<u16>) -> Result<u16, String> {
     }
     let last = fs::read_to_string(state.join("port")).ok().and_then(|p| p.trim().parse().ok());
     Ok(last.filter(|&p| p != 0 && free(p)).unwrap_or(0))
+}
+
+/// Whether a program by this name is on this computer. One in an app's folder comes with the app.
+pub fn has_program(name: &str) -> bool {
+    name.contains('/') || service::find(name).is_some()
+}
+
+/// Fills in what a server is told at its start.
+fn server(name: &str, s: &config::Service, dir: &Path, state: &Path, sockets: &Path, key: &str) -> Result<Task, String> {
+    let data = state.join("services").join(name);
+    let at = if s.command.iter().chain(s.env.values()).any(|part| part.contains("{port}")) {
+        // It's free again when this returns, for the server to take.
+        At::Port(TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port())
+    } else {
+        At::Socket(supervisor::socket_path(sockets, name))
+    };
+    let (socket, port) = match &at {
+        At::Socket(path) => (path.to_string_lossy().into_owned(), String::new()),
+        At::Port(port) => (String::new(), port.to_string()),
+    };
+    let texts = [("{socket}", socket), ("{port}", port), ("{data}", data.to_string_lossy().into_owned()), ("{key}", key.to_owned()), ("{app}", dir.to_string_lossy().into_owned())];
+    let fill = |part: &String| texts.iter().fold(part.clone(), |part, (name, text)| part.replace(name, text));
+    let folders = s.command.iter().filter(|part| part.starts_with("{data}/") && part.ends_with('/')).map(|part| fill(part).into()).collect();
+    let mut command: Vec<_> = s.command.iter().map(fill).collect();
+    // "./server" is in the app's folder; a bare name is looked up as usual.
+    if Path::new(&command[0]).components().count() > 1 {
+        command[0] = dir.join(&command[0]).to_string_lossy().into_owned();
+    }
+    let env = s.env.iter().map(|(name, value)| (name.clone(), fill(value))).collect();
+    Ok(Task { command, env, at, data, folders, install: s.install.clone() })
 }
 
 /// Asks an app's gate for something, with the session once there is one.
@@ -773,18 +809,14 @@ impl Inner {
 
     fn prepare(&self, app: &App, dir: &Path, from: &Start) -> Result<Spec, String> {
         let state = self.state.join(&app.id);
-        let mut services: std::collections::BTreeMap<_, _> = app.services.iter().map(|(name, s)| (name.clone(), s.command.clone())).collect();
         let config = match &from.programs {
             None => build::build(app, dir, &state.join("build"), &self.tools.esbuild, from.within.as_deref())?,
-            Some(programs) => {
+            Some(_) => {
                 fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
-                for command in services.values_mut() {
-                    command[0] = programs.join(&command[0]).to_string_lossy().into_owned();
-                }
                 dir.join(package::BUILD).join(build::CONFIG)
             }
         };
-        let mut assets = std::collections::BTreeMap::new();
+        let mut assets = BTreeMap::new();
         for (name, a) in app.workers.iter().filter_map(|(name, w)| Some((name, w.assets.as_ref()?))) {
             assets.insert(name.clone(), match from.programs {
                 None => build::assets(name, a, dir)?,
@@ -792,7 +824,7 @@ impl Inner {
             });
         }
         let token = random_hex()?;
-        let mut vars = std::collections::BTreeMap::new();
+        let mut vars = BTreeMap::new();
         for name in app.secrets() {
             let value = secrets::get(&app.id, &name).map_err(|e| {
                 // Which one it was is for the app's own log.
@@ -806,16 +838,34 @@ impl Inner {
         }
         vars.insert("HOST_TOKEN".into(), token.clone());
         self.apps().get_mut(&app.id).unwrap().token = token;
+        let port = choose_port(&state, app.port)?;
+        let sockets = socket_dir()?;
+        let (mut services, mut servers, mut keys) = <(BTreeMap<_, _>, BTreeMap<_, _>, Vec<_>)>::default();
+        for (name, s) in &app.services {
+            let mut s = s.clone();
+            if let Some(programs) = &from.programs {
+                s.command[0] = programs.join(&s.command[0]).to_string_lossy().into_owned();
+            }
+            if s.is_server() {
+                let key = random_hex()?;
+                servers.insert(name.clone(), server(name, &s, dir, &state, &sockets, &key)?);
+                keys.push((build::key_variable(name), key));
+            } else {
+                services.insert(name.clone(), s.command);
+            }
+        }
+        vars.extend(keys);
         Ok(Spec {
             id: app.id.clone(),
             workerd: self.tools.workerd.clone(),
             config,
-            port: choose_port(&state, app.port)?,
+            port,
             state,
-            sockets: socket_dir()?,
+            sockets,
             host: app.calls_host().then(|| self.socket.clone()),
             cwd: dir.to_owned(),
             services,
+            servers,
             has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
             has_buckets: !app.buckets().is_empty(),
             has_queues: app.has_queues(),

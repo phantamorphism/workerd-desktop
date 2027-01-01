@@ -295,6 +295,19 @@
           ]
         },
         {
+          "description": "The key that Cell made for a service of this app, as text. It's another one at each start.",
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "key"
+          ]
+        },
+        {
           "description": "A bucket for files. A worker sees what an R2 binding gives it.",
           "type": "object",
           "properties": {
@@ -748,7 +761,7 @@
       ]
     },
     "Service": {
-      "description": "A native program that runs beside workerd and answers HTTP on a Unix socket.",
+      "description": "A native program that runs beside workerd and answers HTTP.",
       "type": "object",
       "properties": {
         "cloudflare": {
@@ -763,11 +776,25 @@
           ]
         },
         "command": {
-          "description": "The program and its arguments. The socket's path is added at the end.",
+          "description": "The program and its arguments. One that was written for Cell gets the path of its Unix socket at the end, and\nsays \"ready\" when that's open.\n\nAny other server is told where to answer by `{socket}` or `{port}` in an argument, which stand for a path and\nfor a free port on this computer. `{data}` is a folder of its own in the app's data, and one that's named in\nthere with a `/` at the end is made first. `{key}` is a new random key at each start, for a binding of the kind\n`key` too, and `{app}` is the app's folder.",
           "type": "array",
           "items": {
             "type": "string"
           }
+        },
+        "env": {
+          "description": "For a server that takes settings from its environment. The same can stand in these.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "install": {
+          "description": "How to get the program, for someone who doesn't have it.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,

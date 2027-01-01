@@ -60,7 +60,7 @@ export function renameObject(app, worker, from, to) {
 
 export function renameService(app, from, to) {
   if (!renameKey(app.services, from, to)) return false;
-  for (const { b } of bindings(app)) if (b.service === from) b.service = to;
+  for (const { b } of bindings(app)) { if (b.service === from) b.service = to; if (b.key === from) b.key = to; }
   return true;
 }
 

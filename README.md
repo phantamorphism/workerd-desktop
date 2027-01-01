@@ -163,7 +163,7 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
   `import page from "./page.html"` work. `objects` lists the Durable Object classes a worker exports, and `assets`
   a [folder of files](#a-folder-of-files) that it serves.
-- **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `job`, `bucket`, `queue`,
+- **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `key`, `job`, `bucket`, `queue`,
   `topic`, `secret`, `assets`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add more. A worker can
   reach nothing it isn't bound to, apart from the public internet, which `"network": "none"` turns off.
 - **Secrets:** app.json holds their names. The values are in the system's keychain. Set them in the app's settings, or
@@ -172,7 +172,8 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
   could see it. `<app>` can be a folder too, for an app that only runs by itself.
 - **`services`:** native programs that start with the app, such as a vault in Rust. Each answers HTTP
   on a Unix socket: it prints `ready` once it listens, then reads one line from stdin, the only
-  process id it should answer. See `examples/notes/vault`.
+  process id it should answer. See `examples/notes/vault`. It can also be
+  [a server that wasn't written for Cell](#a-server-of-someone-elses).
 - **`jobs`:** native programs that run once for each call, such as one that transcribes a recording. See
   [Jobs](#jobs).
 - **`windows`:** what opens with the app, and where in the app each one starts.
@@ -343,7 +344,8 @@ cell restore notes 5efe7e8b            # puts its data back to how it was then
 - **To restore,** Cell first gets the whole copy and checks every piece of it. Until then nothing happens to the app. Then
   it stops, gets the other data and starts again. What it had until now becomes a backup too, so you can go back again.
   If Cell or the computer stops in the middle, the app has the one or the other.
-- **One app at a time.** Data that it shares through another app, such as Shared bucket, goes with that other app.
+- **One app at a time.** Data that it shares through another app, such as Shared bucket or VersityGW, goes with that
+  other app.
 - **On another computer,** add the app to Cell there, name the same place, and `cell copies` shows the backups of both.
   Each Cell only takes away its own.
 
@@ -355,13 +357,13 @@ another server that speaks S3, add `--endpoint https://...`.
 In a container, run these with `docker exec`, and the key with `-e`. A folder has to be a volume of its own, since what
 isn't on one goes with the container.
 
-What's in a backup is everything that the app keeps with Cell: its Durable Objects, buckets, queues, topics, jobs, and
-when its schedules ran. What isn't:
+What's in a backup is everything that the app keeps with Cell: its Durable Objects, buckets, queues, topics, jobs, what
+its servers keep in `{data}`, and when its schedules ran. What isn't:
 
 - **Secrets.** A backup has only their names, and `restore` says which ones you have to set. What an app saves itself
   is in it, also if that's a token.
 - **The app.** Its code and its `app.json` are in your own folder.
-- **What a page keeps in the browser,** such as `localStorage`, and what a native service keeps somewhere else.
+- **What a page keeps in the browser,** such as `localStorage`, and what a native program keeps somewhere else.
 - **Apps that run with `--standalone`,** and published ones.
 
 Backups aren't encrypted, so whoever can read the folder or the bucket can read the data. A queue that's put back hands out its messages
@@ -387,7 +389,8 @@ const cat = await env.PHOTOS.get("2026/cat.jpg", { range: req.headers });
 - **The files are in a folder on your disk,** `buckets/<name>` in the app's own data. Its **Storage** tab
   says where, and how much is in it. The files there have codes for names, so open them through the app.
 - **A bucket belongs to its app.** Another app's bucket with the same name is another bucket. For one that
-  apps share, install the extension Shared bucket and choose its kind. See [Extensions of Cell](#extensions-of-cell).
+  apps share, install the extension Shared bucket or VersityGW and choose its kind. See
+  [Extensions of Cell](#extensions-of-cell).
 - **A new bucket** needs only its name in `app.json`: it's made, empty, when the app starts.
 
 To see it, install Files from the marketplace, or run `examples/files`.
@@ -506,6 +509,50 @@ The extension names its kinds in its `app.json`:
   that workerd describes at `ClusterBucket` in `workerd.capnp`.
 - **An app reaches only the names in its own `app.json`,** and the marketplace shows them before you install it.
 - **When the extension isn't running,** those calls fail and the app's log says why. They wait while it starts.
+
+### Buckets on a storage server
+
+**VersityGW** in the marketplace adds the same kind of bucket, kept by [VersityGW](https://github.com/versity/versitygw), a
+storage server that speaks S3. The program isn't part of Cell, so install it first: `brew install versitygw`, or take
+it from the project's releases. The marketplace says so when it's missing.
+
+- **It runs only while Cell does.** It starts and stops with the extension, and nothing is left when Cell is killed.
+  When the server falls over, it starts again.
+- **Only Cell reaches it.** It listens on no port, only on a socket in a folder of yours, with a key that's new each time.
+- **Your files are plain files,** in the folder that the extension's **Storage** tab shows. Names that would meet on a
+  disk are written differently there: `Trips/2026/beach_1.jpg` is `=trips.~/2026.~/beach_1.jpg`. Change them through an
+  app, because what you put there by hand isn't seen.
+- **It gives an app the answers that R2 does,** but a name can have about 800 characters, and fewer if many are
+  capitals or not in a to z.
+- **Backups** of the extension have all of it.
+
+For another server that speaks S3, change `services` in `examples/versitygw/app.json`, and `src/versitygw.ts`, which has its
+region, its bucket and how it names files. The rest is the same for all of them.
+
+### A server of someone else's
+
+Such a program doesn't know that it runs for an app. So its service says where things go, and Cell fills that in:
+
+```json
+"services": {
+  "server": {
+    "command": ["some-server", "--listen", "{socket}", "--data", "{data}/files/"],
+    "env": { "SECRET_KEY": "{key}" },
+    "install": "brew install some-server"
+  }
+},
+"workers": { "web": { "main": "web.js", "bindings": { "SERVER": { "service": "server" }, "KEY": { "key": "server" } } } }
+```
+
+- **`{socket}`** is the path of a Unix socket that only you can reach. A server that can't do that gets `{port}`, a free
+  port on this computer, which other programs can try too. One of the two has to be there.
+- **`{data}`** is its folder in the app's own data, so it's in the backups. Folders in it that the command names with a
+  `/` at the end are made first.
+- **`{key}`** is random and new at each start. The binding of the kind `key` gives it to a worker.
+- **It's ready** once it takes connections, and has 10 seconds for that. It gets nothing of your environment but `PATH`
+  and the like.
+- **It ends with the app,** whatever happens to Cell, and what it started ends too. When it ends by itself, the app
+  starts again. A published app can only bring along a program from its own folder.
 
 On Cloudflare a shared bucket is the R2 bucket with that same name. Other added kinds aren't there, and a
 published app can't bring an extension along yet.
@@ -633,7 +680,7 @@ window of yours, as `crates/manager` does.
 | `Dockerfile` | The core in a container |
 | `docs` | What a repository needs for Cell to install an app from it |
 | `packages/sdk` | The npm package: the command, and the types that workers import |
-| `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, an extension of Chat, Files, in a bucket, and Shared bucket, an extension of Cell |
+| `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, an extension of Chat, Files, in a bucket, and two extensions of Cell, Shared bucket and VersityGW |
 
 ```sh
 npm test                 # the library, against real workerd processes
@@ -641,6 +688,7 @@ npm run test:ui          # the manager and the shell in real windows. Linux only
 npm run test:web         # the manager in Chrome, apps from Git, several cores, and who gets in. No screen and no webview
 npm run test:docker      # two worktrees in two containers, in Chrome
 npm run test:package     # a published app, away from this repo. Linux only
+npm run test:versitygw   # buckets on a real VersityGW, which has to be installed. The part with windows is Linux only
 npm run test:npm         # the npm packages, installed in an empty project. Linux only
 npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler dev`
 ```

@@ -217,6 +217,7 @@ const KINDS = {
   object: { name: "Durable Object", says: "Something with saved data of its own, such as a chat room." },
   worker: { name: "Worker", says: "Another worker of this app, to send requests to." },
   service: { name: "Service", says: "A program that runs beside the app, from the Programs tab." },
+  key: { name: "Service key", says: "The key that Cell makes for a service that asks for one, new at each start." },
   job: { name: "Job", says: "A program to run once for each call, from the Programs tab." },
   bucket: { name: "Bucket", says: "A place for files. Type a name, like photos, and Cell makes it." },
   queue: { name: "Queue", says: "Sends messages to a queue from the Queues tab, for a worker to deal with later." },
@@ -249,11 +250,13 @@ function bindingRow(app, worker, name, b) {
   const objects = Object.entries(app.workers).flatMap(([w, x]) => Object.keys(x.objects ?? {}).map((c) => (w === worker ? c : `${w}.${c}`)));
   const set = (a, v) => { a.workers[worker].bindings[name] = { [kind]: v }; };
   const props = { "aria-label": `Target of ${name}` };
+  const keyed = Object.entries(app.services ?? {}).filter(([, s]) => [...s.command, ...Object.values(s.env ?? {})].some((part) => part.includes("{key}"))).map(([n]) => n);
   const to = {
     object: () => pick(`${at}/to`, b.object, objects, set, props),
     worker: () => pick(`${at}/to`, b.worker, Object.keys(app.workers), set, props),
     service: () => pick(`${at}/to`, b.service, Object.keys(app.services ?? {}), set, props),
     bucket: () => input(`${at}/to`, b.bucket, set, props),
+    key: () => pick(`${at}/to`, b.key, keyed, set, props),
     job: () => pick(`${at}/to`, b.job, Object.keys(app.jobs ?? {}), set, props),
     queue: () => pick(`${at}/to`, b.queue, Object.keys(app.queues ?? {}), set, props),
     topic: () => pick(`${at}/to`, b.topic, Object.keys(app.topics ?? {}), set, props),
@@ -264,7 +267,7 @@ function bindingRow(app, worker, name, b) {
     secret: () => input(`${at}/to`, b.secret, set, props),
     value: () => input(`${at}/to`, cfg.showValue(b.value), (a, v) => set(a, cfg.readValue(v)), props),
   }[fromAdded(b) ? "" : kind] ?? (fromAdded(b) && (() => sharedName(`${at}/to`, fromAdded(b), (a, v) => { fromAdded(a.workers[worker].bindings[name]).name = v; }, props)));
-  const kinds = [...Object.entries(KINDS).map(([value, k]) => ({ value, ...k })), ...newKinds().filter((k) => k.by.id !== app.id).map((k) => ({ value: k.from, name: k.name, says: k.about }))];
+  const kinds = [...Object.entries(KINDS).filter(([value]) => value !== "key" || keyed.length || kind === "key").map(([value, k]) => ({ value, ...k })), ...newKinds().filter((k) => k.by.id !== app.id).map((k) => ({ value: k.from, name: k.name, says: k.about }))];
   if (!kinds.some((k) => k.value === kind)) kinds.push({ value: kind, name: `${kind} (missing)`, says: "From an extension that isn't here. Install it, or choose something else." });
   /** The same name goes on, for example from Cell's own bucket to one that apps share. */
   const chosen = (k) => {
@@ -272,7 +275,7 @@ function bindingRow(app, worker, name, b) {
     if (!new_) return { [k]: k === "bucket" && had ? had : first[k] };
     return { [new_.gives === "bucket" ? "bucket" : "added"]: { from: k, name: had || "files" } };
   };
-  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, assets: true, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", key: keyed[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, assets: true, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (cfg.renameKey(a.workers[worker].bindings, name, v)) open.get(current).blank.delete(b); else el.value = name; }, { mono: true, "aria-label": `Name of binding ${name}` }),
     choose(`${at}/kind`, kind, kinds, (k) => edit((a) => { a.workers[worker].bindings[name] = chosen(k); }), { label: `Kind of ${name}` }),
@@ -421,13 +424,14 @@ const views = {
 
   services: (app) => [
     h("h2", { class: "part" }, "Services"),
-    h("p", { class: "hint" }, "A service is a native program that starts with the app and answers HTTP on a Unix socket. Only workers with a binding to it can call it."),
+    h("p", { class: "hint" }, "A service is a native program that starts with the app and answers HTTP. Only workers with a binding to it can call it."),
     ...Object.entries(app.services ?? {}).map(([n, s]) => h("section", {},
       h("header", {}, h("h3", {}, n), removeButton(`service ${n}`, (a) => { delete a.services[n]; })),
       h("div", { class: "grid" },
         field("Name", input(`s/${n}/name`, n, (a, v, el) => { if (!cfg.renameService(a, n, v)) el.value = n; })),
         field("Program", input(`s/${n}/program`, s.command[0], (a, v) => { a.services[n].command[0] = v; }, { mono: true })),
-        field("Arguments, separated by spaces", input(`s/${n}/args`, s.command.slice(1).join(" "), (a, v) => { a.services[n].command.splice(1, Infinity, ...v.split(/\s+/).filter(Boolean)); }, { mono: true }))))),
+        field("Arguments, separated by spaces", input(`s/${n}/args`, s.command.slice(1).join(" "), (a, v) => { a.services[n].command.splice(1, Infinity, ...v.split(/\s+/).filter(Boolean)); }, { mono: true }))),
+      (s.install || s.env) && h("p", { class: "hint" }, [s.install && `To install it: ${s.install}.`, s.env && `It also gets ${Object.keys(s.env).join(" and ")}, from app.json.`].filter(Boolean).join(" ")))),
     button("Add service", () => edit((a) => { const s = (a.services ??= {}); s[cfg.free(s, "service")] = { command: ["./program"] }; })),
     jobs.draw(app, about()),
   ],
@@ -494,7 +498,7 @@ const views = {
     if (!list.length && shares.length) return kept;
     return list.length ? [
       h("table", { class: "ui-table" }, h("tr", {}, h("th", {}, "Name"), h("th", { class: "ui-number" }, "Holds"), h("th", { class: "ui-number" }, "Size"), h("th", { class: "path" }, "Folder")),
-        list.map((s) => h("tr", {}, h("td", {}, code(s.name), h("small", {}, { object: `Class in ${s.worker}`, file: "Bucket", run: "Job", list: "What they hold" }[s.kind])), h("td", { class: "ui-number" }, many(s.count, s.kind)), h("td", { class: "ui-number" }, bytes(s.bytes)), h("td", { class: "path" }, code(s.folder.split(/(?<=\/)/).flatMap((part) => [part, h("wbr")])))))),
+        list.map((s) => h("tr", {}, h("td", {}, code(s.name), h("small", {}, { object: `Class in ${s.worker}`, file: "Bucket", run: "Job", server: "Service", list: "What they hold" }[s.kind])), h("td", { class: "ui-number" }, s.kind === "server" ? "" : many(s.count, s.kind)), h("td", { class: "ui-number" }, bytes(s.bytes)), h("td", { class: "path" }, code(s.folder.split(/(?<=\/)/).flatMap((part) => [part, h("wbr")])))))),
       h("p", { class: "hint" }, [list.some((s) => s.worker) && "Each Durable Object is one SQLite file.", list.some((s) => s.kind === "file") && "In a bucket's folder, files have codes for names. The app knows them by their own.", "Removing an app from Cell leaves all of it here."].filter(Boolean).join(" ")),
       kept,
     ] : [h("p", {}, "This app stores nothing: it has no Durable Object classes, buckets, queues or jobs.")];

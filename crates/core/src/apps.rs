@@ -227,6 +227,8 @@ pub struct Found {
     /// Folders that answer also without being one of its windows.
     public: Vec<String>,
     services: Vec<String>,
+    /// The programs that it needs and that aren't on this computer yet.
+    needs: Vec<Needed>,
     /// Whether anything on this computer can call it.
     open: bool,
     secrets: Vec<String>,
@@ -259,6 +261,12 @@ fn brought(app: &App, dir: &Path, folder: &str) -> Answer<PathBuf> {
 /// The ids of the extensions that come with an app, without those that can't be used.
 pub fn brings(app: &App, dir: &Path) -> Vec<String> {
     app.brings.iter().filter_map(|folder| App::load(&brought(app, dir, folder).ok()?).ok()).map(|own| own.id).collect()
+}
+
+#[derive(Debug, Serialize)]
+pub struct Needed {
+    program: String,
+    install: Option<String>,
 }
 
 /// Text from someone else's app.json, with nothing in it that could hide or turn round what's beside it.
@@ -295,6 +303,7 @@ fn found(dir: PathBuf, app: App) -> Found {
         network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
         public: app.public.clone(),
         services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
+        needs: app.services.values().filter(|s| s.is_server() && !cell_host::has_program(&s.command[0])).map(|s| Needed { program: plain(&s.command[0]), install: s.install.as_deref().map(plain) }).collect(),
         open: app.access == Access::Local,
         secrets: app.secrets(),
         links: Links::of(app),

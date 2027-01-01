@@ -211,6 +211,8 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
             Binding::Offered(_) | Binding::Added(_) => unreachable!("refused before"),
             // The same name in env, so the code reads it the same way.
             Binding::Secret(_) => secrets.push(key.clone()),
+            // What takes the service's place there is another worker, and only this app reaches it.
+            Binding::Key(_) => drop(vars.insert(key.clone(), "".into())),
             Binding::Value(v) => drop(vars.insert(key.clone(), v.clone())),
         }
     }
