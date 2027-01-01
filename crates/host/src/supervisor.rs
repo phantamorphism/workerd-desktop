@@ -25,6 +25,8 @@ const SERVICE_START: Duration = Duration::from_secs(10);
 /// How often to say that a folder of sockets is in use. macOS clears what nothing has touched for three
 /// days out of its temporary folder, and apps can run for longer.
 const TOUCH: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long an app can be held still. It goes on by itself after that, whatever the host is doing.
+const HOLD: Duration = Duration::from_secs(120);
 /// The descriptor that workerd reports its port on. High, so it's clear of what Rust uses.
 const CONTROL_FD: i32 = 100;
 
@@ -33,6 +35,9 @@ const CONTROL_FD: i32 = 100;
 pub(crate) enum Order {
     Start(Box<Spec>),
     Stop { id: String },
+    /// Stops workerd in its tracks, with nothing closed and nothing lost, until `Release`.
+    Hold { id: String },
+    Release { id: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,6 +72,10 @@ pub(crate) enum Report {
     Started { id: String, pid: u32 },
     Listening { id: String, port: u16 },
     Log { id: String, source: String, line: String },
+    /// Whether it's still now.
+    Held { id: String, still: bool },
+    /// It goes on. `still` says whether it was still all along.
+    Released { id: String, still: bool },
     /// The app is down. `reason` is set when nobody asked for it.
     Stopped { id: String, reason: Option<String> },
 }
@@ -140,7 +149,7 @@ fn open_lock(file: &Path) -> io::Result<File> {
 /// Locks an app's data. workerd holds the same lock, as its stdin. There is one supervisor per
 /// state folder, so if the lock is taken, its holder is a workerd whose supervisor was killed: its
 /// process id is in the file, and it's stopped before the data is opened again.
-fn lock(state: &Path) -> io::Result<File> {
+pub(crate) fn lock(state: &Path) -> io::Result<File> {
     fs::create_dir_all(state)?;
     let mut file = open_lock(&state.join("lock"))?;
     if !try_lock(&file)? {
@@ -264,7 +273,29 @@ fn start_service(spec: &Spec, name: &str, command: &[String]) -> Result<(Guard, 
 
 enum Change {
     Stop,
+    Hold,
+    Release,
     WorkerdGone,
+}
+
+/// Stops a child in its tracks and waits until all of its threads have. Whatever it was writing is written by then.
+fn hold(pid: u32) -> bool {
+    // SAFETY: the child hasn't been waited on, so the id is still its own.
+    unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
+    let end = Instant::now() + DRAIN;
+    while Instant::now() < end {
+        // SAFETY: plain system call on a struct that lives here. WNOWAIT leaves the child for whoever waits for its end.
+        let (told, code) = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let what = libc::WSTOPPED | libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            (libc::waitid(libc::P_PID, pid as libc::id_t, &raw mut info, what) == 0 && info.si_pid() != 0, info.si_code)
+        };
+        if told {
+            return code == libc::CLD_STOPPED;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    false
 }
 
 /// Runs one app until it's told to stop or workerd ends. An error is why it isn't running any more.
@@ -349,12 +380,34 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
         let _ = gone.send(Change::WorkerdGone);
     });
 
+    // SAFETY: the child is waited on only after this, so the id is still its own.
+    let go_on = || unsafe { libc::kill(pid as i32, libc::SIGCONT) };
+    let mut still = false;
     let change = loop {
-        match changes.recv_timeout(TOUCH) {
+        match changes.recv_timeout(if still { HOLD } else { TOUCH }) {
+            Err(RecvTimeoutError::Timeout) if still => {
+                go_on();
+                still = false;
+            }
             Err(RecvTimeoutError::Timeout) => touch(&spec.sockets),
+            Ok(Change::Hold) => {
+                still = hold(pid);
+                if !still {
+                    go_on();
+                }
+                report(&Report::Held { id: spec.id.clone(), still });
+            }
+            Ok(Change::Release) => {
+                go_on();
+                report(&Report::Released { id: spec.id.clone(), still: std::mem::take(&mut still) });
+            }
             change => break change,
         }
     };
+    if still {
+        // It can't hear that it should stop until it goes on.
+        go_on();
+    }
     let result = match change {
         Ok(Change::WorkerdGone) => {
             let status = workerd.0.wait().map_err(|e| e.to_string())?;
@@ -409,6 +462,11 @@ pub(crate) fn supervise(state: &Path, sockets: &Path) -> io::Result<()> {
     });
 
     type Running = HashMap<String, (Sender<Change>, thread::JoinHandle<()>)>;
+    let tell = |running: &Running, id: &str, change| {
+        if let Some((tx, _)) = running.get(id) {
+            let _ = tx.send(change);
+        }
+    };
     let mut running: Running = HashMap::new();
     for line in io::stdin().lines() {
         match serde_json::from_str(&line?).map_err(io::Error::other)? {
@@ -425,11 +483,9 @@ pub(crate) fn supervise(state: &Path, sockets: &Path) -> io::Result<()> {
                 });
                 running.insert(id, (tx, thread));
             }
-            Order::Stop { id } => {
-                if let Some((tx, _)) = running.get(&id) {
-                    let _ = tx.send(Change::Stop);
-                }
-            }
+            Order::Stop { id } => tell(&running, &id, Change::Stop),
+            Order::Hold { id } => tell(&running, &id, Change::Hold),
+            Order::Release { id } => tell(&running, &id, Change::Release),
         }
     }
     for (tx, _) in running.values() {
