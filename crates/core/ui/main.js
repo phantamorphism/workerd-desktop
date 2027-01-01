@@ -279,7 +279,7 @@ function bindingRow(app, worker, name, b) {
   const objects = Object.entries(app.workers).flatMap(([w, x]) => Object.keys(x.objects ?? {}).map((c) => (w === worker ? c : `${w}.${c}`)));
   const set = (a, v) => { a.workers[worker].bindings[name] = { [kind]: v }; };
   const props = { "aria-label": `Target of ${name}` };
-  const keyed = Object.entries(app.services ?? {}).filter(([, s]) => [...s.command, ...Object.values(s.env ?? {})].some((part) => part.includes("{key}"))).map(([n]) => n);
+  const keyed = Object.entries(app.services ?? {}).filter(([, s]) => [...s.command ?? [], ...Object.values(s.env ?? {})].some((part) => part.includes("{key}"))).map(([n]) => n);
   const to = {
     object: () => pick(`${at}/to`, b.object, objects, set, props),
     worker: () => pick(`${at}/to`, b.worker, Object.keys(app.workers), set, props),
