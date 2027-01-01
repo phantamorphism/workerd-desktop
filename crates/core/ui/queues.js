@@ -1,6 +1,6 @@
 // The queues and topics of an app: what app.json says about each, and what's in them now.
 import { free, renameQueue, renameTopic } from "./config.js";
-import { ask, button, bytes, field, h, invoke } from "./dom.js";
+import { ask, button, bytes, check, field, h, invoke } from "./dom.js";
 
 const many = (n, what) => `${n}\u00a0${what}${n === 1 ? "" : "s"}`;
 const number = (v) => (/^\d+$/.test(v) ? +v : v || undefined);
@@ -12,14 +12,14 @@ export function inside(kind, name, { id, now, act, when }) {
   const waiting = s.count - s.out;
   const says = [
     waiting ? `${waiting} waiting` : !s.out && "Empty", s.out > 0 && `${s.out} with the worker`, s.retrying > 0 && `${s.retrying} to try again`, s.later > 0 && `${s.later} for later`,
-    s.oldest && `The oldest is from ${when(s.oldest)}`, s.failed && h("span", { class: "bad" }, `Last failed ${when(s.failed)}`), s.delivered && `Last done ${when(s.delivered)}`, s.place !== null && `Is at event ${Math.max(0, s.place)}`,
+    s.oldest && `The oldest is from ${when(s.oldest)}`, s.failed && h("span", { class: "ui-bad" }, `Last failed ${when(s.failed)}`), s.delivered && `Last done ${when(s.delivered)}`, s.place !== null && `Is at event ${Math.max(0, s.place)}`,
   ].filter(Boolean).flatMap((x, n) => (n ? [" · ", x] : [x]));
   return el(h("small", {}, says),
     s.back > 0 && button("Send back", () => act(id, () => invoke("send_back", { id, queue: name })), { title: "To the queues that they came from, to be tried again", "aria-label": `Send back what's in ${name}` }),
     waiting > 0 && button("Empty", () => ask({
-      title: `Empty ${name}?`, say: `${many(waiting, "message")} will be deleted, and nobody gets ${waiting === 1 ? "it" : "them"}.`, yes: "Delete",
+      title: `Empty ${name}?`, say: `${many(waiting, "message")} will be deleted, and nobody gets ${waiting === 1 ? "it" : "them"}.`, yes: "Delete", danger: true,
       then: () => act(id, () => invoke("empty_queue", { id, queue: name })),
-    }), { class: "plain", "aria-label": `Empty ${name}` }));
+    }), { class: "ui-plain", "aria-label": `Empty ${name}` }));
 }
 
 export function draw(app, does) {
@@ -53,7 +53,7 @@ export function draw(app, does) {
     h("div", { class: "grid" },
       field("Name", input(`t/${name}/name`, name, (a, v, el) => { if (!renameTopic(a, name, v)) el.value = name; })),
       field("Keeps events for, in days", input(`t/${name}/keep`, t.keepDays, (a, v) => { a.topics[name].keepDays = number(v); }, { placeholder: "7" })),
-      h("label", { class: "check" }, h("input", { type: "checkbox", "data-key": `t/${name}/shared`, checked: t.shared, onchange: (e) => edit((a) => { a.topics[name].shared = e.target.checked || undefined; }) }), h("span", {}, "Other apps can follow it"))));
+      check(`t/${name}/shared`, "Other apps can follow it", t.shared, (on) => edit((a) => { a.topics[name].shared = on || undefined; }))));
   return [
     h("h2", { class: "part" }, "Queues"),
     h("p", { class: "hint" }, "A queue keeps messages until a worker has dealt with each. A worker sends with a binding of the kind Queue, and another gets them in its queue(), as on Cloudflare."),

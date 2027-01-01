@@ -12,7 +12,7 @@ try {
   const env = coreEnv("platform"), dir = copy("clock");
   core = await serve(env, dir);
   p = await browse(core.address);
-  await p.until("the app runs", () => p.run(() => document.querySelector("#side .dot.running") !== null));
+  await p.until("the app runs", () => p.run(() => document.querySelector("#side [data-state=running]") !== null));
 
   // Schedules.
   await p.tab("workers");
@@ -28,6 +28,7 @@ try {
   await p.run(() => document.querySelector(".going").closest("section").querySelector("h4").scrollIntoView());
   await p.picture("schedules");
   await p.click("Add schedule to late");
+  await p.css("[data-key='late/s/1/cron']");
   check("a new one starts as every hour", (await p.run(() => document.querySelector("[data-key='late/s/1/cron']").value)) === "0 * * * *");
   await p.fill("[data-key='late/s/1/cron']", "0 25 * * *");
   check("a mistake in it is explained", await p.sees("app.json, workers.late.schedules[1].cron: 25 isn't an hour from 0 to 23"));
@@ -137,7 +138,7 @@ try {
   const workerd = () => tree(core.pid).find((t) => t.args.includes("--control-fd"))?.pid, before = workerd();
   process.kill(before, "SIGKILL");
   check("an app that fell over says that it's coming back", await p.sees("It starts again by itself in a moment"));
-  check("and is back", await p.until("running", () => p.run(() => document.querySelector("#side .dot.running") !== null)) && workerd() !== before);
+  check("and is back", await p.until("running", () => p.run(() => document.querySelector("#side [data-state=running]") !== null)) && workerd() !== before);
 
   // Starting with the computer.
   const login = coreEnv("login", { XDG_CONFIG_HOME: join(temp, "config") });

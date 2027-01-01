@@ -15,7 +15,7 @@ const launched = async () => { p = await launch(manager, [], env); };
 let p;
 try {
   await launched();
-  await p.click("Add app"); await p.fill("dialog input", files); await p.click("Add"); await p.click("Add and start");
+  await p.click("Add app"); await p.fill("dialog .pick input", files); await p.click("Add"); await p.click("Add and start");
   check("an app with a bucket runs", await p.sees("1 running"));
   await sleep(1200);
   check("its settings show the bucket, empty", await stored("Bucket\\s+0 files\\s+0 B"));
@@ -49,7 +49,7 @@ try {
   await p.click("Add binding to web");
   await p.kind("web/b/NEW", "Bucket");
   await p.fill("[data-key='web/b/NEW/to']", "drafts");
-  await p.until("ready", async () => p.run(() => document.querySelector(".save .main")?.disabled === false));
+  await p.until("ready", async () => p.run(() => document.querySelector(".save .ui-main")?.disabled === false));
   await p.click("Save and restart");
   check("a second bucket can be added there", await p.until("saved", async () => json().workers.web.bindings.NEW?.bucket === "drafts") && await stored("drafts\\s+Bucket\\s+0 files") && await stored("files\\s+Bucket\\s+1 file"));
 
@@ -57,7 +57,7 @@ try {
   await launched();
   await p.sees("1 running", 15000);
   check("the file is there the next time", await stored("files\\s+Bucket\\s+1 file\\s+8 KB"));
-  await p.click("Remove"); await p.click("css:dialog button.main");
+  await p.click("Remove"); await p.click("css:dialog .ui-main");
   check("removing the app leaves its files", await p.sees("No apps yet") && existsSync(join(data, "apps", F, "buckets/files/objects")));
   await p.quit("Cell");
 } catch (e) {

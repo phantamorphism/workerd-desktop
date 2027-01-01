@@ -3,7 +3,6 @@
   "productName": "Cell",
   "version": "0.1.0",
   "identifier": "dev.example.cell",
-  "build": { "frontendDist": "../core/ui" },
   "app": {
     "withGlobalTauri": true,
     "windows": [],

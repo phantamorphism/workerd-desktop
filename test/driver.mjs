@@ -42,7 +42,7 @@ async function drive(program, env, capabilities) {
   const lit = (t) => (t.includes('"') ? `'${t}'` : `"${t}"`);
   const page = {
     css: (q, wait) => find("css selector", q, wait),
-    button: (t, wait) => find("xpath", `//button[normalize-space()=${lit(t)} or @aria-label=${lit(t)}]`, wait),
+    button: (t, wait) => find("xpath", `(//button | //label[input])[normalize-space()=${lit(t)} or @aria-label=${lit(t)}]`, wait),
     async click(what) {
       for (let i = 0; ; i++) {
         const el = await (what.startsWith("css:") ? page.css(what.slice(4)) : page.button(what));
@@ -53,7 +53,9 @@ async function drive(program, env, capabilities) {
     /** Opens the settings of the app that shows, at one of the tabs there. */
     async tab(name) {
       if (await page.run(() => !document.querySelector("#head"))) await page.click("css:[data-setup]");
-      if (name) await page.click(`css:[data-tab=${name}]`);
+      if (!name) return;
+      await page.click(`css:[data-tab=${name}]`);
+      await page.css(`[data-part=${name}]`);
     },
     /** Replaces a field's text by typing, and leaves the field. */
     async fill(q, text) {
@@ -76,7 +78,11 @@ async function drive(program, env, capabilities) {
     /** Chooses the kind of a binding, by its name in the list. */
     async kind(binding, name) {
       await page.click(`css:.choose[data-key='${binding}/kind']`);
-      const el = await find("xpath", `//*[@data-for="${binding}/kind"]/*[b=${lit(name)}]`);
+      const list = `.choices:popover-open[data-for="${binding}/kind"]`;
+      await page.css(list);
+      // WebKit's driver doesn't scroll in a list that lies over the page.
+      await page.run((list, name) => [...document.querySelectorAll(`${list} button`)].find((b) => b.querySelector("b").textContent === name).scrollIntoView({ block: "nearest" }), list, name);
+      const el = await find("xpath", `//*[@data-for="${binding}/kind"]//button[.//b=${lit(name)}]`);
       await call("POST", `${s}/element/${el}/click`, {});
       await sleep(80);
     },

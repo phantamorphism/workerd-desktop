@@ -11,6 +11,9 @@ use cell_host::config::FILE;
 use cell_host::{App, Event, Host, Status, Tools};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
+/// What shows when the app can't run.
+const PAGE: cell_palette::Files = &[("index.html", include_bytes!("../ui/index.html")), ("problem.css", include_bytes!("../ui/problem.css")), ("problem.js", include_bytes!("../ui/problem.js"))];
+
 static HOST: OnceLock<Arc<Host>> = OnceLock::new();
 
 fn start(handle: &AppHandle) -> Result<(), String> {
@@ -90,7 +93,7 @@ fn main() {
             });
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(tauri::generate_context!(assets = cell_desktop::Page(&[PAGE, cell_palette::FILES])))
         .expect("start Tauri")
         .run(|_, event| {
             if let RunEvent::Exit = event
