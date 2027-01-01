@@ -237,6 +237,7 @@ const KINDS = {
   windows: { name: "App windows", says: "Lets the worker open, close and retitle this app's windows." },
   app: { name: "Another app", says: "Something that another app here offers, to ask it questions." },
   local: { name: "One address", says: "One program on this computer, or one device on your home network." },
+  loader: { name: "Code loader", says: "Runs code that the app gets while it runs, such as a plugin or a tool." },
   extensions: { name: "Extensions", says: "What extensions add to this app, at a point from the Extensions tab." },
   offered: { name: "From the app it extends", says: "For an extension: something that its app lets it use, by name." },
   value: { name: "Value", says: "A fixed setting, such as a number or some text." },
@@ -274,6 +275,7 @@ function bindingRow(app, worker, name, b) {
     topic: () => pick(`${at}/to`, b.topic, Object.keys(app.topics ?? {}), set, props),
     assets: () => h("span", { class: "ui-soft" }, app.workers[worker].assets?.directory ?? "Fill in Folder of files above"),
     windows: () => h("span", { class: "ui-soft" }, "This app's own windows"),
+    loader: () => h("span", { class: "ui-soft" }, "Code that isn't in the app's folder"),
     extensions: () => pick(`${at}/to`, b.extensions, app.accepts ?? [], set, props),
     offered: () => input(`${at}/to`, b.offered, set, props),
     app: () => input(`${at}/to`, b.app, set, { ...props, mono: true, placeholder: "dev.example.news/content", list: `${at}/offers` }),
@@ -295,7 +297,7 @@ function bindingRow(app, worker, name, b) {
     if (!new_) return { [k]: k === "bucket" && had ? had : first[k] };
     return { [new_.gives === "bucket" ? "bucket" : "added"]: { from: k, name: had || "files" } };
   };
-  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, app: openOffers()[0] ?? "", local: "", assets: true, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, app: openOffers()[0] ?? "", local: "", assets: true, windows: true, loader: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (cfg.renameKey(a.workers[worker].bindings, name, v)) open.get(current).blank.delete(b); else el.value = name; }, { mono: true, "aria-label": `Name of binding ${name}` }),
     choose(`${at}/kind`, kind, kinds, (k) => edit((a) => { a.workers[worker].bindings[name] = chosen(k); }), { label: `Kind of ${name}` }),

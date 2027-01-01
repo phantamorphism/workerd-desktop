@@ -67,6 +67,7 @@ export function reach(x, app) {
     ["Sites", sites(x.network)],
     x.asks.length > 0 && ["Asks", asked(x)],
     x.addresses.length > 0 && ["Reaches", list(x.addresses.map((a) => `${a}, ${placeOf(a)}`))],
+    x.loads && ["Loads code", "It can run code that isn't in its repository, such as a plugin that it gets later. You aren't asked each time. That code can reach no more than the app can."],
     x.frames.length > 0 && ["Shows", `Pages of ${list(x.frames)}, in frames in its windows`],
     x.open && ["Open to", "Anything on this computer can call it"],
     x.public.length > 0 && ["Open to all", `${list(x.public)}. Whoever reaches its address can ask for what's there, with no need to be one of its windows. The app decides what they get.`],

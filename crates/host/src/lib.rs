@@ -876,7 +876,7 @@ impl Inner {
             has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
             has_buckets: !app.buckets().is_empty(),
             has_queues: app.has_queues(),
-            experimental: app.kept().iter().any(|(_, k)| !k.seen) || !assets.is_empty() || !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
+            experimental: app.kept().iter().any(|(_, k)| !k.seen) || !assets.is_empty() || !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.loads_code() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
             assets,
             containers: gate.map(|g| g.session),
             env: vars,

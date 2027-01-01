@@ -306,7 +306,8 @@ impl Core {
                 for file in fs::read_dir(&folder).into_iter().flatten().flatten() {
                     let name = file.file_name().to_string_lossy().into_owned();
                     bytes += file.metadata().map_or(0, |m| m.len());
-                    count += usize::from(name.ends_with(".sqlite") && name != "metadata.sqlite");
+                    // What loaded code keeps in an object is in files beside it, with a number: `<object>.1.sqlite`.
+                    count += usize::from(name.strip_suffix(".sqlite").is_some_and(|object| object != "metadata" && !object.contains('.')));
                 }
                 all.push(Stored { name: class.clone(), kind: "object", worker: Some(worker.clone()), count, bytes, folder });
             }

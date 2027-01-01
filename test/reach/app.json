@@ -13,7 +13,7 @@
         "SIGNS": { "worker": "signs" }
       }
     },
-    "listed": { "main": "sends.js", "network": ["http://localhost:8801", "*.sites.test"] },
+    "listed": { "main": "sends.js", "network": ["http://localhost:8801", "*.sites.test"], "bindings": { "LOADER": { "loader": true } } },
     "keyed": {
       "main": "sends.js",
       "bindings": {

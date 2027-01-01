@@ -73,6 +73,8 @@ try {
   r = await send("listed", { url: "http://localhost:8801/", ws: 1 });
   check("a WebSocket works", r.status === 101 && r.text === "hello", JSON.stringify(r));
   check("a raw connection doesn't", !(await (await fetchText("listed", { tcp: "localhost:8805" })).includes("raw")));
+  const loaded = [await send("listed", { loads: "http://localhost:8801/" }), await send("listed", { loads: "http://localhost:8802/" })];
+  check("code that it loads is kept to the same list", loaded[0].status === 200 && loaded[1].refused === "http://localhost:8802" && loaded.every((l) => !l.raw.includes("raw")) && !got.length, JSON.stringify(loaded));
   r = await send("listed", { url: "http://localhost:8801/slow", ms: 300 });
   check("giving up reaches the site", /TimeoutError/.test(r.error) && await until(() => got.some((g) => g.left === "/slow"), 30), JSON.stringify(r));
   const refusals = (await log()).split("\n").filter((l) => l.includes("refused http://localhost:8802"));

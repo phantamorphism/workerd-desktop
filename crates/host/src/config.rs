@@ -524,6 +524,8 @@ pub enum Binding {
     Windows(bool),
     /// The files in this worker's own `assets`, to `fetch()`: always `true`.
     Assets(bool),
+    /// Cloudflare's Worker Loader, to run code that the app gets while it runs: always `true`.
+    Loader(bool),
     /// A plain value. Text arrives as a string, anything else as parsed JSON.
     Value(Value),
 }
@@ -632,6 +634,11 @@ impl App {
 
     pub fn uses_windows(&self) -> bool {
         self.workers.values().any(|w| w.bindings.values().any(|b| matches!(b, Binding::Windows(_))))
+    }
+
+    /// Whether it can run code that isn't in its folder.
+    pub fn loads_code(&self) -> bool {
+        self.bound().any(|b| matches!(b, Binding::Loader(_)))
     }
 
     fn bound(&self) -> impl Iterator<Item = &Binding> {
@@ -1139,7 +1146,7 @@ impl App {
                 Binding::Offered(t) if !is_name(t) => return err(at, "name what the other app offers".into()),
                 Binding::Assets(false) => return err(at, "use true, or take the binding out".into()),
                 Binding::Assets(_) if w.assets.is_none() => return err(at, "this worker has no \"assets\"".into()),
-                Binding::Windows(false) => return err(at, "use true, or take the binding out".into()),
+                Binding::Windows(false) | Binding::Loader(false) => return err(at, "use true, or take the binding out".into()),
                 Binding::Secret(s) if !is_identifier(s.name()) => {
                     return err(at, "use letters, digits and _ in a secret's name".into());
                 }
@@ -1223,6 +1230,7 @@ mod tests {
             (r#"{"offers":{"x":{"worker":"api","shared":true}}}"#, "app.json, offers.x: there is no worker \"api\""),
             (r#"{"workers":{"web":{"assets":{"directory":"../other"}}}}"#, "app.json, workers.web.assets.directory: name a folder in the app's own folder"),
             (r#"{"workers":{"web":{"bindings":{"F":{"assets":true}}}}}"#, "app.json, workers.web.bindings.F: this worker has no \"assets\""),
+            (r#"{"workers":{"web":{"bindings":{"L":{"loader":false}}}}}"#, "app.json, workers.web.bindings.L: use true, or take the binding out"),
             (r#"{"workers":{"web":{"main":"","assets":{"directory":"x","runWorkerFirst":true}}}}"#, "app.json, workers.web.assets.runWorkerFirst: this worker has no script"),
             (r#"{"workers":{"web":{"main":"","assets":{"directory":"x"}}}}"#, "app.json, workers.web.objects: this is for a worker with a script"),
             (r#"{"workers":{"web":{"main":""}}}"#, "app.json, workers.web.main: name the worker's script"),
