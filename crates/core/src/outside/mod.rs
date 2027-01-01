@@ -426,7 +426,7 @@ impl Core {
 
     /// Puts an app on the internet, for whoever has a pass.
     pub(crate) fn share(self: &Arc<Self>, id: &str, port: Option<u16>, host: Option<String>) -> Answer<()> {
-        let app = cell_host::App::load(&self.registry.find(id)?.dir)?;
+        let app = self.registry.find(id)?.app()?;
         // Many apps trust whoever reaches them, since only their own windows could. So it's for the app to say.
         if app.outside.as_ref().is_none_or(Vec::is_empty) {
             return Err(format!("{} isn't made to be reached from outside. An app that is says what's for others in its app.json, in \"outside\".", app.name));

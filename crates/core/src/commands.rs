@@ -128,6 +128,11 @@ impl Core {
             }),
             "check" => with!(args, |id: String, text: String| say(apps::check(&id, &text))),
             "write" => with!(args, |id: String, base: String, text: String| say(self.write(&id, &base, &text)?)),
+            // --- How an app shows here. app.json stays as it is ---
+            // Without a name or a group that one stays too, and an empty one goes back to what the app says.
+            "set_display" => with!(args, |id: String, name: Option<String>, group: Option<String>| say(self.set_display(&id, name.as_deref(), group.as_deref())?)),
+            "set_icon" => with!(args, |id: String, picture: Option<Vec<u8>>| say(self.set_icon(&id, picture.as_deref())?)),
+            "chosen_icon" => with!(args, |id: String| self.chosen_icon(&id).map(Reply::Bytes)),
             // --- Running ---
             "start" => with!(args, |id: String| say(self.run(&registry.find(&id)?)?)),
             "stop" => with!(args, |id: String| {
@@ -231,7 +236,7 @@ impl Core {
             "remove_source" => with!(args, |source: market::Source| say(market::remove_source(&source, store, &self.markets)?)),
             "icon" => with!(args, |dir: PathBuf| market::read_icon(&dir).map(Reply::Bytes)),
             // --- For whoever shows windows ---
-            "app" => with!(args, |id: String| say(App::load(&registry.find(&id)?.dir)?)),
+            "app" => with!(args, |id: String| say(registry.find(&id)?.app()?)),
             "place" => with!(args, |id: String, name: String| {
                 let moved = registry.find(&id)?.places.get(&name).copied();
                 say(moved.unwrap_or_else(|| store.get().place))
@@ -266,7 +271,7 @@ impl Core {
         }
         replace(&file, text.as_bytes())?;
         let name = App::parse(text)?.name;
-        self.registry.edit(id, |e| e.name = name.clone())
+        self.registry.edit(id, |e| e.named(name.clone()))
     }
 
     /// What each Durable Object class and each bucket has on disk.
@@ -330,7 +335,7 @@ impl Core {
         let running = self.registry.all().into_iter().filter(|e| matches!(host.status(&e.id), Status::Running { .. }));
         running
             // One that can't be read any more still has the windows that it started with.
-            .filter_map(|e| App::load(&e.dir).ok().or_else(|| host.app(&e.id).map(|app| (*app).clone())))
+            .filter_map(|e| e.app().ok().or_else(|| host.app(&e.id).map(|app| (*app).clone())))
             .map(|app| {
                 let page = |(name, w): (&String, &cell_host::config::Window)| Page {
                     name: name.clone(),

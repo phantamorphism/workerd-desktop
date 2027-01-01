@@ -2,6 +2,7 @@ import * as art from "./art.js";
 import * as backups from "./backups.js";
 import { choose, opened, reopen } from "./choose.js";
 import * as cfg from "./config.js";
+import * as display from "./display.js";
 import { $, ask, bar, button, bytes, check, closeDialog, code, crumb, desktop, dialog, empty, facts, field, folderForm, glyph, h, icon, invoke, listen, oneOf, problem, title } from "./dom.js";
 import * as git from "./git.js";
 import * as internet from "./internet.js";
@@ -12,7 +13,7 @@ import * as settings from "./settings.js";
 import * as view from "./view.js";
 
 /** The settings of one app. */
-const TABS = { workers: "Workers", windows: "Windows", services: "Programs", queues: "Queues", extensions: "Extensions", secrets: "Secrets", internet: "Internet", storage: "Storage", backups: "Backups", logs: "Logs", file: "app.json" };
+const TABS = { workers: "Workers", windows: "Windows", display: "Display", services: "Programs", queues: "Queues", extensions: "Extensions", secrets: "Secrets", internet: "Internet", storage: "Storage", backups: "Backups", logs: "Logs", file: "app.json" };
 let apps = [], memory = {}, current = null, tab = "workers";
 /** Whether the settings of the current app show, in place of the app. */
 let setup = false;
@@ -28,6 +29,7 @@ const open = new Map();
 
 async function refresh() {
   apps = await invoke("apps");
+  view.call(apps);
   await art.load(apps);
 }
 const status = (id) => apps.find((a) => a.id === id)?.status ?? { state: "stopped" };
@@ -394,10 +396,21 @@ function renderBackups() {
 }
 const aboutBackups = () => ({ id: current, when, draw: renderBackups, settings: () => turnTo("settings") });
 
+function drawDisplay() {
+  const id = current, x = apps.find((a) => a.id === id);
+  const change = async (what) => { await act(id, what); await view.load(); renderDisplay(); };
+  return display.draw(x, open.get(id).app, { groups: [...new Set(apps.map(groupOf))].filter(Boolean).sort(), host: hosted(x) ? apps.find((a) => a.id === x.extends.app) : null, change });
+}
+function renderDisplay() {
+  if (waits(renderDisplay)) return;
+  const at = $("display");
+  if (at?.dataset.app === current) keepFocus(at, () => display.again(at, drawDisplay()));
+}
+
 const views = {
   workers: (app) => [
     h("section", {}, h("div", { class: "grid" },
-      field("App name", input("app/name", app.name, (a, v) => { a.name = v; })),
+      field("Name in app.json", input("app/name", app.name, (a, v) => { a.name = v; })),
       field("Answers the windows", pick("app/entry", app.entry ?? (Object.keys(app.workers).length === 1 ? Object.keys(app.workers)[0] : ""), Object.keys(app.workers), (a, v) => { a.entry = v; })),
       field("Compatibility date", input("app/date", app.compatibilityDate, (a, v) => { a.compatibilityDate = v; })),
       field("Who can call it", pick("app/access", app.access ?? "windows", [["windows", "Only its own windows"], ["local", "Anything on this computer"]], (a, v) => { a.access = v; })),
@@ -426,6 +439,8 @@ const views = {
     }),
     button("Add window", () => edit((a) => { const w = (a.windows ??= {}); w[cfg.free(w, "window")] = { path: "/" }; })),
   ],
+
+  display: () => [drawDisplay()],
 
   services: (app) => [
     h("h2", { class: "part" }, "Services"),
@@ -564,7 +579,10 @@ const waits = (draw) => { held?.add(draw); return held !== null; };
 
 /** Each extension under the app it extends, where that one is here. */
 const hosted = (a) => a.extends && apps.some((b) => b.id === a.extends.app && !b.extends);
-const nested = () => apps.filter((a) => !hosted(a)).flatMap((a) => [a, ...apps.filter((b) => hosted(b) && b.extends.app === a.id)]);
+/** What an app is under in the sidebar. An extension goes with the app that it's under. */
+const groupOf = (a) => (hosted(a) ? apps.find((b) => b.id === a.extends.app) : a).display?.group ?? "";
+/** Those without a group come first. */
+const nested = () => apps.filter((a) => !hosted(a)).sort((a, b) => groupOf(a).localeCompare(groupOf(b))).flatMap((a) => [a, ...apps.filter((b) => hosted(b) && b.extends.app === a.id)]);
 
 const AS_TEXT = ["file", "logs"];
 const LABEL = { stopped: "Stopped", starting: "Starting", stopping: "Stopping", running: "Running", failed: "Stopped with an error" };
@@ -578,8 +596,10 @@ const dot = (a) => h("i", { class: `ui-dot ui-is-${TONE[a.status.state] ?? "off"
 
 function renderSide() {
   if (waits(renderSide)) return;
-  const row = (a) => h("li", {}, h("button", { type: "button", class: `ui-item ${a.status.state}${hosted(a) ? " extension" : ""}`, "aria-current": !page && a.id === current, "data-app": a.id, "data-key": `app/${a.id}`, title: says(a), onclick: () => visit(a.id) },
-    art.keep("side", a), h("span", { class: "ui-item-text" }, a.name), view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && icon("out"), internet.shared(a.id) && icon("globe"), h("small", { "data-memory": a.id }), dot(a)));
+  /** Over the first app of a group. Folded, it's a line, and its name shows when the mouse rests there. */
+  const over = (group) => h("li", { class: "group", role: "presentation", title: folded ? group : null }, h("h2", { class: "ui-label ui-wide" }, group));
+  const row = (a, i, all) => [groupOf(a) !== (i ? groupOf(all[i - 1]) : "") && over(groupOf(a)), h("li", {}, h("button", { type: "button", class: `ui-item ${a.status.state}${hosted(a) ? " extension" : ""}`, "aria-current": !page && a.id === current, "data-app": a.id, "data-key": `app/${a.id}`, title: says(a), onclick: () => visit(a.id) },
+    art.keep("side", a), h("span", { class: "ui-item-text" }, a.name), view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && icon("out"), internet.shared(a.id) && icon("globe"), h("small", { "data-memory": a.id }), dot(a)))];
   const behind = backups.late(apps).length > 0 && "Some backups fail";
   const go = (name, drawing, label, wrong, count) => h("li", {}, h("button", { type: "button", class: "ui-item", "data-page": name, "data-key": `page/${name}`, "aria-current": page === name, title: [label, wrong].filter(Boolean).join(" · "), onclick: () => turnTo(name) }, icon(drawing), h("span", { class: "ui-item-text" }, label), wrong && h("i", { class: "ui-dot ui-is-wait", role: "img", "aria-label": wrong }), count));
   const newer = apps.filter((a) => a.newer).length, news = newer === 1 ? "1 app has a new version" : `${newer} apps have a new version`;
@@ -833,7 +853,9 @@ await listen("apps", async () => {
   const had = new Map(apps.map((a) => [a.id, a.dir]));
   await refresh();
   for (const a of apps) if (open.has(a.id) && had.get(a.id) !== a.dir) await load(a.id);
+  await view.load();
   if (page === "market") whenClear(render); else renderStatus();
+  renderDisplay();
 });
 /** A list in Git was looked at again. */
 await listen("market", async () => {
