@@ -9,6 +9,8 @@ const here = realpathSync(temp), origin = join(here, "origin"), work = join(here
 export const clone = join(here, "clone"), home = join(here, "home"), data = join(home, "cell");
 /** Made once the version that starts nothing has written over what apps had stored. */
 export const ruined = join(here, "ruined");
+/** A build waits for as long as this is there. */
+export const hold = join(here, "hold");
 const { CELL_DATA: _, ...rest } = process.env;
 export const env = { ...rest, HOME: here, XDG_DATA_HOME: home, CELL_WORKERD: workerd, CELL_ESBUILD: esbuild, CELL_SECRETS: "file", GIT_CONFIG_GLOBAL: join(here, "gitconfig") };
 writeFileSync(env.GIT_CONFIG_GLOBAL, "[user]\n\tname = a\n\temail = a@example.com\n[init]\n\tdefaultBranch = main\n");
@@ -35,7 +37,8 @@ writeFileSync(join(work, "crates/core/here"), "");
 writeFileSync(join(work, "crates/manager/Cargo.toml"), "");
 writeFileSync(join(work, ".gitignore"), "target\n");
 cpSync("packages/sdk", join(work, "packages/sdk"), { recursive: true });
-writeFileSync(join(work, "scripts/programs.mjs"), `import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+writeFileSync(join(work, "scripts/programs.mjs"), `import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+while (existsSync(${JSON.stringify(hold)})) await new Promise((r) => setTimeout(r, 20));
 const to = process.argv[2], wrong = readFileSync("wrong", "utf8").trim(), script = (name, text) => writeFileSync(to + "/" + name, "#!/bin/sh\\n" + text, { mode: 0o755 });
 if (wrong === "build") { console.error("it can't be built"); process.exit(1); }
 if (wrong === "slow") { (await import("node:child_process")).spawnSync("sleep", ["61"]); }

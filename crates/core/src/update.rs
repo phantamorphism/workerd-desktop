@@ -359,7 +359,8 @@ impl Core {
             on: self.store.get().updates,
             checked: (kept.checked > 0).then_some(kept.checked * 1000),
             offer: it.from.as_ref().zip(kept.newest.as_ref()).and_then(|(from, newest)| offer(&from.repo, newest)),
-            back: it.back().map(|(_, from)| short(&from.commit)),
+            // What was only just built isn't a version to go back to.
+            back: it.back().filter(|(_, from)| now.doing.is_none() || kept.newest.as_ref().is_none_or(|n| n.commit != from.commit)).map(|(_, from)| short(&from.commit)),
             doing: now.doing,
             problem: now.problem.clone(),
             last: kept.last,

@@ -1,10 +1,10 @@
 // Cell updates itself: it finds what's newer, leaves a clone with work in it alone, switches, and puts back what
 // doesn't start. No screen and no webview. test/clone.mjs has the repo.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { dirname, join } from "node:path";
-import { app, ask, clone, count, data, env, git, home, push, ruined, until } from "./clone.mjs";
+import { app, ask, clone, count, data, env, git, hold, home, push, ruined, until } from "./clone.mjs";
 import { check, corePid, coreTree, finish, gone, temp } from "./lib.mjs";
 
 const no = (f) => f().then(() => null, (e) => e.message);
@@ -44,10 +44,12 @@ try {
 
   // The update.
   let was = corePid(data), all = coreTree(data).map((t) => t.pid);
+  writeFileSync(hold, "");
   await ask("update");
   check("one at a time", /going on already/.test(await no(() => ask("update"))));
   check("the one that runs isn't offered as the one before", (await ask("updates")).back === null);
   check("the app goes on while it's built", (await count()) === 2);
+  rmSync(hold);
   u = await over(was);
   check("the new version runs, from a folder of its own", (await program()) === join(data, "versions", second.slice(0, 7)) && u.commit === second.slice(0, 7) && u.last.done && u.last.note === null, JSON.stringify(u.last));
   check("the app is back with its data", (await count()) === 3);
