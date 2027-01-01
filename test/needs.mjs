@@ -38,7 +38,7 @@ try {
 
   await add(good);
   await p.sees("Run this and add");
-  await sleep(400); // It fades in.
+  await sleep(1000); // It fades in.
   shot("needs-command");
   await p.click("Cancel");
   check("a no runs nothing and adds nothing", times() === 0 && (await listed()).length === 0 && !existsSync(tool));
@@ -63,7 +63,7 @@ try {
   check("the settings say where the program comes from", await p.sees("app.json says how to get cell-test-tool: with echo Fetching it"));
   await p.click("Remove");
   check("removing the app says what stays", await p.sees("cell-test-tool stays on this computer too"));
-  await sleep(400);
+  await sleep(1000);
   shot("needs-remove");
   await p.click("css:dialog .ui-main");
   await p.until("gone", async () => (await listed()).length === 0);
