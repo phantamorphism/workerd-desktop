@@ -97,6 +97,7 @@ async function refreshTab() {
     if (tab === "workers") doc.schedules = await invoke("schedules", { id: current });
     if (tab === "services") doc.jobs = await invoke("jobs", { id: current });
     if (tab === "queues") doc.queues = await invoke("queues", { id: current });
+    if (tab === "extensions") doc.comes = await invoke("look", { dir: apps.find((a) => a.id === current).dir }).catch(() => null);
     if (tab === "storage") doc.storage = await invoke("storage", { id: current });
     if (tab === "backups") backups.look(current, renderBackups);
   } catch (e) { doc.notice = String(e); }
@@ -137,11 +138,13 @@ const launch = async (id) => {
 const shop = {
   apps: () => apps,
   render: () => render(),
-  install: async (found) => { if (!(await install(found))) await visit(found.at(-1).id); },
+  install: async (found, x) => { if (!(await install(found))) await visit(x.id); },
   remove: (app) => removeDialog(app, render),
   /** An app from Git is here now. It runs at once, as that's what someone got it for. */
-  came: async (id, x) => {
+  came: async (id, x, more = [], failed = []) => {
     await refresh();
+    for (const other of more) { await load(other); await start(other); }
+    if (failed.length) ask({ title: `Not all that comes with ${x.name} is here`, more: failed.map((f) => h("pre", { class: "ui-code" }, f)), yes: null, no: "Close" });
     if (!market.isExtension(x)) {
       if (!git.asksFirst(x)) return shop.open(id);
       await visit(id);
@@ -169,6 +172,12 @@ const shop = {
 };
 const stop = (id) => act(id, () => invoke("stop", { id }));
 const restart = async (id) => (await stop(id)) && start(id);
+/** The same with the extensions of it that run, for new code in any of their folders. */
+const restartAll = (id) => act(id, async () => {
+  const { failed } = await invoke("restart", { id });
+  await view.load();
+  if (failed.length) throw failed.join("\n");
+});
 
 async function save(id, again) {
   const doc = open.get(id), next = text(doc);
@@ -334,11 +343,22 @@ function workerSection(app, name, w) {
     button("Add class", () => edit((a) => { const o = (at(a).objects ??= {}); o[cfg.free(o, "NewClass")] = {}; }), { class: "add", "aria-label": `Add class to ${name}` }));
 }
 
+/** What starts again with an app. */
+const along = (id) => apps.filter((a) => a.extends?.app === id && running(a.id)).map((a) => a.name);
+/** What comes with an app and isn't here yet. One from Git gets a clone of its own, as the app's goes with each update. */
+function absent(id) {
+  const app = apps.find((a) => a.id === id), { brings = [], brings_broken: broken = [] } = open.get(id).comes ?? {}, mine = brings.filter((b) => !apps.some((a) => a.id === b.id));
+  const from = (b) => `${app.git.address}#${app.git.follows.branch ?? app.git.follows.tag ?? ""}:${[app.git.folder, b.folder].filter(Boolean).join("/")}`;
+  return (mine.length > 0 || broken.length > 0) && h("section", { id: "absent" }, h("h3", {}, "Comes with this app"),
+    h("div", { class: "rows" }, mine.map((b) => h("div", { class: "row installed", "data-brings": b.id }, h("span"), h("span", {}, b.name, h("br"), h("small", {}, b.description ?? b.folder)), h("span"),
+      button("Install", () => (app.git ? git.look(from(b), shop) : installDialog(b)), { "aria-label": `Install ${b.name}` })))),
+    broken.map((b) => h("p", { class: "ui-bad" }, b)));
+}
 /** The extensions of an app that are here, running or not. */
 function installed(app, id) {
   const says = (x) => [x.extends.adds?.length && `Adds ${x.extends.adds.map(market.called).join(", ")}`, x.uses.length && `Calls ${x.uses.join(", ")}`].filter(Boolean).join(" · ");
   const mine = apps.filter((a) => a.extends?.app === id);
-  return h("section", { id: "installed" }, h("h3", {}, "Installed"),
+  return h("div", { id: "installed" }, h("section", {}, h("h3", {}, "Installed"),
     mine.length ? h("div", { class: "rows" }, mine.map((x) => h("div", { class: "row installed", "data-extension": x.id },
       dot(x),
       h("span", {}, x.name, h("br"), h("small", {}, says(x))),
@@ -346,7 +366,7 @@ function installed(app, id) {
       running(x.id) ? button("Stop", () => stop(x.id), { "aria-label": `Stop ${x.name}` }) : button("Start", () => start(x.id), { disabled: busy(x.id), "aria-label": `Start ${x.name}` }))))
       : h("p", { class: "ui-soft" }, app.accepts?.length ? "None yet." : "This app doesn't accept extensions. Add a point below, and a binding of the kind Extensions to the worker that uses it."),
     app.accepts?.length > 0 && button("Install extension", () => addDialog(), { class: "add" }),
-    app.accepts?.length > 0 && button("Find one in the marketplace", () => turnTo("market", "extensions"), { class: "add ui-plain" }));
+    app.accepts?.length > 0 && button("Find one in the marketplace", () => turnTo("market", "extensions"), { class: "add ui-plain" })), absent(id));
 }
 
 /** What the page about queues needs of this one. */
@@ -632,7 +652,7 @@ function renderHead() {
   const head = $("head");
   keepFocus(head, () => head.replaceChildren(...[
     h("div", { class: "top" }, h("h1", { class: "ui-head" }, app.name), h("div", { class: "ui-row" },
-      running(id) && button("Restart", () => restart(id), { "data-key": "restart" }),
+      running(id) && button("Restart", () => restartAll(id), { disabled: busy(id), title: along(id).length ? `Together with ${along(id).join(", ")}` : null, "data-key": "restart" }),
       running(id) || s.state === "stopping"
         ? button("Stop", () => stop(id), { disabled: busy(id), "data-key": "stop" })
         : button("Start", () => launch(id), { class: "ui-main", disabled: busy(id), "data-key": "start" }),
@@ -741,16 +761,19 @@ function addDialog(way = "folder") {
 /** An app or extension says what it adds and what it can reach before it's in. It starts right after, unless it
 * needs secrets first. */
 function installDialog(x) {
-  const app = apps.find((a) => a.id === x.extends?.app), own = !market.isExtension(x), waits = own && x.secrets.length > 0;
+  const app = apps.find((a) => a.id === x.extends?.app), own = !market.isExtension(x), waits = own && x.secrets.length > 0, comes = market.bringing(x, x.brings, shop);
   ask({
     title: own ? `Add ${x.name}?` : `Install ${x.name}${app ? ` in ${app.name}` : x.kinds.length ? " in Cell" : ""}?`,
     say: waits ? "It asks for secrets, so it doesn't start yet. Fill them in, then press Start." : app || !x.extends ? null : `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.`,
-    more: market.reach(x, app),
+    more: [market.reach(x, app), comes.draw()],
     yes: waits ? "Add" : own ? "Add and start" : "Install",
     then: async () => {
       if (own) {
         await added(await invoke("add", { dir: x.dir }));
-        return waits ? settle("secrets") : launch(x.id);
+        // They say themselves why one doesn't start.
+        await (waits ? settle("secrets") : launch(x.id));
+        await install(comes.chosen());
+        return renderStatus();
       }
       const up = await install([x]);
       await select(up && app && current === app.id ? app.id : x.id);
@@ -858,9 +881,25 @@ await backups.load();
 $("shell").folded = folded = await invoke("folded");
 memory = await invoke("memory");
 await view.load();
+/** What comes with an app that a command added, where nobody saw it. */
+async function offerBrought(id) {
+  if (dialog() || !(await invoke("unseen", { id }))) return;
+  const app = apps.find((a) => a.id === id), x = await invoke("look", { dir: app.dir }).catch(() => null), comes = x && market.bringing(x, x.brings, shop);
+  if (!comes?.chosen().length || dialog()) return;
+  ask({
+    title: `Install what comes with ${app.name}?`, more: comes.draw(), yes: "Install", no: "Not now",
+    then: async () => { await install(comes.chosen()); renderStatus(); },
+  });
+}
 // An app named on the command line, now or while the manager was open already.
-await listen("given", async ({ payload: id }) => { if (!id) return; await refresh(); await visit(id); });
+await listen("given", async ({ payload: id }) => {
+  if (!id) return;
+  await refresh();
+  await visit(id);
+  await offerBrought(id);
+});
 await listen("updates", async () => { await settings.loadUpdates(); renderSide(); });
 // Some of what happened got lost.
 await listen("again", async () => { await refresh(); await view.load(); renderStatus(); });
 await select((apps.find((a) => a.id === location.hash.slice(1)) ?? apps[0])?.id ?? null);
+if (current) await offerBrought(current);

@@ -25,6 +25,10 @@ app in a repository, and describes what Cell looks for there. Nothing has to be 
    A release on GitHub, GitLab or elsewhere makes such a tag, so making a release is enough. On GitHub
    [this workflow](../.github/actions/versions/README.md) makes one after every merge, once the tests pass.
 
+4. **`brings` in `app.json`,** if extensions of the app are in folders inside its own, such as
+   `"brings": ["extensions/clock"]`. They're offered with the app, and each runs its own `build`. All of them go by the
+   same tags.
+
 Then this installs it:
 
 ```sh

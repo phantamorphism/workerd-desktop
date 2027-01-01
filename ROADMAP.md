@@ -184,14 +184,29 @@ A repository with a list of others is a source in the marketplace.
 **Works when** adding one runs and installs nothing, each app shows what it reaches from its own repository before it's
 installed, a list can't lead to files of whoever adds it, and the last list is still there with no network.
 
-## 18. Cell updates itself
+## 20. What a terminal can do
+
+An app's secrets can be set without a window, which a container and an app that runs by itself need.
+
+**Works when** a value that's typed never shows, one from another program arrives whole, neither is in a command, a log or
+a list of processes, and the app has it from its next start, in Cell and by itself.
+
+## 21. An app with its extensions
+
+An app says which extensions come with it, and they're added with it and start again with it.
+
+**Works when** someone who adds an app sees each extension and what it reaches, and can leave it out; from a folder, from
+Git and for an app that a command opens; and one Restart runs the new code of the app and of its extensions, where a
+mistake in the app stops nothing and one in an extension leaves that one running as it was.
+
+## 22. Cell updates itself
 
 From a clone of this repo: it looks once a day, says that there's a newer version, and builds and starts that when
 someone presses Update. The version that ran makes the switch, and comes back with the data if the new one doesn't start.
 
 **Works when** a clone with someone's work in it is left alone, a version that can't be built or started changes nothing,
 one that starts no app is undone with what it did to the data, the window comes back by itself after an update, going back
-works, and nothing is left running. Done on Linux, and not tried on a Mac.
+works, and nothing is left running. Done on Linux, and tried on a Mac.
 
 ## Next
 
