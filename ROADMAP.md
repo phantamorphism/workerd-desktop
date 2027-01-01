@@ -199,7 +199,35 @@ An app says which extensions come with it, and they're added with it and start a
 Git and for an app that a command opens; and one Restart runs the new code of the app and of its extensions, where a
 mistake in the app stops nothing and one in an extension leaves that one running as it was.
 
-## 22. Cell updates itself
+## 22. Links and frames of other sites
+
+A link to another site opens in the person's own browser. An app's window shows a page that another site has for being
+shown, if `app.json` names the site.
+
+**Works when** a frame of a named site shows in Cell's window, in a window of its own and in an app that runs by itself; one
+of another site stays empty, also when a named site leads there; the window itself stays at the app; a link on the page or in a frame opens in the browser after a click and never without
+one; and someone who adds
+the app, or an update that names another site, sees which.
+
+## 23. An app on the internet
+
+Someone shares an app through a tunnel of theirs at Tailscale or Cloudflare, and makes a pass for each agent or browser
+that may use it.
+
+**Works when** a call with a pass reaches that app with its streams and WebSockets, and one without reaches nothing; no
+name, address or header in a call leads to Cell itself or another app; ending a pass or the sharing closes what was open;
+and no tunnel is left after `cell stop`, a crash, or a kill of any of the programs. Tested with stand-ins for the two
+tunnels' programs. It hasn't been tried with a real one.
+
+## 24. Code that an app loads while it runs
+
+An app runs code that it got or made itself, with the calls of Cloudflare's Worker Loader.
+
+**Works when** the same app gets the same from it on the desktop, in a published app and under `wrangler dev`; loaded code
+that is given nothing reaches nothing, this computer included; code for which nothing is said reaches no more than the
+worker that loads it; none finds Cell's own parts or another app; and whoever installs or updates the app is told before.
+
+## 25. Cell updates itself
 
 From a clone of this repo: it looks once a day, says that there's a newer version, and builds and starts that when
 someone presses Update. The version that ran makes the switch, and comes back with the data if the new one doesn't start.

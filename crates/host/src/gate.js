@@ -43,6 +43,7 @@ export default {
       if (!to) return refuse();
       const inner = new Request(`http://${call[1]}${call[2]}${url.search}`, req);
       inner.headers.delete("host-session");
+      inner.headers.delete("cell-caller");
       return to.fetch(inner);
     }
     // The host says that it's time for one of a worker's schedules.
@@ -61,6 +62,12 @@ export default {
       if (!same(req.headers.get("host-session"), session)) return refuse();
       return env.QUEUES.fetch(new Request(`http://queues${url.pathname.slice(13)}${url.search}`, { method: req.method, body: req.body }));
     }
+    // Someone outside, whom Cell's door has checked and names here. Nobody else can name themselves.
+    if (req.headers.has("cell-caller") && same(req.headers.get("host-session"), session)) {
+      const inner = new Request(req.url.replace(/^http:/, "https:"), req);
+      inner.headers.delete("host-session");
+      return env.APP.fetch(inner);
+    }
     const cookies = req.headers.get("cookie") ?? "";
     const [ours, rest] = [[], []];
     for (const c of cookies.split(/;\s*/)) (c.startsWith("host-session=") ? ours : rest).push(c);
@@ -73,8 +80,7 @@ export default {
     const inner = known ? new Request(req) : new Request(url, req);
     if (rest.join("")) inner.headers.set("cookie", rest.join("; "));
     else inner.headers.delete("cookie");
-    inner.headers.delete("host-session");
-    inner.headers.delete("x-called-by");
+    for (const name of ["host-session", "cell-caller", "x-called-by"]) inner.headers.delete(name);
     const answer = await env.APP.fetch(inner);
     if (known) return answer;
     // Another site can send someone here. Opened as a page, this gets an origin of its own and runs nothing, so it

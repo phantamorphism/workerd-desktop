@@ -65,6 +65,13 @@
         }
       ]
     },
+    "frames": {
+      "description": "Other sites whose pages the app's windows can show in a frame, such as `www.youtube.com`, or `*.example.com` for all\nbelow it. No other site's frame shows there. In a browser every site's does, as on any page.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "icon": {
       "description": "For the marketplace and a published app: a square PNG, 1024 pixels wide or more.",
       "type": [
@@ -97,6 +104,16 @@
       "description": "What extensions of this app can call: a name for each, and the worker that answers.",
       "type": "object",
       "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "outside": {
+      "description": "What others can reach when someone shares this app on the internet: paths, each with all that's below it, like\n`/mcp`, and `/` for everything. Without any the app can't be shared. Whoever calls needs a pass either way.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
         "type": "string"
       }
     },
@@ -422,6 +439,19 @@
           "additionalProperties": false,
           "required": [
             "assets"
+          ]
+        },
+        {
+          "description": "Cloudflare's Worker Loader, to run code that the app gets while it runs: always `true`.",
+          "type": "object",
+          "properties": {
+            "loader": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "loader"
           ]
         },
         {
@@ -948,6 +978,10 @@
           "additionalProperties": {
             "$ref": "#/$defs/Binding"
           }
+        },
+        "bundled": {
+          "description": "Whether `main` is one file that's ready to run, made by another tool such as Wrangler. Cell then leaves it as it is.",
+          "type": "boolean"
         },
         "compatibilityFlags": {
           "type": "array",

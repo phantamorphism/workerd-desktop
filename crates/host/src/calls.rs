@@ -91,6 +91,7 @@ fn handle(s: &Stream, calls: &Arc<impl Calls>) -> io::Result<()> {
             says: &[("host", "host"), ("host-session", &session), ("x-called-by", &by)],
             drops: &[],
             upgrades: false,
+            guards: None,
         }),
     }
 }

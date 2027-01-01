@@ -176,6 +176,8 @@ pub struct Links {
     containers: bool,
     /// Whether it has a picture of its own.
     icon: bool,
+    /// The paths that others can reach once it's shared. Nothing when it doesn't say.
+    outside: Option<Vec<String>>,
 }
 
 /// A kind of binding that an extension adds, as the list of kinds shows it.
@@ -195,7 +197,7 @@ impl Links {
         let kinds = app.kinds.iter().map(|(id, k)| NewKind { from: format!("{}/{id}", app.id), name: k.name.clone(), about: k.about.clone(), gives: k.gives }).collect();
         let topics = app.shares().map(str::to_owned).collect();
         let follows = app.follows().into_iter().map(|(id, topic)| format!("{id}/{topic}")).collect();
-        Self { containers: !app.containers().is_empty(), topics, follows, uses, kinds, shares, icon: app.icon.is_some(), accepts: app.accepts, extends: app.extends }
+        Self { containers: !app.containers().is_empty(), topics, follows, uses, kinds, shares, icon: app.icon.is_some(), outside: app.outside, accepts: app.accepts, extends: app.extends }
     }
 }
 
@@ -242,7 +244,11 @@ pub struct Found {
     network: Network,
     /// Folders that answer also without being one of its windows.
     public: Vec<String>,
+    /// Other sites whose frames its windows can show.
+    frames: Vec<String>,
     services: Vec<String>,
+    /// Whether it can run code that isn't in its folder.
+    loads: bool,
     /// Whether its containers can mount folders, which makes their walls weaker.
     fuse: bool,
     /// Whether anything on this computer can call it.
@@ -312,7 +318,9 @@ fn found(dir: PathBuf, app: App) -> Found {
         name: app.name.clone(),
         network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
         public: app.public.clone(),
+        frames: app.frames.clone(),
         services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
+        loads: app.loads_code(),
         fuse: app.containers().iter().any(|(_, _, c)| c.fuse),
         open: app.access == Access::Local,
         secrets: app.secrets(),

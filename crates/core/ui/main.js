@@ -6,6 +6,7 @@ import * as containers from "./containers.js";
 import * as display from "./display.js";
 import { $, ask, bar, button, bytes, check, closeDialog, code, crumb, desktop, dialog, empty, facts, field, folderForm, glyph, h, icon, invoke, listen, oneOf, problem, title } from "./dom.js";
 import * as git from "./git.js";
+import * as internet from "./internet.js";
 import * as jobs from "./jobs.js";
 import * as market from "./market.js";
 import * as queues from "./queues.js";
@@ -13,7 +14,7 @@ import * as settings from "./settings.js";
 import * as view from "./view.js";
 
 /** The settings of one app. */
-const TABS = { workers: "Workers", windows: "Windows", display: "Display", services: "Programs", queues: "Queues", containers: "Containers", extensions: "Extensions", secrets: "Secrets", storage: "Storage", backups: "Backups", logs: "Logs", file: "app.json" };
+const TABS = { workers: "Workers", windows: "Windows", display: "Display", services: "Programs", queues: "Queues", containers: "Containers", extensions: "Extensions", secrets: "Secrets", internet: "Internet", storage: "Storage", backups: "Backups", logs: "Logs", file: "app.json" };
 /** What keeps an app that runs from having its containers, by its id. */
 let troubles = {};
 let apps = [], memory = {}, current = null, tab = "workers";
@@ -97,6 +98,7 @@ async function turnTo(name, ...what) {
 
 async function refreshTab() {
   const doc = open.get(current);
+  if (setup && tab === "internet") await internet.load().catch(() => {});
   if (!setup || !doc?.app || doc.broken) return;
   try {
     if (tab === "secrets") doc.secrets = await invoke("secrets", { id: current, names: cfg.secrets(doc.app).map((s) => s.name) });
@@ -231,6 +233,7 @@ const KINDS = {
   secret: { name: "Secret", says: "A password or key. Type its name here, and its value under Secrets." },
   assets: { name: "Its own files", says: "The folder of files that this worker serves, to read one of them." },
   windows: { name: "App windows", says: "Lets the worker open, close and retitle this app's windows." },
+  loader: { name: "Code loader", says: "Runs code that the app gets while it runs, such as a plugin or a tool." },
   extensions: { name: "Extensions", says: "What extensions add to this app, at a point from the Extensions tab." },
   offered: { name: "From the app it extends", says: "For an extension: something that its app lets it use, by name." },
   value: { name: "Value", says: "A fixed setting, such as a number or some text." },
@@ -266,6 +269,7 @@ function bindingRow(app, worker, name, b) {
     topic: () => pick(`${at}/to`, b.topic, Object.keys(app.topics ?? {}), set, props),
     assets: () => h("span", { class: "ui-soft" }, app.workers[worker].assets?.directory ?? "Fill in Folder of files above"),
     windows: () => h("span", { class: "ui-soft" }, "This app's own windows"),
+    loader: () => h("span", { class: "ui-soft" }, "Code that isn't in the app's folder"),
     extensions: () => pick(`${at}/to`, b.extensions, app.accepts ?? [], set, props),
     offered: () => input(`${at}/to`, b.offered, set, props),
     secret: () => input(`${at}/to`, b.secret, set, props),
@@ -279,7 +283,7 @@ function bindingRow(app, worker, name, b) {
     if (!new_) return { [k]: k === "bucket" && had ? had : first[k] };
     return { [new_.gives === "bucket" ? "bucket" : "added"]: { from: k, name: had || "files" } };
   };
-  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, assets: true, windows: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, assets: true, windows: true, loader: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (cfg.renameKey(a.workers[worker].bindings, name, v)) open.get(current).blank.delete(b); else el.value = name; }, { mono: true, "aria-label": `Name of binding ${name}` }),
     choose(`${at}/kind`, kind, kinds, (k) => edit((a) => { a.workers[worker].bindings[name] = chosen(k); }), { label: `Kind of ${name}` }),
@@ -385,6 +389,12 @@ async function renderInside() {
   for (const el of document.querySelectorAll(".inside")) el.replaceWith(queues.inside(el.dataset.kind, el.dataset.name, about()));
 }
 
+/** It goes by what the app said when it started, and not by what's being edited here. */
+const drawInternet = () => internet.draw(apps.find((a) => a.id === current), { act, when });
+function renderInternet() {
+  $("internet")?.replaceWith(drawInternet());
+}
+
 /** What the page about containers needs of this one. */
 const aboutContainers = () => ({ id: current, act: async (id, what) => { await act(id, what); await renderLive(); }, when, ask, input, edit, remove: removeButton });
 async function renderLive() {
@@ -449,6 +459,7 @@ const views = {
           field("Height", input(`w/${n}/height`, w.height, size("height"), { placeholder: "700" })),
           check(`w/${n}/open`, "Opens with the app", w.open !== false, (on) => edit((a) => { at(a).open = on; }))));
     }),
+    Object.keys(app.windows ?? {}).length > 0 && h("section", {}, field("Sites it shows in frames", input("frames", (app.frames ?? []).join(" "), (a, v) => { a.frames = v.split(/[\s,]+/).filter(Boolean); }, { mono: true, placeholder: "www.example.com" }), "Pages of other sites that its windows can show, such as a video. Put a space between them, and *. in front for all below one.")),
     button("Add window", () => edit((a) => { const w = (a.windows ??= {}); w[cfg.free(w, "window")] = { path: "/" }; })),
   ],
 
@@ -525,6 +536,8 @@ const views = {
     ];
   },
 
+  internet: () => [drawInternet()],
+
   storage: (_, id) => {
     const list = open.get(id).storage, shares = apps.find((a) => a.id === id).shares;
     const kept = shares.map((s) => h("p", {}, code(s.name), ` is shared, and ${newKinds().find((k) => k.from === s.from)?.by.name ?? s.from} keeps it.`));
@@ -600,7 +613,7 @@ const AS_TEXT = ["file", "logs"];
 const LABEL = { stopped: "Stopped", starting: "Starting", stopping: "Stopping", running: "Running", failed: "Stopped with an error" };
 
 /** What the strip has no room for shows when the mouse rests on an icon. */
-const says = (a) => [a.name, LABEL[a.status.state], view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && "In its own window"].filter(Boolean).join(" · ");
+const says = (a) => [a.name, LABEL[a.status.state], view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && "In its own window", internet.shared(a.id) && "On the internet"].filter(Boolean).join(" · ");
 
 /** The dot that says how an app is. One that's stopped has none. */
 const TONE = { running: "ok", failed: "bad", starting: "wait", stopping: "wait" };
@@ -611,7 +624,7 @@ function renderSide() {
   /** Over the first app of a group. Folded, it's a line, and its name shows when the mouse rests there. */
   const over = (group) => h("li", { class: "group", role: "presentation", title: folded ? group : null }, h("h2", { class: "ui-label ui-wide" }, group));
   const row = (a, i, all) => [groupOf(a) !== (i ? groupOf(all[i - 1]) : "") && over(groupOf(a)), h("li", {}, h("button", { type: "button", class: `ui-item ${a.status.state}${hosted(a) ? " extension" : ""}`, "aria-current": !page && a.id === current, "data-app": a.id, "data-key": `app/${a.id}`, title: says(a), onclick: () => visit(a.id) },
-    art.keep("side", a), h("span", { class: "ui-item-text" }, a.name), view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && icon("out"), h("small", { "data-memory": a.id }), dot(a)))];
+    art.keep("side", a), h("span", { class: "ui-item-text" }, a.name), view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && icon("out"), internet.shared(a.id) && icon("globe"), h("small", { "data-memory": a.id }), dot(a)))];
   const behind = backups.late(apps).length > 0 && "Some backups fail";
   const cell = settings.updates()?.offer, newer = apps.filter((a) => a.newer).length, news = newer === 1 ? "1 app has a new version" : `${newer} apps have a new version`;
   const go = (name, drawing, label, wrong, note) => h("li", {}, h("button", { type: "button", class: "ui-item", "data-page": name, "data-key": `page/${name}`, "aria-current": page === name, title: [label, wrong, name === "settings" && cell && `Cell ${cell.version} is out`].filter(Boolean).join(" · "), onclick: () => turnTo(name) }, icon(drawing), h("span", { class: "ui-item-text" }, label), wrong && h("i", { class: "ui-dot ui-is-wait", role: "img", "aria-label": wrong }), note));
@@ -714,6 +727,7 @@ function renderStatus() {
   renderSide();
   renderHead();
   renderSave();
+  renderInternet();
   $("installed")?.replaceWith(installed(open.get(current).app, current));
   const app = apps.find((a) => a.id === current), doc = open.get(current);
   $("stage")?.replaceWith(view.draw(app, doc, wrong(app, doc), does));
@@ -877,6 +891,14 @@ await listen("market", async () => {
   whenClear(render);
 });
 await listen("schedules", ({ payload: id }) => id === current && tab === "workers" && renderGoing());
+// Something is shared, or no longer, or its tunnel has news.
+await listen("outside", async () => {
+  await internet.load();
+  if (page === "settings") settings.redraw();
+  if (waits(renderStatus)) return;
+  renderInternet();
+  renderSide();
+});
 // An image is ready, Docker came or went, or containers are about to finish.
 await listen("containers", async ({ payload: id }) => {
   await lookForTroubles();
@@ -919,6 +941,8 @@ setInterval(async () => {
 }, 3000);
 // A queue changes all the time, so this looks rather than listens.
 setInterval(() => { if (setup && !page && ["queues", "services"].includes(tab) && running(current) && !held) renderInside(); }, 1500);
+// Nor does anyone say when a pass is used.
+setInterval(async () => { if (setup && !page && tab === "internet" && !held) { await refreshTab(); renderInternet(); } }, 3000);
 setInterval(() => { if (setup && !page && tab === "containers" && !held) renderLive(); }, 2000);
 // How far a backup is.
 setInterval(() => { if (setup && !page && tab === "backups" && backups.busy(current)) backups.look(current, renderBackups); }, 1500);
@@ -931,8 +955,7 @@ window.addEventListener("focus", async () => {
 
 hello = await invoke("hello");
 if (hello.name) document.title = `${hello.name} · Cell`;
-await settings.loadUpdates();
-await refresh();
+await Promise.all([refresh(), internet.load(), settings.loadUpdates()]);
 await backups.load();
 $("shell").folded = folded = await invoke("folded");
 memory = await invoke("memory");
@@ -957,6 +980,6 @@ await listen("given", async ({ payload: id }) => {
 });
 await listen("updates", async () => { await settings.loadUpdates(); renderSide(); });
 // Some of what happened got lost.
-await listen("again", async () => { await refresh(); await view.load(); renderStatus(); });
+await listen("again", async () => { await Promise.all([refresh(), internet.load()]); await view.load(); renderStatus(); });
 await select((apps.find((a) => a.id === location.hash.slice(1)) ?? apps[0])?.id ?? null);
 if (current) await offerBrought(current);

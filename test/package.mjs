@@ -82,6 +82,17 @@ try {
   const served = await site(`http://127.0.0.1:${readFileSync(join(process.env.XDG_DATA_HOME, file), "utf8")}`), want = JSON.parse(readFileSync("test/site/expected.json"));
   const differs = Object.keys(want).filter((k) => JSON.stringify(served[k]) !== JSON.stringify(want[k]));
   check("and it serves them as on Cloudflare", differs.length === 0, differs.join());
+
+  // And one that loads code.
+  p.kill();
+  await p.exited;
+  execFileSync("dpkg-deb", ["-x", make("test/loader"), root]);
+  p = start("loader");
+  check("a published app that loads code opens", (await windowNamed("Loader", 15000)) !== null, p.log);
+  const where = readdirSync(process.env.XDG_DATA_HOME, { recursive: true }).map(String).find((f) => /dev\.example\.loader\/port$/.test(f));
+  const calls = await (await fetch(`http://127.0.0.1:${readFileSync(join(process.env.XDG_DATA_HOME, where), "utf8")}/calls`)).json(), known = JSON.parse(readFileSync("test/loader/expected.json"));
+  const unlike = Object.keys(known).filter((k) => JSON.stringify(calls[k]) !== JSON.stringify(known[k]));
+  check("and loads it as on Cloudflare", unlike.length === 0, unlike.join());
 } catch (e) {
   check("the test ran to its end", false, e.stack);
 }

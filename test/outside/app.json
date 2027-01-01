@@ -1,0 +1,9 @@
+{
+  "id": "dev.example.out",
+  "name": "Out",
+  "compatibilityDate": "2026-12-01",
+  "outside": ["/echo", "/page", "/stream", "/ws", "/size"],
+  "public": ["/echo/", "/hidden/"],
+  "workers": { "web": { "main": "web.js" } },
+  "windows": { "main": { "path": "/page" } }
+}

@@ -35,6 +35,17 @@ Apps in the manager go on when its window closes.
   cell copies <app>            lists an app's backups
   cell restore <app> <backup>  puts its data back to how it was then
 
+On the internet, for whoever has a pass:
+
+  cell share <app>             puts an app on the internet, through Tailscale
+  cell share                   says what's shared, and where
+  cell unshare <app>           takes it off again
+  cell pass <app> <who> [days] makes a pass for it. It's shown once
+  cell pass <app>              lists its passes
+  cell end-pass <app> <who>    ends one
+  cell tunnel cloudflare <tunnel>    uses a tunnel of yours at Cloudflare instead, and then
+  cell share <app> <name>      takes the name that leads to it, such as notes.example.com
+
 With no window, for a container or a machine without a screen:
 
   cell [folder] --headless                the manager, for a browser, until Ctrl-C
@@ -152,6 +163,15 @@ if (values.version) { console.log(JSON.parse(readFileSync(join(here, "package.js
 if (values.port && !/^\d{1,5}$/.test(values.port)) stop("--port: give a number, such as 4400");
 for (const [option, variable] of [["port", "CELL_PORT"], ["listen", "CELL_LISTEN"], ["name", "CELL_NAME"]]) if (values[option]) process.env[variable] = values[option];
 if (values.data) process.env.CELL_DATA = resolve(values.data);
+
+// What's on the internet has commands of its own. They name an app in Cell's list.
+if (["share", "unshare", "pass", "end-pass", "tunnel"].includes(positionals[0])) {
+  if (positionals.length > 4) stop("That's more than it takes. `cell --help` shows how.");
+  if (values.standalone || values.headless) stop(`cell ${positionals[0]} is for the manager's apps.`);
+  const { bin, env } = programs("nothing"), { status, error } = spawnSync(join(bin, "cell-core"), positionals, { stdio: "inherit", env: { ...process.env, ...env } });
+  if (error) stop(error.message, 1);
+  process.exit(status ?? 1);
+}
 
 // A folder with one of these names still opens as ./start
 const command = ["start", "status", "stop", "restart", "install", "update", "secret", "backup", "copies", "restore"].includes(positionals[0]) ? positionals.shift() : null;
