@@ -105,7 +105,10 @@ impl Core {
             "forget" => with!(args, |id: String| say(self.forget(&id)?)),
             // --- Apps from Git. `job` is a name that whoever asks makes up, to go on with or to cancel it by ---
             "git_look" => with!(args, |job: String, address: String| say(self.git_look(&job, &address)?)),
-            "git_install" => with!(args, |job: String, folder: String, agreed: bool| say(self.git_install(&job, &folder, agreed)?)),
+            "git_install" => with!(args, |job: String, folder: String, agreed: bool, with: Option<Vec<String>>| match with {
+                Some(with) => say(self.git_install(&job, &folder, &with, agreed)?),
+                None => say(self.git_install(&job, &folder, &[], agreed)?.id),
+            }),
             "git_look_update" => with!(args, |job: String, id: String| say(self.git_look_update(&job, &id)?)),
             "git_update" => with!(args, |job: String, id: String, agreed: bool| say(self.git_update(&job, &id, agreed)?)),
             "git_drop" => with!(args, |job: String| { self.clones.drop_job(&job); say(()) }),
@@ -115,7 +118,9 @@ impl Core {
             // Shows an app, and starts it. With no folder, whoever shows apps comes to the front.
             "open" => with!(args, |dir: Option<PathBuf>| say(self.open(dir.as_deref())?)),
             // The same, but only adds it, so that it can be shown from the start.
-            "listed" => with!(args, |dir: PathBuf| say(registry.listed(&dir)?.id)),
+            "listed" => with!(args, |dir: PathBuf| say(self.listed(&dir)?.id)),
+            // Whether a command added it and nobody has seen yet what comes with it. Only the first who asks hears so.
+            "unseen" => with!(args, |id: String| say(self.unseen.lock().unwrap().remove(&id))),
             // --- app.json ---
             "read" => with!(args, |id: String| {
                 let file = registry.find(&id)?.dir.join(FILE);
@@ -129,6 +134,8 @@ impl Core {
                 self.host().stop(&id);
                 say(registry.set_on(&id, false)?)
             }),
+            // With the extensions of it that run. A mistake in its new code leaves it as it was.
+            "restart" => with!(args, |id: String| say(self.restart(&id)?)),
             "logs" => with!(args, |id: String| say(self.host().logs(&id))),
             "memory" => say(self.host().memory()),
             "storage" => with!(args, |id: String| say(self.stored(&id)?)),

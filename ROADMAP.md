@@ -191,15 +191,13 @@ An app's secrets can be set without a window, which a container and an app that 
 **Works when** a value that's typed never shows, one from another program arrives whole, neither is in a command, a log or
 a list of processes, and the app has it from its next start, in Cell and by itself.
 
-## 21. An app on the internet
+## 21. An app with its extensions
 
-Someone shares an app through a tunnel of theirs at Tailscale or Cloudflare, and makes a pass for each agent or browser
-that may use it.
+An app says which extensions come with it, and they're added with it and start again with it.
 
-**Works when** a call with a pass reaches that app with its streams and WebSockets, and one without reaches nothing; no
-name, address or header in a call leads to Cell itself or another app; ending a pass or the sharing closes what was open;
-and no tunnel is left after `cell stop`, a crash, or a kill of any of the programs. Tested with stand-ins for the two
-tunnels' programs. It hasn't been tried with a real one.
+**Works when** someone who adds an app sees each extension and what it reaches, and can leave it out; from a folder, from
+Git and for an app that a command opens; and one Restart runs the new code of the app and of its extensions, where a
+mistake in the app stops nothing and one in an extension leaves that one running as it was.
 
 ## Next
 

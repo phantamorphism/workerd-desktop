@@ -1,0 +1,6 @@
+{
+  "id": "dev.example.stray",
+  "name": "Stray",
+  "compatibilityDate": "2026-12-01",
+  "workers": { "web": { "main": "web.js" } }
+}
