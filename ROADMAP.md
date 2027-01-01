@@ -147,7 +147,7 @@ A worker starts a native program for one piece of work, gives it files and gets 
 much memory is ended with everything it started, no more run at once than `app.json` says, nothing is left running
 when the app stops or is killed, the app hears of a run that ended while it was off, and the manager shows how far
 each one is and can stop it.
-A job in a container is an object that starts one, and hears when it ended. See 23.
+A job in a container is an object that starts one, and hears when it ended. See 24.
 
 ## 16. A folder of files
 
@@ -209,6 +209,16 @@ of another site stays empty, also when a named site leads there; the window itse
 one; and someone who adds
 the app, or an update that names another site, sees which.
 
+## 23. An app on the internet
+
+Someone shares an app through a tunnel of theirs at Tailscale or Cloudflare, and makes a pass for each agent or browser
+that may use it.
+
+**Works when** a call with a pass reaches that app with its streams and WebSockets, and one without reaches nothing; no
+name, address or header in a call leads to Cell itself or another app; ending a pass or the sharing closes what was open;
+and no tunnel is left after `cell stop`, a crash, or a kill of any of the programs. Tested with stand-ins for the two
+tunnels' programs. It hasn't been tried with a real one.
+
 ## Next
 
 - **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.
@@ -224,7 +234,7 @@ the app, or an update that names another site, sees which.
 - A hardened sandbox for apps you don't trust
 - Windows, the operating system
 
-## 23. Containers
+## 24. Containers
 
 A Durable Object has a Linux container of its own, with the code that it would have on Cloudflare. Docker or OrbStack
 runs it.

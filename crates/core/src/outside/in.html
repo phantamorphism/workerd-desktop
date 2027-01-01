@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A pass is needed</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif }
+  body { display: grid; place-items: center; min-height: 100vh; margin: 0 }
+  form { width: min(22rem, 90vw) }
+  input, button { box-sizing: border-box; width: 100%; padding: .6rem; font: inherit; margin-top: .6rem }
+</style>
+<form>
+  <label for="pass">This needs a pass. Paste yours here.</label>
+  <input id="pass" type="password" autocomplete="off" required autofocus>
+  <button>Open</button>
+  <p role="status"></p>
+</form>
+<script src="/.cell/in.js"></script>

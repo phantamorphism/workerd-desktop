@@ -643,7 +643,7 @@ impl Core {
         let has_data = |at: &Path| fs::read_dir(state.join(at)).is_ok_and(|mut d| d.next().is_some());
         let lost = old.iter().flat_map(kept_as).filter(|k| !names.contains(k) && has_data(&k.0)).map(|(_, name)| name).collect();
         let grown = match &old {
-            Some(old) => grown(Some((old, &entry.dir)), (&new, &new_dir)),
+            Some(old) => grown(Some((old, &entry.dir)), (&new, &new_dir)).into_iter().chain(self.more_outside(&entry.id, old, &new)).collect(),
             None => vec![format!("The {FILE} here can't be read, so what's new in it isn't known")],
         };
         Ok(Change { from: origin.at.label(), to: stage.at.label(), app, grown, lost, changed: self.own_work(&entry.id, origin) })
@@ -817,10 +817,11 @@ impl Core {
 
     /// Takes an app out of the list. Its data stays, and so does its folder, unless that's a clone of Cell's own.
     /// With `volumes`, what its containers kept is deleted too.
-    pub fn forget(&self, id: &str, volumes: bool) -> Answer<()> {
+    pub fn forget(self: &Arc<Self>, id: &str, volumes: bool) -> Answer<()> {
         let entry = self.registry.find(id)?;
         let busy = format!("{} is being updated. Try again when that's done.", entry.name);
         let _holds = (self.clones.hold(format!("app {id}"), &busy)?, self.clones.hold(format!("start {id}"), &busy)?);
+        self.forget_outside(id)?;
         self.host().stop(id);
         if App::load(&entry.dir).is_ok_and(|a| a.has_containers()) {
             self.host().delete_images(id);
