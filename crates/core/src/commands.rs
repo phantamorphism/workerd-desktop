@@ -6,10 +6,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
 
 use cell_backup::Why;
 use cell_host::config::FILE;
-use cell_host::{App, Place, Status, Tools, secrets};
+use cell_host::{App, Place, Status, StopsFor, Tools, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -111,7 +113,13 @@ impl Core {
             }),
             "git_look_update" => with!(args, |job: String, id: String| say(self.git_look_update(&job, &id)?)),
             "git_update" => with!(args, |job: String, id: String, agreed: bool| say(self.git_update(&job, &id, agreed)?)),
-            "git_drop" => with!(args, |job: String| { self.clones.drop_job(&job); say(()) }),
+            "git_drop" => with!(args, |job: String| {
+                // An update may wait for the app that it's for.
+                if let Some(id) = self.clones.drop_job(&job) {
+                    self.host().keep(Some(&id));
+                }
+                say(())
+            }),
             "git_changed" => with!(args, |id: String| say(self.git_changed(&id)?)),
             // Looks for new versions now, of one app or of all.
             "git_check" => with!(args, |id: Option<String>| { self.git_check(id.as_deref()); say(()) }),
@@ -135,12 +143,27 @@ impl Core {
             "chosen_icon" => with!(args, |id: String| self.chosen_icon(&id).map(Reply::Bytes)),
             // --- Running ---
             "start" => with!(args, |id: String| say(self.run(&registry.find(&id)?)?)),
-            "stop" => with!(args, |id: String| {
-                self.host().stop(&id);
+            "stop" => with!(args, |id: String, r#for: Option<StopsFor>| {
+                let host = self.host();
+                let _ready = host.settle(std::slice::from_ref(&id), r#for.unwrap_or(StopsFor::Stop))?;
+                host.stop(&id);
                 say(registry.set_on(&id, false)?)
             }),
             // With the extensions of it that run. A mistake in its new code leaves it as it was.
             "restart" => with!(args, |id: String| say(self.restart(&id)?)),
+            // The apps that are about to stop, and what they're in the middle of.
+            "waiting" => say(self.host().waiting()),
+            "stop_now" => with!(args, |id: Option<String>| { self.host().stop_now(id.as_deref()); say(()) }),
+            "keep_running" => with!(args, |id: Option<String>| { self.host().keep(id.as_deref()); say(()) }),
+            // For a window that closes the apps' pages before they stop. It asks for that right after this.
+            "settle" => with!(args, |ids: Vec<String>, r#for: StopsFor| {
+                let ready = self.host().settle(&ids, r#for)?;
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_secs(60));
+                    drop(ready);
+                });
+                say(())
+            }),
             "logs" => with!(args, |id: String| say(self.host().logs(&id))),
             "memory" => say(self.host().memory()),
             "storage" => with!(args, |id: String| say(self.stored(&id)?)),

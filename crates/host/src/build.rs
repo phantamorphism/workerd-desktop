@@ -174,6 +174,7 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path, within: Option<&
     }
     fs::write(out.join(".gate.js"), include_str!("gate.js")).map_err(io)?;
     fs::write(out.join(".windows.js"), include_str!("../../../packages/sdk/windows.desktop.js")).map_err(io)?;
+    fs::write(out.join(".busy.js"), include_str!("../../../packages/sdk/busy.desktop.js")).map_err(io)?;
     fs::write(out.join(".extensions.js"), include_str!("../../../packages/sdk/extensions.desktop.js")).map_err(io)?;
     fs::write(out.join(".offered.js"), include_str!("../../../packages/sdk/offered.js")).map_err(io)?;
     fs::write(out.join(".added.js"), include_str!("../../../packages/sdk/added.js")).map_err(io)?;
@@ -294,6 +295,7 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
         Binding::Offered(what) => format!("service = {}", quote(&format!("host/offered/{what}"))),
         Binding::Assets(_) => format!("service = (name = {}, entrypoint = \"AssetWorker\")", quote(&format!("assets/{worker}"))),
         Binding::Windows(_) => "service = (name = \"host/windows\", entrypoint = \"Windows\")".into(),
+        Binding::Busy(_) => "service = (name = \"host/busy\", entrypoint = \"Busy\")".into(),
         // With no id, no other worker shares what it loaded, which may have been given more there. Code for which the
         // app names no outbound gets this worker's own network.
         Binding::Loader(_) => "workerLoader = ()".into(),
@@ -402,6 +404,9 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
     gate.extend(app.callable().iter().map(|w| service(&format!("call/{w}"), &reach(app, w))));
     gate.extend(app.kinds.values().filter_map(|k| k.bucket.as_ref()).map(|b| service(&format!("call/{}", bucket_call(b)), &format!("host/files/{b}"))));
     gate.extend(app.handlers().iter().map(|w| service(&format!("on/{w}"), &format!("worker/{w}"))));
+    if app.says_busy() {
+        gate.push(service("BUSY", "host/busy"));
+    }
     if app.has_queues() {
         gate.push(service("QUEUES", "host/queues"));
         gate.extend(app.shares().map(|t| format!("(name = {}, service = {})", quote(&format!("call/{}", topic_call(t))), with_props("host/queues", &json!({ "shared": t })))));
@@ -414,6 +419,9 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
     }
     if app.uses_windows() {
         host("host/windows", ".windows.js", &[], vec![service("HOST", "host")]);
+    }
+    if app.says_busy() {
+        host("host/busy", ".busy.js", &[], Vec::new());
     }
     for point in app.points() {
         host(&format!("host/extensions/{point}"), ".extensions.js", &[SIGNALS], vec![service("HOST", "host"), text("POINT", point)]);

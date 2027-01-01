@@ -13,6 +13,7 @@ import * as market from "./market.js";
 import * as queues from "./queues.js";
 import * as settings from "./settings.js";
 import * as view from "./view.js";
+import * as waiting from "./waiting.js";
 
 /** The settings of one app. */
 const TABS = { workers: "Workers", windows: "Windows", display: "Display", services: "Programs", queues: "Queues", containers: "Containers", extensions: "Extensions", secrets: "Secrets", folders: "Folders", internet: "Internet", storage: "Storage", backups: "Backups", logs: "Logs", file: "app.json" };
@@ -132,7 +133,7 @@ async function act(id, what) {
   if (doc) doc.notice = null;
   renderStatus();
   try { await what(); return true; } catch (e) {
-    if (doc) doc.notice = String(e);
+    if (doc && e !== waiting.KEPT) doc.notice = String(e);
     return false;
   } finally { await refresh(); renderStatus(); }
 }
@@ -185,8 +186,8 @@ const shop = {
     if (!running(id) && !busy(id)) await launch(id);
   },
 };
-const stop = (id) => act(id, () => invoke("stop", { id }));
-const restart = async (id) => (await stop(id)) && start(id);
+const stop = (id, why = "stop") => act(id, () => invoke("stop", { id, for: why }));
+const restart = async (id) => (await stop(id, "restart")) && start(id);
 /** The same with the extensions of it that run, for new code in any of their folders. */
 const restartAll = (id) => act(id, async () => {
   const { failed } = await invoke("restart", { id });
@@ -240,6 +241,7 @@ const KINDS = {
   secret: { name: "Secret", says: "A password or key. Type its name here, and its value under Secrets." },
   assets: { name: "Its own files", says: "The folder of files that this worker serves, to read one of them." },
   windows: { name: "App windows", says: "Lets the worker open, close and retitle this app's windows." },
+  busy: { name: "Busy", says: "Lets the worker say what it's in the middle of, so that Cell waits before it stops the app." },
   loader: { name: "Code loader", says: "Runs code that the app gets while it runs, such as a plugin or a tool." },
   extensions: { name: "Extensions", says: "What extensions add to this app, at a point from the Extensions tab." },
   offered: { name: "From the app it extends", says: "For an extension: something that its app lets it use, by name." },
@@ -277,6 +279,7 @@ function bindingRow(app, worker, name, b) {
     topic: () => pick(`${at}/to`, b.topic, Object.keys(app.topics ?? {}), set, props),
     assets: () => h("span", { class: "ui-soft" }, app.workers[worker].assets?.directory ?? "Fill in Folder of files above"),
     windows: () => h("span", { class: "ui-soft" }, "This app's own windows"),
+    busy: () => h("span", { class: "ui-soft" }, "What the app is in the middle of"),
     loader: () => h("span", { class: "ui-soft" }, "Code that isn't in the app's folder"),
     extensions: () => pick(`${at}/to`, b.extensions, app.accepts ?? [], set, props),
     offered: () => input(`${at}/to`, b.offered, set, props),
@@ -291,7 +294,7 @@ function bindingRow(app, worker, name, b) {
     if (!new_) return { [k]: k === "bucket" && had ? had : first[k] };
     return { [new_.gives === "bucket" ? "bucket" : "added"]: { from: k, name: had || "files" } };
   };
-  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", folder: Object.keys(app.folders ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, assets: true, windows: true, loader: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", folder: Object.keys(app.folders ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, assets: true, windows: true, busy: true, loader: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (cfg.renameKey(a.workers[worker].bindings, name, v)) open.get(current).blank.delete(b); else el.value = name; }, { mono: true, "aria-label": `Name of binding ${name}` }),
     choose(`${at}/kind`, kind, kinds, (k) => edit((a) => { a.workers[worker].bindings[name] = chosen(k); }), { label: `Kind of ${name}` }),
@@ -426,8 +429,6 @@ async function lookForTroubles() {
 }
 /** For an app that's stopped: what stays up, and a way to end that. */
 const staying = (id) => { const says = ["stopped", "failed"].includes(apps.find((a) => a.id === id)?.status.state) && containers.staying(kept, id); return says && { says, end: () => act(id, async () => { await invoke("stop_kept", { id }); await lookForTroubles(); }) }; };
-/** Until when the containers of an app that stops can go on, as someone here would say it. */
-const finishing = (id) => { const ms = open.get(id)?.containers?.finishing; return ms ? when(ms) : null; };
 
 /** Leaves the rest of the page alone, so what's being typed there stays. */
 function renderBackups() {
@@ -714,7 +715,7 @@ function renderMain() {
 
 /** What an app's own view can do. */
 const does = {
-  staying, start: launch, stop, act, settings: settle, finishing,
+  staying, start: launch, act, settings: settle,
   /** Draws what a click asked for, and gives that app the keyboard. */
   render: () => { view.wantFocus(); render(); },
 };
@@ -727,18 +728,18 @@ function renderHead() {
   keepFocus($("main"), () => $("bar").replaceWith(bar(art.keep("bar", app), setup
     ? [crumb(app.name, () => visit(id), { "aria-label": `Back to ${app.name}`, "data-key": "back" }), title("Settings")]
     : [title(app.name), h("div", { class: "ui-grow" }, view.strip(app, doc, does)), folders.chooseButton(app, doc, renderChosen, settle), git.updateButton(app, shop), view.out(app, doc, does)], sliders)));
-  if (!setup) return $("problem").replaceChildren(...[view.covers(app, doc) && problem(doc.notice), containers.trouble(troubles[id])].filter(Boolean));
+  if (!setup) return $("problem").replaceChildren(...[waiting.notice(id, when), view.covers(app, doc) && problem(doc.notice), containers.trouble(troubles[id])].filter(Boolean));
   const head = $("head");
   keepFocus(head, () => head.replaceChildren(...[
     h("div", { class: "top" }, h("h1", { class: "ui-head" }, app.name), h("div", { class: "ui-row" },
-      running(id) && button("Restart", () => restartAll(id), { disabled: busy(id), title: along(id).length ? `Together with ${along(id).join(", ")}` : null, "data-key": "restart" }),
+      running(id) && button("Restart", () => restartAll(id), { disabled: busy(id) || !!waiting.of(id), title: along(id).length ? `Together with ${along(id).join(", ")}` : null, "data-key": "restart" }),
       running(id) || s.state === "stopping"
-        ? button(finishing(id) ? "Stop now" : "Stop", () => stop(id), { disabled: busy(id) && !finishing(id), "data-key": "stop" })
+        ? button("Stop", () => stop(id), { disabled: busy(id) || !!waiting.of(id), "data-key": "stop" })
         : button("Start", () => launch(id), { class: "ui-main", disabled: busy(id), "data-key": "start" }),
       git.updateButton(app, shop),
       button("Remove", () => removeDialog(app, () => visit(apps[0]?.id ?? null)), { class: "ui-plain", "data-key": "remove" }))),
     h("p", { class: "where" }, dot(app), h("span", {}, s.state === "running" ? `Running on port ${s.port}` : LABEL[s.state]), h("code", { class: "ui-mono", title: app.dir }, app.git ? `${app.at} · ${git.shortly(app.git.address)}` : app.dir)),
-    finishing(id) && s.state === "stopping" && h("p", { class: "ui-soft" }, `Its containers finish what they're doing first, until ${finishing(id)} at the latest.`),
+    waiting.notice(id, when),
     staying(id) && h("div", { class: "ui-row" }, h("span", { class: "ui-soft" }, staying(id).says), button("Stop that too", staying(id).end, { "data-key": "stop-kept" })),
     problem(wrong(app, doc)),
     tab !== "containers" && containers.trouble(troubles[id]),
@@ -919,6 +920,13 @@ await listen("market", async () => {
   whenClear(render);
 });
 await listen("schedules", ({ payload: id }) => id === current && tab === "workers" && renderGoing());
+/** An app is about to stop, and is in the middle of something. */
+const lookWaiting = async () => {
+  await waiting.load();
+  waiting.show(when);
+  if (!page) renderStatus();
+};
+await listen("waiting", lookWaiting);
 // Something is shared, or no longer, or its tunnel has news.
 await listen("outside", async () => {
   await internet.load();
@@ -927,7 +935,7 @@ await listen("outside", async () => {
   renderInternet();
   renderSide();
 });
-// An image is ready, Docker came or went, or containers are about to finish.
+// An image is ready, or Docker came or went.
 await listen("containers", async ({ payload: id }) => {
   await lookForTroubles();
   const doc = open.get(id);
@@ -1007,6 +1015,7 @@ await listen("given", async ({ payload: id }) => {
   await offerBrought(id);
 });
 // Some of what happened got lost.
-await listen("again", async () => { await Promise.all([refresh(), internet.load()]); await view.load(); renderStatus(); });
+await listen("again", async () => { await Promise.all([refresh(), internet.load()]); await view.load(); await lookWaiting(); });
 await select((apps.find((a) => a.id === location.hash.slice(1)) ?? apps[0])?.id ?? null);
 if (current) await offerBrought(current);
+await lookWaiting();

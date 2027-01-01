@@ -236,6 +236,15 @@ takes a folder's place at the wrong moment, lead nowhere; an app that asks for o
 it's installed or updated and gets nothing by itself; and the folder can be changed, held to reading and taken away while
 the app runs.
 
+## 26. An app that's busy
+
+An app says what it's in the middle of, and Cell waits for that before it stops the app, for whatever reason it does.
+
+**Works when** an app that says nothing stops as fast as before; whoever stops one sees what it waits for, in the window and in a
+terminal, and can go ahead or let it go on; what goes on can begin new work again; one that hangs, lies or crashes holds
+Cell up for no longer than it said it would; and a signal, a shutdown and a crash of Cell wait for nothing and leave
+nothing behind. On a Mac, Quit from the menu and the Dock hasn't been tried yet.
+
 ## Next
 
 - **A folder on another computer,** over SSH. The app stays as it is, and whoever chooses its folder says where that is.

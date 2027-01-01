@@ -55,6 +55,8 @@ With no window, for a container or a machine without a screen:
   --listen <address>  who can reach that port: 127.0.0.1, or 0.0.0.0 in a container
   --data <folder>     another set of apps and data, which can run beside the usual one
   --name <name>       what to call it, when there are several
+  --now               with stop, restart, update and restore: doesn't wait for an app that says
+                      it's in the middle of something
   --yes               with install and update: go ahead without asking
   --delete            with secret: deletes it
   --region <name>     with backup: where an S3 bucket is, such as eu-west-1
@@ -143,7 +145,7 @@ function installed() {
 const flag = { type: "boolean" }, text = { type: "string" };
 let args;
 try {
-  args = parseArgs({ allowPositionals: true, options: { standalone: flag, headless: flag, yes: flag, delete: flag, port: text, listen: text, data: text, name: text, to: text, endpoint: text, region: text, every: text, days: text, help: { ...flag, short: "h" }, version: { ...flag, short: "v" } } });
+  args = parseArgs({ allowPositionals: true, options: { standalone: flag, headless: flag, yes: flag, now: flag, delete: flag, port: text, listen: text, data: text, name: text, to: text, endpoint: text, region: text, every: text, days: text, help: { ...flag, short: "h" }, version: { ...flag, short: "v" } } });
 } catch (e) { stop(`${e.message}\n\n${HELP}`); }
 const { values, positionals } = args;
 if (values.help) { console.log(HELP); process.exit(0); }
@@ -168,24 +170,26 @@ if (positionals.length < least || positionals.length > most) stop(wrong);
 const about = ["to", "endpoint", "region", "every", "days"].filter((o) => values[o] !== undefined), git = ["install", "update"].includes(command);
 if (about.length && command !== "backup") stop(`--${about[0]} goes with cell backup.`);
 if (values.yes && !git) stop("--yes is for cell install and cell update.");
+if (values.now && !["stop", "restart", "update", "restore"].includes(command)) stop("--now is for cell stop, restart, update and restore.");
 if (values.delete && (command !== "secret" || positionals.length !== 2)) stop("--delete is for one secret: cell secret <app> <name> --delete");
 if (command && (values.standalone || values.headless)) stop(`cell ${command} is for the manager's apps. An app that runs by itself ends with its own window or command.`);
 if (values.standalone && !positionals.length) stop("Name the app to run, for example: cell examples/notes --standalone");
 
 // These name an app in Cell's list, by its id or its name, or an address.
 const named = git || ["restart", "secret", "backup", "copies", "restore"].includes(command);
-const app = named ? [...positionals, ...about.flatMap((o) => [`--${o}`, values[o]]), ...(values.yes ? ["--yes"] : []), ...(values.delete ? ["--delete"] : [])] : positionals.map(appFolder);
+const app = [...(values.now ? ["--now"] : []), ...(named ? [...positionals, ...about.flatMap((o) => [`--${o}`, values[o]]), ...(values.yes ? ["--yes"] : []), ...(values.delete ? ["--delete"] : [])] : positionals.map(appFolder))];
 const screen = process.platform === "darwin" || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 const headless = values.headless || !screen;
 const [program, ...first] = command ? ["cell-core", command] : !headless ? [values.standalone ? "shell" : "Cell"] : ["cell-core", values.standalone ? "run" : "open"];
 const { bin, env } = programs(program !== "cell-core" ? "all" : command && command !== "start" ? "nothing" : "core");
 const child = spawn(join(bin, program), [...first, ...app], { stdio: "inherit", env: { ...process.env, ...env } });
-let ended = false;
+let ended = null;
 child.on("error", (e) => stop(e.message, 1));
 child.on("exit", (code) => {
-  // The window is another program than what runs the apps, and ending this command ends both.
-  if (ended && program === "Cell") spawnSync(join(bin, "cell-core"), ["stop"], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, ...env } });
+  // The window is another program than what runs the apps, and ending this command ends both. Whoever pressed Ctrl-C can
+  // wait for an app that's in the middle of something. The system can't.
+  if (ended && program === "Cell") spawnSync(join(bin, "cell-core"), ["stop", ...(ended === "SIGINT" ? [] : ["--now"])], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, ...env } });
   process.exit(code ?? 1);
 });
 // Ending this command ends the program too, which then stops all that it started.
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => { ended = true; child.kill(signal); });
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => { ended ??= signal; child.kill(signal); });

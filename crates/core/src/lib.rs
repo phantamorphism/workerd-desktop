@@ -16,11 +16,12 @@ mod logs;
 mod market;
 mod markets;
 mod moved;
+mod needs;
 mod outside;
+pub mod patience;
 pub mod serve;
 mod settings;
 mod template;
-pub mod versions;
 mod web;
 
 use std::collections::{BTreeMap, HashSet};
@@ -34,10 +35,11 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
-use cell_host::{App, Host, Status, Tools};
+use cell_host::{App, Host, Ready, Status, StopsFor, Tools};
 use serde::{Deserialize, Serialize};
 
 pub use access::Access;
+pub use cell_host::versions;
 pub use apps::{already, plain};
 pub use web::PAGES;
 use apps::{Entry, Registry};
@@ -295,6 +297,7 @@ impl Core {
             }
         }
         let all: Vec<_> = with.iter().chain([&entry]).cloned().collect();
+        let _ready = self.settle(&all, StopsFor::Restart)?;
         self.stop_all(&all);
         let app = self.run(&entry);
         for extension in with {
@@ -330,6 +333,11 @@ impl Core {
         Ok(Some(entry.id))
     }
 
+    /// Waits for what these are in the middle of, before they stop for someone.
+    fn settle(&self, entries: &[Entry], stops_for: StopsFor) -> Answer<Ready> {
+        self.host().settle(&entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>(), stops_for)
+    }
+
     /// Stops these at the same time. Each says so first, and then whoever shows it closes its page, which
     /// makes stopping quick.
     fn stop_all(&self, entries: &[Entry]) {
@@ -354,7 +362,10 @@ impl Core {
             return Ok(None);
         }
         let ran = self.up();
+        let ready = self.settle(&ran, StopsFor::Move)?;
         self.stop_all(&ran);
+        // Its host is another one from here on.
+        drop(ready);
         let moved = self.backups.while_still(|| -> Answer<_> {
             let mut host = self.hosting.write().unwrap();
             // Their folders move too.
@@ -402,6 +413,20 @@ impl Core {
         }
     }
 
+    /// The same as `close` for someone who wants Cell to end: first the apps can finish what they're in the middle of.
+    fn quit(self: &Arc<Self>, now: bool) -> Answer<()> {
+        let _ready = if now { None } else { Some(self.ready_to_quit()?) };
+        self.close();
+        Ok(())
+    }
+
+    /// Waits for what every app and its containers are in the middle of.
+    fn ready_to_quit(&self) -> Answer<Ready> {
+        let ready = self.settle(&self.up(), StopsFor::Quit)?;
+        self.host().finish();
+        Ok(ready)
+    }
+
     /// Stops every app, and waits for it. They start again with the next core, if the settings say so.
     fn close(self: &Arc<Self>) {
         if !self.closed.swap(true, Ordering::SeqCst) {
@@ -428,6 +453,7 @@ fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>, folde
         }
         cell_host::Event::Schedules { id } => to.tell("schedules", id),
         cell_host::Event::Containers { id } => to.tell("containers", id),
+        cell_host::Event::Waiting => to.tell("waiting", ()),
     })?;
     let to = events.clone();
     host.on_windows(move |app, call| to.ask(app, &call));
