@@ -42,6 +42,8 @@ for (const c of ["status", "stop", "start"]) check(`cell ${c} asks the core`, ru
 check("start takes an app too", run("start", "app").out === `cell-core|start ${work}/app|${tools}`);
 check("--headless needs no window", run("--headless").out === `cell-core|open|${tools}` && run("app", "--headless").out === `cell-core|open ${work}/app|${tools}`);
 check("also for one app by itself", run("app", "--headless", "--standalone").out === `cell-core|run ${work}/app|${tools}`);
+check("backup names an app as Cell does, and passes on what it's told", run("backup", "notes", "--to", "/there", "--every", "6").out === `cell-core|backup notes --to /there --every 6|${tools}` && run("backup").out === `cell-core|backup|${tools}`, run("backup", "notes", "--to", "/there").out);
+check("so do copies and restore", run("copies", "notes").out === `cell-core|copies notes|${tools}` && run("restore", "notes", "abcd").out === `cell-core|restore notes abcd|${tools}`);
 env.DISPLAY = ""; env.WAYLAND_DISPLAY = "";
 if (process.platform === "linux") check("a machine without a screen gets that by itself", run("app").out === `cell-core|open ${work}/app|${tools}` && run("app", "--standalone").out === `cell-core|run ${work}/app|${tools}`);
 env.DISPLAY = ":0";
@@ -63,6 +65,7 @@ for (const [args, says] of [
   [["nowhere"], "there is no such file or folder"], [["other"], "other has no app.json"], [["notes.txt"], "isn't an app.json or a worker"],
   [["app", "other"], "one app at a time"], [["--standalone"], "Name the app to run"], [["--wat"], "Unknown option '--wat'"],
   [["status", "app"], "takes no app"], [["start", "app", "--standalone"], "is for the manager's apps"], [["--headless", "--port", "x"], "give a number"],
+  [["copies"], "Name the app"], [["restore", "notes"], "Name the app and the backup"], [["app", "--to", "x"], "goes with cell backup"],
 ]) {
   r = run(...args);
   check(`${args.join(" ")}: ${says}`, r.code === 2 && r.err.includes(says) && !r.out, r.err.split("\n")[0]);

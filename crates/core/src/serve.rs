@@ -167,6 +167,8 @@ fn begin(apps: Vec<PathBuf>, apart: bool, kept: bool) -> Answer<()> {
     let given: Vec<_> = apps.iter().filter_map(|dir| core.registry.listed(dir).inspect_err(|e| eprintln!("{e}")).ok()).collect();
     let resume = core.store.get().resume;
     core.run_all(core.registry.all().into_iter().filter(|e| (resume && e.on) || given.iter().any(|g| g.id == e.id)).collect());
+    let copying = core.clone();
+    thread::spawn(move || copying.watch_backups());
     let watching = core.clone();
     let folder = socket.parent().filter(|f| *f != data).map(Path::to_owned);
     thread::spawn(move || watch(&watching, folder.as_deref()));

@@ -16,6 +16,7 @@ cell hello.ts                         # one worker, with no app.json
 cell examples/notes --standalone      # by itself, without the manager
 cell status                           # what runs, also with the window closed
 cell stop                             # stops all of it
+cell backup --to <folder>             # keeps copies of the apps' data there
 ```
 
 You need Node 22+, Rust 1.92+ and, on a Mac, macOS 13.5+ with the Xcode command line tools.
@@ -291,6 +292,47 @@ on it, and Quit or `cell stop` ends it until the next time. On a Mac that's a la
 Login Items in System Settings, and on Linux a systemd unit of your user's. It starts what you have now, so keep
 the clone, or install Cell from npm for good and not with `npx`.
 
+## Backups
+
+Cell can keep copies of every app's data in another folder, such as one on an external disk or a server. Apps need to
+do nothing for it. It's off until you say where:
+
+```sh
+cell backup --to /Volumes/Disk/cell    # from now on, and once right away. `--to off` ends it
+cell backup notes                      # one app, now
+cell copies notes                      # its backups, each with a short name
+cell restore notes 5efe7e8b            # puts its data back to how it was then
+```
+
+- **Every hour,** if something changed. `--every 6` makes that six hours, and a place that can't be reached is tried
+  again sooner. All of the last day's stay, then the last of each day for 30 days that have one, or as many as `--days`
+  says. The last good one stays in any case.
+- **The app goes on meanwhile.** It's held still for a moment, usually some milliseconds, and its requests wait for that
+  long. So a copy is what the disk had at one moment: all that the app had saved by then, and nothing half written. Each
+  database in it is checked. Programs of [jobs](#jobs) aren't held, so what one is just making is in there as far as it was.
+- **It needs room on the disk** for a moment, as much as what changed. On a Mac's own disks, and on btrfs or XFS, that's next
+  to nothing. Elsewhere a database of some gigabytes that is written to all the time holds its app up for a second or more.
+- **Only what changed is sent,** in pieces of 1 MB at most, and packed.
+- **To restore,** Cell first gets the whole copy and checks every piece of it. Until then nothing happens to the app. Then
+  it stops, gets the other data and starts again. What it had until now becomes a backup too, so you can go back again.
+  If Cell or the computer stops in the middle, the app has the one or the other.
+- **One app at a time.** Data that it shares through another app, such as Shared bucket, goes with that other app.
+- **On another computer,** add the app to Cell there, name the same folder, and `cell copies` shows the backups of both.
+  Each Cell only takes away its own.
+
+What's in a backup is everything that the app keeps with Cell: its Durable Objects, buckets, queues, topics, jobs, and
+when its schedules ran. What isn't:
+
+- **Secrets.** A backup has only their names, and `restore` says which ones you have to set. What an app saves itself
+  is in it, also if that's a token.
+- **The app.** Its code and its `app.json` are in your own folder.
+- **What a page keeps in the browser,** such as `localStorage`, and what a native service keeps somewhere else.
+- **Apps that run with `--standalone`,** and published ones.
+
+Backups aren't encrypted, so whoever can read the folder can read the data. A queue that's put back hands out its messages
+again, also those that were dealt with since. And a backup can't be put back with an older workerd than the one that
+wrote it.
+
 ## When an app falls over
 
 It starts again by itself after a second. If that keeps happening, each pause is twice the one before, up to five
@@ -530,6 +572,7 @@ window of yours, as `crates/manager` does.
 | Folder | What it is |
 | --- | --- |
 | `crates/host` | The library: app.json, the workerd config, the supervisor, secrets |
+| `crates/backup` | Copies of an app's data: reading it while the app runs, and keeping it in another place |
 | `crates/core` | The core: the list of apps, its commands over a socket and HTTP, and the manager's page |
 | `crates/desktop` | App windows, on Tauri |
 | `crates/shell` | Runs one app as a program of its own |
