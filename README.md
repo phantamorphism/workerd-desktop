@@ -311,11 +311,13 @@ the clone, or install Cell from npm for good and not with `npx`.
 
 ## Backups
 
-Cell can keep copies of every app's data in another folder, such as one on an external disk or a server. Apps need to
-do nothing for it. It's off until you say where:
+Cell can keep copies of every app's data in another folder, such as one on an external disk or a server, or in a bucket
+on S3 or R2. Apps need to do nothing for it. It's off until you say where:
 
 ```sh
 cell backup --to /Volumes/Disk/cell    # from now on, and once right away. `--to off` ends it
+cell backup --to r2://<account id>/my-backups          # or a bucket, and if you like a folder in it
+cell backup --to s3://my-backups/cell --region eu-west-1
 cell backup notes                      # one app, now
 cell copies notes                      # its backups, each with a short name
 cell restore notes 5efe7e8b            # puts its data back to how it was then
@@ -334,8 +336,16 @@ cell restore notes 5efe7e8b            # puts its data back to how it was then
   it stops, gets the other data and starts again. What it had until now becomes a backup too, so you can go back again.
   If Cell or the computer stops in the middle, the app has the one or the other.
 - **One app at a time.** Data that it shares through another app, such as Shared bucket, goes with that other app.
-- **On another computer,** add the app to Cell there, name the same folder, and `cell copies` shows the backups of both.
+- **On another computer,** add the app to Cell there, name the same place, and `cell copies` shows the backups of both.
   Each Cell only takes away its own.
+
+For a bucket, `cell backup --to` asks for its access key, or takes it from `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY`. Cell keeps it in the keychain, with the apps' secrets. The key has to be allowed to read, write, list
+and delete objects in that bucket, and nothing else. The bucket has to be there already and shouldn't be public. For
+another server that speaks S3, add `--endpoint https://...`.
+
+In a container, run these with `docker exec`, and the key with `-e`. A folder has to be a volume of its own, since what
+isn't on one goes with the container.
 
 What's in a backup is everything that the app keeps with Cell: its Durable Objects, buckets, queues, topics, jobs, and
 when its schedules ran. What isn't:
@@ -346,7 +356,7 @@ when its schedules ran. What isn't:
 - **What a page keeps in the browser,** such as `localStorage`, and what a native service keeps somewhere else.
 - **Apps that run with `--standalone`,** and published ones.
 
-Backups aren't encrypted, so whoever can read the folder can read the data. A queue that's put back hands out its messages
+Backups aren't encrypted, so whoever can read the folder or the bucket can read the data. A queue that's put back hands out its messages
 again, also those that were dealt with since. And a backup can't be put back with an older workerd than the one that
 wrote it.
 

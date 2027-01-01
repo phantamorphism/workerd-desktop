@@ -158,12 +158,13 @@ from Cell, from a published app and under `wrangler dev`, and nothing outside th
 
 ## 17. Backups
 
-Every app's data has copies in another folder, made while the app runs, and one app can go back to any of them.
+Every app's data has copies in another folder or in a bucket on S3 or R2, made while the app runs, and one app can go back to any of them.
 
 **Works when** each copy that's made during heavy writing opens without damage and has all that was answered by then,
 nothing is sent twice, a copy with a part missing or broken is refused before anything happens to the app, Cell can be
 killed at any moment of a restore and the app has the one or the other whole, what was replaced can be had back, and
-another Cell with the same folder can take an app over.
+another Cell with the same place can take an app over. In a bucket all of that holds when the server fails now and
+then, and the bucket's key is only in the keychain. Tried with two servers that speak S3, not with Amazon or Cloudflare.
 
 ## 18. Apps from Git
 
@@ -178,7 +179,7 @@ computer.
 
 ## Next
 
-- **Backups to S3 and R2,** and a page for them in the settings.
+- **A page for backups** in the settings.
 - **Sources that aren't on this computer:** a Git repository with a list of others. Each kind is a variant of `Source`
   in `crates/core/src/market.rs`.
 - **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.

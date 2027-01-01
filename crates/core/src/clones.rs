@@ -626,7 +626,7 @@ impl Core {
             return Ok(());
         }
         let home = self.clones.settle(stage, id)?;
-        let ready = app_folder(&home, origin.folder.as_deref().unwrap_or_default()).and_then(|dir| self.make(job, &home, &dir, cancel).map(|()| dir));
+        let ready = app_folder(&home, origin.folder.as_deref().unwrap_or_default()).and_then(|dir| self.make(job, &home, &dir, cancel).and_then(|()| self.back_up_first(job, id, &copies, cancel)).map(|()| dir));
         let dir = match ready {
             Ok(dir) => dir,
             Err(e) => {
@@ -634,13 +634,6 @@ impl Core {
                 return Err(e);
             }
         };
-        // Cell's own copy goes once the new version has started. This one is for later, where there's a place for backups.
-        if self.store.get().backup.to.is_some()
-            && !copies.whole.exists()
-            && let Err(e) = self.back_up(id, Why::Update)
-        {
-            self.events.tell("git", json!({ "job": job, "line": format!("There's no backup from before this update. {e}") }));
-        }
         let up = self.is_up(id) || self.comes_back(id);
         let showed = !up || self.host().shows(id);
         let name = App::load(&dir).map_or(entry.name.clone(), |a| a.name);
@@ -667,6 +660,19 @@ impl Core {
             return self.run(&self.registry.find(id)?);
         }
         Ok(())
+    }
+
+    /// Cell's own copy of the data goes once a new version has started. This one is for later, where there's a place for
+    /// backups.
+    fn back_up_first(&self, job: &str, id: &str, copies: &Copies, cancel: &Cancel) -> Answer<()> {
+        if self.store.get().backup.to.is_some() && !copies.whole.exists() {
+            let tell = |line: String| self.events.tell("git", json!({ "job": job, "line": line }));
+            tell("Making a backup first".into());
+            if let Err(e) = self.back_up(id, Why::Update) {
+                tell(format!("There's no backup from before this update. {e}"));
+            }
+        }
+        cancel.check()
     }
 
     /// Keeps updates away from an app while its data is replaced.

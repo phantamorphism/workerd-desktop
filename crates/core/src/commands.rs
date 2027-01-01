@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::apps::{self, Listed};
-use crate::backup::Backup;
+use crate::backup::{Backup, Given};
 use crate::settings::{self, Settings};
 use crate::{Answer, Core, login, logs, market, replace, template};
 
@@ -164,7 +164,7 @@ impl Core {
             }),
             // --- Backups ---
             "backup_settings" => say(store.get().backup),
-            "set_backup" => with!(args, |backup: Backup| say(self.set_backup(backup)?)),
+            "set_backup" => with!(args, |backup: Backup, keys: Option<Given>| say(self.set_backup(backup, keys)?)),
             "backups" => with!(args, |id: String| say(self.backups_of(&id)?)),
             "back_up" => with!(args, |id: String| say(self.back_up(&id, Why::Asked)?)),
             // For whoever is about to change something that every app's data depends on, such as Cell itself.
