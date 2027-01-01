@@ -1,10 +1,11 @@
 // The manager's own settings. Each change is saved as it's made.
 import * as backups from "./backups.js";
 import { $, ask, bar, button, bytes, check, code, desktop, facts, field, folderForm, h, invoke, problem, title } from "./dom.js";
+import * as internet from "./internet.js";
 
 /** `all` gives the apps, and `told` runs when something changed that the side shows. */
 let now = null, notice = null, all = () => [], told = () => {};
-export const load = async () => { [now] = await Promise.all([invoke("settings"), backups.load()]); };
+export const load = async () => { [now] = await Promise.all([invoke("settings"), backups.load(), internet.load()]); };
 
 async function change(edit) {
   notice = null;
@@ -14,9 +15,10 @@ async function change(edit) {
   await again();
 }
 
+export const redraw = () => $("settings")?.replaceWith(column());
 async function again() {
   await load();
-  $("settings")?.replaceWith(column());
+  redraw();
   told();
 }
 
@@ -68,6 +70,7 @@ function column() {
         }), { "aria-label": "Change the log folder" }),
         now.logsMoved && button("Use the usual folder", () => tell(() => invoke("move_logs", { dir: null })))),
       s.saveLogs && field("Start a new file at, in MB", h("input", { type: "number", class: "ui-input", min: 1, max: 1000, "data-key": "set/logMegabytes", value: s.logMegabytes, onchange: (e) => change({ logMegabytes: Math.min(1000, Math.max(1, Math.round(+e.target.value) || 10)) }) }), "The last full file is kept beside the new one.")),
+    part("On the internet", "An app's own settings have a button to share it. Here is how it gets there.", internet.choose({ tell })),
     part("In the background", desktop ? "Apps go on when you close this window. Stop everything, or Quit, ends them and Cell itself." : "Apps go on when you close this page.",
       check("set/login", "Start when I log in", login.on, (on) => tell(() => invoke("start_at_login", { on })), {
         disabled: !!login.missing && !login.on,

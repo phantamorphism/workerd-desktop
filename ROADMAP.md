@@ -209,6 +209,16 @@ of another site stays empty, also when a named site leads there; the window itse
 one; and someone who adds
 the app, or an update that names another site, sees which.
 
+## 23. An app on the internet
+
+Someone shares an app through a tunnel of theirs at Tailscale or Cloudflare, and makes a pass for each agent or browser
+that may use it.
+
+**Works when** a call with a pass reaches that app with its streams and WebSockets, and one without reaches nothing; no
+name, address or header in a call leads to Cell itself or another app; ending a pass or the sharing closes what was open;
+and no tunnel is left after `cell stop`, a crash, or a kill of any of the programs. Tested with stand-ins for the two
+tunnels' programs. It hasn't been tried with a real one.
+
 ## Next
 
 - **More kinds from extensions of Cell:** buckets on a storage server that speaks S3, and a mounted folder.
