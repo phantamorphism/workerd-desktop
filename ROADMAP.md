@@ -199,25 +199,35 @@ An app says which extensions come with it, and they're added with it and start a
 Git and for an app that a command opens; and one Restart runs the new code of the app and of its extensions, where a
 mistake in the app stops nothing and one in an extension leaves that one running as it was.
 
-## 22. Buckets on a storage server
+## 22. Links and frames of other sites
+
+A link to another site opens in the person's own browser. An app's window shows a page that another site has for being
+shown, if `app.json` names the site.
+
+**Works when** a frame of a named site shows in Cell's window, in a window of its own and in an app that runs by itself; one
+of another site stays empty, also when a named site leads there; the window itself stays at the app; a link on the page or in a frame opens in the browser after a click and never without
+one; and someone who adds
+the app, or an update that names another site, sees which.
+
+## 23. Buckets on a storage server
 
 An extension that runs a storage server and adds its buckets to Cell. MinIO, the first idea, isn't maintained any more, so
 it's VersityGW. What's particular to that is in two places, so that another one that speaks S3 can take over.
 
 **Works when** two apps that choose the same bucket share its files and get the answers that R2 gives, also for names
 that a disk would mix up; the server listens on no port, and is gone when Cell is, however Cell ended; whatever an app
-was told is saved is there after the server was killed; and a backup made while an app writes goes back whole. Tested on
-Linux, with VersityGW 1.12.0.
+was told is saved is there after the server was killed; and a backup made while an app writes goes back whole. Tested with
+VersityGW 1.12.0 on Linux, and without a window on a Mac with either chip.
 
-## 23. The programs that an app needs
+## 24. The programs that an app needs
 
 An app says how to get a program that it doesn't keep in its folder: a download, a file or a command, for each system.
 Cell shows that, and does it after a yes.
 
 **Works when** one press on Install brings VersityGW and its first bucket; nothing is fetched or run before a yes, in a
 window, a browser or a terminal; only the download with the right checksum is taken; a no, a failure or Cancel adds no app;
-an update that changes a download or a command asks again; and a download goes with the last app that needs it. Tested on
-Linux. The system that's in the format and not built is Windows.
+an update that changes a download or a command asks again; and a download goes with the last app that needs it. Tested
+on Linux, and without a window on a Mac with either chip. The system that's in the format and not built is Windows.
 
 ## Next
 

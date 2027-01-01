@@ -24,6 +24,7 @@ pub mod package;
 pub mod programs;
 pub mod secrets;
 mod service;
+pub mod sites;
 mod supervisor;
 mod swap;
 pub mod tend;
