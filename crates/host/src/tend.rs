@@ -67,7 +67,10 @@ impl<'a> Errand<'a> {
 
     /// Runs it to its end, and hands on each line that it prints.
     pub fn run(self, cancel: &Cancel, heard: &dyn Fn(&str)) -> io::Result<Done> {
-        let mut command = Command::new(std::env::current_exe()?);
+        let program = std::env::current_exe()?;
+        // By its name it could be another one by now, or none, when Cell was built again while it runs.
+        let mut command = Command::new(if cfg!(target_os = "linux") { Path::new("/proc/self/exe") } else { &program });
+        command.arg0(&program);
         command.arg(TEND).arg(self.program).args(&self.args).current_dir(self.dir);
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // What the core was told, its token above all, is for the core.

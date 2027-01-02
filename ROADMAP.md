@@ -257,7 +257,16 @@ an update that changes a download or a command asks again; a large download that
 never used; and a download goes with the last app that needs it. Tested
 on Linux, and without a window on a Mac with either chip. The system that's in the format and not built is Windows.
 
-## 27. What an app may reach
+## 27. Cell updates itself
+
+From a clone of this repo: it looks once a day, says that there's a newer version, and builds and starts that when
+someone presses Update. The version that ran makes the switch, and comes back with the data if the new one doesn't start.
+
+**Works when** a clone with someone's work in it is left alone, a version that can't be built or started changes nothing,
+one that starts no app is undone with what it did to the data, the window comes back by itself after an update, going back
+works, and nothing is left running. Done on Linux, and tried on a Mac.
+
+## 28. What an app may reach
 
 A worker can be kept to a list of sites, a secret to the site that it's for, and an app can ask another app or use one address
 in the house without getting everything there.

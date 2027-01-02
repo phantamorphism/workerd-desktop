@@ -137,6 +137,11 @@ fn lock(file: &Path) -> Answer<Option<File>> {
     }
 }
 
+/// Whether a core runs with this data, or is still on its way out.
+pub(crate) fn is_held(data: &Path) -> bool {
+    matches!(lock(&data.join("core.lock")), Ok(None))
+}
+
 /// A socket in the data folder, or where that path is too long, in a folder of its own.
 fn open_socket(data: &Path) -> Answer<(PathBuf, UnixListener)> {
     let mut socket = data.join("core.sock");
@@ -230,6 +235,7 @@ fn begin(apps: Vec<PathBuf>, apart: bool, kept: bool) -> Answer<()> {
     let watching = core.clone();
     let folder = socket.parent().filter(|f| *f != data).map(Path::to_owned);
     thread::spawn(move || watch(&watching, folder.as_deref()));
+    core.look_every_day();
 
     let _ = ended.recv();
     let _ = fs::remove_file(data.join(FOUND));

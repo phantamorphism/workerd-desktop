@@ -1,11 +1,15 @@
 // The manager's own settings. Each change is saved as it's made.
 import * as backups from "./backups.js";
-import { $, ask, bar, button, bytes, check, code, desktop, facts, field, folderForm, h, invoke, problem, title } from "./dom.js";
+import { $, ask, bar, button, bytes, check, code, desktop, facts, field, folderForm, h, icon, invoke, problem, title } from "./dom.js";
 import * as internet from "./internet.js";
 
 /** `all` gives the apps, and `told` runs when something changed that the side shows. */
-let now = null, notice = null, all = () => [], told = () => {};
-export const load = async () => { const [s, , , kept] = await Promise.all([invoke("settings"), backups.load(), internet.load(), invoke("kept")]); now = { ...s, kept }; };
+let now = null, notice = null, cell = null, all = () => [], told = () => {};
+export const load = async () => { const [s, c, , , kept] = await Promise.all([invoke("settings"), invoke("updates"), backups.load(), internet.load(), invoke("kept")]); now = { ...s, kept }; cell = c; };
+
+/** What's known of a newer Cell, for whoever shows a note about one. */
+export const updates = () => cell;
+export const loadUpdates = async () => { cell = await invoke("updates"); $("update")?.replaceWith(update()); };
 
 async function change(edit) {
   notice = null;
@@ -38,6 +42,29 @@ async function moved(aside) {
 
 const part = (name, about, ...what) => h("section", { class: "split" }, h("header", {}, h("div", {}, h("h3", {}, name), h("small", {}, about))), h("div", { class: "ui-stack" }, what));
 
+function update() {
+  const o = cell.offer, was = cell.last, big = "This is a bigger step than usual, and your apps may need a change for it.";
+  const breaks = `Every app then stops for a moment, and those that run now start again.${cell.jobs ? ` ${cell.jobs === 1 ? "1 job is running, and it ends" : `${cell.jobs} jobs are running, and they end`}.` : ""}`;
+  const go = (command) => tell(() => invoke(command));
+  const news = cell.doing ? `${cell.doing}. ${cell.doing === "Building" || cell.doing === "Backing up" ? "Your apps go on, and this can take some minutes." : cell.doing === "Waiting" ? "Your apps finish what they're in the middle of." : "The apps stop for a moment."}`
+    : o ? `Cell ${o.version} is out.${o.blocked ? ` ${o.blocked} Sort that out, and then you can update.` : ""}`
+    : cell.checked ? `Nothing newer on ${new Date(cell.checked).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.` : "It hasn't looked for anything newer yet.";
+  const section = part("This Cell", cell.repo ? null : "It updates itself only where it runs from a clone of its repo, with the usual data.",
+    facts(["Version", [cell.version, cell.commit && [", ", code(cell.commit)]]], cell.repo && ["From", code(cell.repo)]),
+    cell.repo && [
+      h("p", { role: "status", "data-key": "update/news" }, news),
+      problem(cell.problem),
+      problem(!cell.doing && was && (!was.done || was.note) && [!was.done && `${was.to} didn't work, so ${was.from} runs again: `, was.note]),
+      o?.big && !cell.doing && h("div", { class: "ui-notice ui-is-wait" }, icon("warn"), h("span", { class: "ui-grow" }, big)),
+      h("div", { class: "ui-row" },
+        o && !o.blocked && button("Update", () => ask({ title: `Update to Cell ${o.version}?`, say: `${o.big ? `${big} ` : ""}The new version is built first, while your apps go on. ${breaks}`, yes: "Update", then: () => go("update") }), { class: "ui-main", disabled: !!cell.doing }),
+        button("Look now", () => go("look_for_update"), { disabled: !!cell.doing }),
+        cell.back && button(`Go back to ${cell.back}`, () => ask({ title: `Go back to ${cell.back}?`, say: `Your clone and your data stay as they are. ${breaks}`, yes: "Go back", then: () => go("go_back") }), { disabled: !!cell.doing }))],
+    yesOrNo("updates", "Look once a day for new versions", `Of ${cell.repo ? "Cell, of " : ""}apps from Git and of marketplaces.`));
+  section.id = "update";
+  return section;
+}
+
 function column() {
   const s = now.settings, { login } = now;
   const where = h("select", { class: "ui-input", "data-key": "set/place", onchange: (e) => change({ place: e.target.value }) },
@@ -46,10 +73,10 @@ function column() {
   return h("div", { class: "column", id: "settings" },
     h("header", { class: "top" }, h("h1", { class: "ui-head" }, "Settings")),
     problem(notice),
+    update(),
     part("Apps", null,
       desktop && field("Where apps open", where, "A window that you move goes on opening where you put it."),
-      yesOrNo("resume", "Start the apps that were running when Cell opens"),
-      yesOrNo("updates", "Look once a day for what's new in Git: versions of apps, and marketplaces")),
+      yesOrNo("resume", "Start the apps that were running when Cell opens")),
     part("Storage", "Every app's Durable Objects, as SQLite files.",
       folder("storage", now.storage, bytes(now.storageBytes),
         button("Move", () => folderForm({
