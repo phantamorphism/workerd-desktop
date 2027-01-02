@@ -2,6 +2,7 @@
 // runs by itself. Run it with test/ui.sh. The devices are WebKit's make-believe ones. test/microphone-page.mjs has Cell in a browser.
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { join, resolve } from "node:path";
 import { launch, shot, windowNamed, x } from "./driver.mjs";
 import { check, finish, sleep, temp, until } from "./lib.mjs";
@@ -146,6 +147,20 @@ try {
   await until(async () => !(await p.text()).includes("is in its own window"));
   came = await voice.ask();
   check("which is how it is inside as well", (await came()) === "audio" && await quiet(), `${await came(1)}`);
+
+  // Changed elsewhere, such as in a browser, while the app shows.
+  const { socket } = JSON.parse(readFileSync(join(data, "core.json"))), say = (args) => new Promise((done) => request({ socketPath: socket, method: "POST", path: "/api/set_microphone" }, (r) => r.resume().on("end", done)).end(JSON.stringify({ id: voice.id, ...args })));
+  const shown = (await voice.state()).born;
+  await say({});
+  check("taken back elsewhere, the page that shows loads again", await until(async () => { const now = (await voice.state()).born; return now && now !== shown; }));
+  came = await voice.ask();
+  check("and has to ask again", await asks(voice));
+  x("windowactivate", "--sync", await windowNamed("Cell"));
+  await sleep(300);
+  x("key", "Tab");
+  await sleep(100);
+  x("key", "Return");
+  check("the keyboard is enough to say yes", (await came()) === "audio" && kept(voice) === true);
 
   await add(mixed);
   came = await mixed.ask();
