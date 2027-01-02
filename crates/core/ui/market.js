@@ -96,7 +96,7 @@ export function reach(x, app, choice = false) {
     x.secrets.length > 0 && ["Secrets", h("span", {}, x.secrets.map((name) => x.keys.find((k) => k.name === name) ?? { name }).map((k) => h("span", { class: "line" }, k.for ? keyOf(k, x.loose) : `${k.name}: its code can read it, and send it wherever it reaches`)))],
     ...x.folders.map((f) => ["Asks for a folder", folders.wish(f)]),
     ...x.beside.map((b) => ["Runs in Docker", `${b}.`]),
-    x.classes && ["Containers", `Runs Linux containers on this computer, with Docker. ${x.fuse ? "They can mount folders (FUSE). A program that wants to can get out of one with that, and then reach your files and your network." : "They can't get to your files."}`, { class: x.fuse ? "ui-bad" : null }],
+    x.classes && ["Containers", `Runs Linux containers on this computer, with Docker. ${x.fuse ? "They can mount folders (FUSE). A program that wants to can get out of one with that, and then reach your files and your network." : "They can't get to your files."}${x.near ? " They can reach this computer and your local network, and what answers there without a password." : ""}`, { class: x.fuse || x.near ? "ui-bad" : null }],
     x.services.length > 0 && ["Runs", `${list(x.services)}. A native program can do anything that you can on this computer.`, { class: "ui-bad" }]), needed(x, choice)];
 }
 

@@ -178,6 +178,7 @@ export function tidy(app) {
     for (const { container: c } of Object.values(w.objects ?? {})) {
       for (const k of ["memory", "cpus", "grace", "images"]) drop(c, k, empty);
       drop(c, "fuse", (v) => !v);
+      drop(c, "network", (v) => v === "public");
       for (const i of [c?.image, ...Object.values(c?.images ?? {})]) drop(i, "context", empty);
     }
     drop(w.assets, "notFoundHandling", (v) => v === "none");
