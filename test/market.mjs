@@ -30,7 +30,7 @@ try {
   await p.click("Extensions");
   check("extensions can be shown alone", await p.until("extensions", async () => (await cards()).join() === [T, S, V].join()));
   await p.click("Apps");
-  check("and apps", await p.until("apps", async () => (await cards()).join() === [C, B, F, N, P].join()));
+  check("and apps", await p.until("apps", async () => (await cards()).join() === [C, B, F, N, P, I].join()));
   await p.click("All");
   await p.type("[type=search]", "vault rust");
   check("search looks at what they do", (await cards()).join() === N && await p.run(() => document.activeElement.type === "search"));
