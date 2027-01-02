@@ -8,6 +8,12 @@ const D = "dev.example.desk", text = JSON.stringify, one = cell("data");
 const mine = join(temp, "mine"); mkdirSync(mine, { recursive: true }); writeFileSync(join(mine, "letter.txt"), "Dear all");
 const osa = (script) => { try { return execFileSync("osascript", ["-e", script], { timeout: 15000 }).toString().trim(); } catch (e) { return `ERR ${String(e.stderr ?? e).trim().slice(0, 300)}`; } };
 const se = (what, app = "Cell") => osa(`tell application "System Events" to tell process "${app}" to ${what}`);
+writeFileSync(join(temp, "press.swift"), `import CoreGraphics
+import Foundation
+let a = CommandLine.arguments, at = CGPoint(x: Double(a[1])!, y: Double(a[2])!)
+for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] { CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap); usleep(80000) }
+`);
+execFileSync("swiftc", [join(temp, "press.swift"), "-o", join(temp, "press")]);
 const p = spawn(resolve("target/debug/Cell"), [resolve("test/desk")], { env: { ...process.env, CELL_DATA: one.data }, stdio: ["ignore", "inherit", "inherit"] });
 let app;
 const ask = (binding, call, ...args) => app(`/${binding}/${call}`, { method: "POST", body: text(args) });
@@ -28,7 +34,7 @@ try {
   check("its keys work", await hears((h) => h.on === "menu" && h.id === "new"), text(await heard()));
   const icon = async (downs) => {
     const [x, y] = se("get position of menu bar item 1 of menu bar 2").split(", ").map(Number), [w, hh] = se("get size of menu bar item 1 of menu bar 2").split(", ").map(Number);
-    osa(`tell application "System Events" to click at {${Math.round(x + w / 2)}, ${Math.round(y + hh / 2)}}`); await sleep(900);
+    try { execFileSync(join(temp, "press"), [String(x + w / 2), String(y + hh / 2)], { timeout: 10000 }); } catch (e) { console.log(String(e)); } await sleep(900);
     console.log("icon at", x, y, w, hh, "menus:", se("get name of every menu of menu bar item 1 of menu bar 2"), osa('tell application "System Events" to get name of every menu item of menu 1 of menu bar item 1 of menu bar 2 of process "Cell"'));
     for (let i = 0; i < downs; i++) { osa('tell application "System Events" to key code 125'); await sleep(200); }
     osa('tell application "System Events" to key code 36'); await sleep(600);

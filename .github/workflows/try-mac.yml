@@ -17,5 +17,3 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: mkdir -p "$HOME/Library/Application Support/cell-try" && TMPDIR="$HOME/Library/Application Support/cell-try" node test/mac.tmp.mjs
-      - if: always()
-        run: node test/mac.tmp.mjs
