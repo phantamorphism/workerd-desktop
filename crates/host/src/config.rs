@@ -346,7 +346,8 @@ pub struct Worker {
     pub assets: Option<Assets>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compatibility_flags: Vec<String>,
-    /// Durable Object classes that this worker exports. Each has its own SQLite storage.
+    /// Durable Object classes that this worker exports. Each has its own SQLite storage. One that had another name, moved to
+    /// another worker or is gone keeps an entry that says so with `state`, so that its data isn't left behind.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub objects: BTreeMap<String, Object>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -466,13 +467,54 @@ impl Missed {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Object {
-    /// What the stored data is filed under. Set it before renaming a worker or a class, to the old
-    /// `<worker>.<Class>`, or the renamed class starts empty.
+    /// What became of a class that the worker doesn't have any more, in Cloudflare's words.
+    #[serde(default, skip_serializing_if = "State::is_created")]
+    pub state: State,
+    /// With `renamed`: the class of this worker that has its data now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_to: Option<String>,
+    /// With `transferred`: the worker of this app that has the class and its data now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transferred_to: Option<String>,
+    /// What the stored data is filed under. That's for a worker that got another name: set it to the old
+    /// `<worker>.<Class>`, or the class starts empty. For a class with another name there's `state`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_key: Option<String>,
     /// Gives each object of this class a Linux container of its own, as `ctx.container`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<Container>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum State {
+    /// The worker has it. That's so when nothing is said.
+    #[default]
+    Created,
+    /// It's called `renamedTo` now.
+    Renamed,
+    /// The worker `transferredTo` has it now, by the same name.
+    Transferred,
+    /// It's gone, and what it stored isn't needed any more. Cell asks before it deletes that, and Cloudflare doesn't.
+    Deleted,
+}
+
+impl State {
+    fn is_created(&self) -> bool {
+        *self == Self::Created
+    }
+}
+
+impl Worker {
+    /// The classes that it has, without those that are only named for what became of them.
+    pub fn classes(&self) -> impl Iterator<Item = (&String, &Object)> {
+        self.objects.iter().filter(|(_, o)| o.state == State::Created)
+    }
+
+    /// Those others.
+    pub fn former(&self) -> impl Iterator<Item = (&String, &Object)> {
+        self.objects.iter().filter(|(_, o)| o.state != State::Created)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1104,6 +1146,11 @@ impl App {
         self.services.values().map(|s| s.command.as_slice()).filter(|c| !c.is_empty()).chain(self.jobs.values().map(|j| j.command.as_slice())).collect()
     }
 
+    /// Whether any worker has Durable Objects.
+    pub fn has_objects(&self) -> bool {
+        self.workers.values().any(|w| w.classes().next().is_some())
+    }
+
     pub fn has_queues(&self) -> bool {
         !self.queues.is_empty() || !self.topics.is_empty()
     }
@@ -1138,7 +1185,7 @@ impl App {
 
     /// Every class that has containers, with its worker.
     pub fn containers(&self) -> Vec<(&str, &str, &Container)> {
-        self.workers.iter().flat_map(|(worker, w)| w.objects.iter().filter_map(move |(class, o)| Some((worker.as_str(), class.as_str(), o.container.as_ref()?)))).collect()
+        self.workers.iter().flat_map(|(worker, w)| w.classes().filter_map(move |(class, o)| Some((worker.as_str(), class.as_str(), o.container.as_ref()?)))).collect()
     }
 
     /// The services that are containers.
@@ -1239,7 +1286,7 @@ impl App {
     /// Splits an object binding into its worker and class.
     pub fn object<'a>(&'a self, from: &'a str, target: &'a str) -> Option<(&'a str, &'a str)> {
         let (worker, class) = target.split_once('.').unwrap_or((from, target));
-        self.workers.get(worker)?.objects.contains_key(class).then_some((worker, class))
+        self.workers.get(worker)?.classes().any(|(c, _)| c == class).then_some((worker, class))
     }
 
     /// The JSON Schema of app.json, which editors use for completion.
@@ -1286,8 +1333,12 @@ impl App {
         }
         let mut keys = std::collections::HashMap::new();
         for (name, w) in &self.workers {
-            for class in w.objects.keys() {
+            for (class, o) in &w.objects {
                 let at = format!("workers.{name}.objects.{class}");
+                self.check_state(name, class, o, &at)?;
+                if o.state != State::Created {
+                    continue;
+                }
                 let key = self.storage_key(name, class);
                 if !key.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) || key.starts_with('.') {
                     return err(at, "use letters, digits, dots, - and _ in storageKey".into());
@@ -1567,7 +1618,7 @@ impl App {
         if let Some(class) = w.objects.keys().find(|c| !is_identifier(c)) {
             return err(format!("{at}.objects.{class}"), "this isn't a class name".into());
         }
-        for (class, c) in w.objects.iter().filter_map(|(n, o)| Some((n, o.container.as_ref()?))) {
+        for (class, c) in w.classes().filter_map(|(n, o)| Some((n, o.container.as_ref()?))) {
             let at = format!("{at}.objects.{class}.container");
             if c.image.is_some() != c.images.is_empty() {
                 return err(at, "give it one \"image\", or several \"images\" with a name for each".into());
@@ -1686,6 +1737,37 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        Ok(())
+    }
+
+    /// What's said of a class that the worker doesn't have any more.
+    fn check_state(&self, worker: &str, class: &str, o: &Object, at: &str) -> Result<(), (String, String)> {
+        let err = |field: &str, why: String| Err((format!("{at}.{field}"), why));
+                for (field, given, state) in [("renamedTo", o.renamed_to.is_some(), State::Renamed), ("transferredTo", o.transferred_to.is_some(), State::Transferred)] {
+            if given != (o.state == state) {
+                let word = serde_json::to_value(state).expect("a word").as_str().unwrap_or_default().to_owned();
+                return err(field, if given { format!("this is for a class with \"state\": \"{word}\"") } else { format!("say it here, since its state is \"{word}\"") });
+            }
+        }
+        if o.state == State::Created {
+            return Ok(());
+        }
+        if o.container.is_some() {
+            return err("container", "a class that the worker doesn't have any more can't have this".into());
+        }
+        let (to, name, field) = match (&o.renamed_to, &o.transferred_to) {
+            (Some(name), _) => (worker, name.as_str(), "renamedTo"),
+            (_, Some(to)) => (to.as_str(), class, "transferredTo"),
+            _ => return Ok(()),
+        };
+        // One that moved can have got another name there since, and then that worker says so.
+        let there = self.workers.get(to).and_then(|w| w.objects.get(name)).filter(|there| there.state == State::Created || (to != worker && there.state != State::Deleted));
+        let Some(there) = there.filter(|_| to != worker || o.renamed_to.is_some()) else {
+            return err(field, format!("the worker {to} has no class {name} in its objects. Name the one that has the data now"));
+        };
+        if there.storage_key.is_some() && there.state == State::Created {
+            return err(field, format!("{to}.{name} says with storageKey where its data is. Say it in one of the two ways"));
         }
         Ok(())
     }
@@ -1818,6 +1900,13 @@ mod tests {
             (r#"{"windows":{"main":{"path":"//evil.example"}}}"#, "app.json, windows.main.path:"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"web.Notes"}}}}}"#, "same storage as"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"../x"}}}}}"#, "in storageKey"),
+            (r#"{"workers":{"web":{"objects":{"B":{"state":"renamed"}}}}}"#, "app.json, workers.web.objects.B.renamedTo: say it here"),
+            (r#"{"workers":{"web":{"objects":{"B":{"renamedTo":"Notes"}}}}}"#, "B.renamedTo: this is for a class with \"state\": \"renamed\""),
+            (r#"{"workers":{"web":{"objects":{"B":{"state":"renamed","renamedTo":"C"},"C":{"state":"deleted"}}}}}"#, "the worker web has no class C"),
+            (r#"{"workers":{"web":{"objects":{"B":{"state":"transferred","transferredTo":"web"}}}}}"#, "B.transferredTo: the worker web has no class B"),
+            (r#"{"workers":{"web":{"objects":{"B":{"state":"deleted","container":{}}}}}}"#, "B.container: a class that the worker doesn't have any more"),
+            (r#"{"workers":{"web":{"objects":{"B":{"state":"renamed","renamedTo":"Notes"},"Notes":{"storageKey":"x"}}}}}"#, "Say it in one of the two ways"),
+            (r#"{"workers":{"web":{"objects":{"B":{"state":"deleted"}},"bindings":{"B":{"object":"B"}}}}}"#, "no worker lists the object \"B\""),
             (r#"{"workers":{"web":{"objects":{"Notes":{"container":{"images":{}}}}}}}"#, "app.json, workers.web.objects.Notes.container: give it one"),
             (r#"{"workers":{"web":{"network":["a.test"],"objects":{"Notes":{"container":{"images":{"base":{"dockerfile":"Dockerfile"}}}}}}}}"#, "a list of sites in \"network\" doesn't hold for a container"),
             (r#"{"workers":{"web":{"network":"none","objects":{"Notes":{"container":{"images":{"base":{"dockerfile":"Dockerfile"}}}}}}}}"#, "app.json, workers.web.objects.Notes.container: \"network\""),

@@ -311,7 +311,17 @@ An app's page asks for the microphone as in any browser, and Cell asks whoever s
 frame; the answer is kept and can be changed beside what else the app reaches, which ends what was listening; the camera stays shut;
 and in a browser it's off until someone allows it there. Tested on Linux, in Chrome and, with make-believe devices, on a Mac.
 
-## 33. Notifications, file dialogs, menus and the tray
+## 33. New versions that change their classes
+
+An app says what became of a Durable Object class that it renamed, moved to another worker or dropped, in Cloudflare's words.
+
+**Works when** objects keep their data and their ids through a rename and a move, in Cell, in a published app and for someone who
+skips a version; going back to an older version, and a backup from before or after, have the data under the right name; what's
+deleted is shown with its size and stays until a yes; two classes that both have data are never mixed; a version that can't be
+built or fails on its first page leaves everything as it was; and the same `app.json` passes Wrangler's dry run. Nothing of it was
+deployed to a real Cloudflare account.
+
+## 34. Notifications, file dialogs, menus and the tray
 
 An app tells someone something, asks for a file, and has menus and an icon of its own. One `pressed()` hears what someone
 presses in any of them.
@@ -331,7 +341,7 @@ where it can tell what there isn't. Done on Linux, and tried on a Mac up to its 
 - A `.wasm` file in a worker, and npm packages that come with one
 - Window events to workers, such as one that moves or closes
 - A published app that asks for its secrets, and says so when it's already open
-- Updates, storage migrations, signing and notarizing
+- Updates for published apps, signing and notarizing
 - A hardened sandbox for apps you don't trust
 - Windows, the operating system
 

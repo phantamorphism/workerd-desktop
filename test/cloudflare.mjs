@@ -2,7 +2,7 @@
 // It needs no account. Wrangler isn't a dependency of this repo: npx fetches it, or set WRANGLER.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { cpSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { buckets, check, finish, nodeApp, nodeSays, queues, site, sleep, temp, until } from "./lib.mjs";
@@ -11,7 +11,7 @@ const wrangler = process.env.WRANGLER ? [process.env.WRANGLER] : ["npx", "--yes"
 const env = { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" };
 const make = (name, dir = `examples/${name}`) => {
   const said = execFileSync("node", ["scripts/cloudflare.mjs", dir]).toString();
-  return { out: `dist/cloudflare/${name}`, said, configs: [...said.matchAll(/wrangler deploy -c (\S+)/g)].map((m) => m[1]) };
+  return { out: `dist/cloudflare/${name}`, said, configs: [...said.matchAll(/^ {2}npx wrangler deploy -c (\S+)/gm)].map((m) => m[1]) };
 };
 const deploys = (p) => p.configs.map((c) => spawnSync(wrangler[0], [...wrangler.slice(1), "deploy", "--dry-run", "-c", c], { cwd: p.out, env }))
   .every((r) => r.status === 0 || console.log(String(r.stderr)));
@@ -106,6 +106,23 @@ try {
   const calls = await (await fetch(`${l.origin}/calls`)).json(), known = JSON.parse(readFileSync("test/loader/expected.json"));
   const unlike = Object.keys(known).filter((k) => !isDeepStrictEqual(calls[k], known[k]));
   check("and loads it the same there", unlike.length === 0, unlike.map((k) => `${k} is ${JSON.stringify(calls[k])}`).join("\n"));
+
+  // Classes that were renamed, moved and deleted, in the words that Cloudflare has for it.
+  const moved = join(temp, "moved");
+  mkdirSync(moved);
+  const classes = (names) => `import { DurableObject } from "cloudflare:workers";\n${names.map((n) => `export class ${n} extends DurableObject {}`).join("\n")}\nexport default { fetch: () => new Response("ok") };`;
+  writeFileSync(join(moved, "web.js"), classes(["Space"]));
+  writeFileSync(join(moved, "api.js"), classes(["Log"]));
+  writeFileSync(join(moved, "app.json"), JSON.stringify({ id: "dev.test.moved", name: "Moved", entry: "web", compatibilityDate: "2026-12-01", workers: {
+    web: { main: "web.js", objects: { Space: {}, Room: { state: "renamed", renamedTo: "Space" }, Log: { state: "transferred", transferredTo: "api" }, Old: { state: "deleted" } }, bindings: { S: { object: "Space" } } },
+    api: { main: "api.js", objects: { Log: {} }, bindings: { L: { object: "Log" } } },
+  } }));
+  const mv = make("moved", moved), its = (f) => JSON.parse(readFileSync(join(mv.out, f))), live = { type: "durable-object", storage: "sqlite" };
+  check("what became of a class is in the same words there", isDeepStrictEqual(its("dev-test-moved.jsonc").exports, { Space: live, Room: { type: "durable-object", state: "renamed", renamed_to: "Space" }, Log: { type: "durable-object", state: "transferred", transferred_to: "dev-test-moved-api" }, Old: { type: "durable-object", state: "deleted" } }), JSON.stringify(its("dev-test-moved.jsonc").exports));
+  const expects = its("dev-test-moved-api.transfer.jsonc");
+  check("the Worker that gets one says first that it expects it, without a binding", expects.exports.Log.state === "expecting-transfer" && expects.exports.Log.transfer_from === "dev-test-moved" && expects.durable_objects.bindings.length === 0);
+  check("the one that lets go comes before the other, and it says what's deleted", mv.configs.join() === "dev-test-moved.jsonc,dev-test-moved-api.jsonc" && mv.said.includes("-c dev-test-moved-api.transfer.jsonc` once before the others") && mv.said.includes("deletes all that the class Old has stored there"), mv.configs.join());
+  check("all of them pass a dry run", deploys({ ...mv, configs: [...mv.configs, "dev-test-moved-api.transfer.jsonc"] }));
 
   // Nobody there asks an app what it's in the middle of.
   const busy = make("busy", "test/busy"), bz = await dev(busy, 8821, "dev-example-busy.jsonc");

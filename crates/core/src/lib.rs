@@ -273,6 +273,7 @@ impl Core {
             self.tidy_folders(&entry.id)?;
             return self.registry.set_on(&entry.id, true);
         }
+        self.back_up_before_it_moves(entry);
         let id = host.start_as(&self.start_of(entry))?;
         if id != entry.id {
             host.stop(&id);
@@ -280,6 +281,22 @@ impl Core {
         }
         self.tidy_folders(&id)?;
         self.registry.set_on(&id, true)
+    }
+
+    /// Makes a backup of an app that's about to give the data of one class to another, where there's a place for backups. An
+    /// update from Git does that itself.
+    fn back_up_before_it_moves(&self, entry: &Entry) {
+        let set = self.store.get().backup;
+        // Whoever puts one back starts the app while it has its turn, and that one is there still.
+        if set.to.is_none() || set.without.contains(&entry.id) || self.is_up(&entry.id) || self.backups.works_on(&entry.id) {
+            return;
+        }
+        if App::load(&entry.dir).is_ok_and(|app| self.host().moves_classes(&app))
+            && self.back_up(&entry.id, cell_backup::Why::Update).is_err()
+        {
+            // The reason comes from elsewhere, so it isn't for a log.
+            eprintln!("There's no backup of {} from before its classes changed. `cell copies {}` says why.", entry.name, entry.id);
+        }
     }
 
     /// Whoever reaches Cell's own page controls every app, so no address may lead there.
