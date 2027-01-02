@@ -107,6 +107,13 @@ export function renameJob(app, from, to) {
   return true;
 }
 
+/** Which folder someone chose is filed under its name, so after this they choose again. */
+export function renameFolder(app, from, to) {
+  if (!renameKey(app.folders, from, to)) return false;
+  for (const { b } of bindings(app)) if (b.folder === from) b.folder = to;
+  return true;
+}
+
 /** Renames a point where extensions add things. */
 export function renamePoint(app, from, to) {
   if (!to || from === to || app.accepts.includes(to)) return false;
@@ -179,10 +186,11 @@ export function tidy(app) {
     drop(t, "keepDays", empty);
     drop(t, "shared", (v) => !v);
   }
+  for (const f of Object.values(app.folders ?? {})) drop(f, "write", (v) => !v);
   for (const [name, o] of Object.entries(app.offers ?? {})) if (typeof o === "object" && !o.shared) app.offers[name] = o.worker;
   if (app.extends) drop(app.extends, "adds", empty);
   for (const a of app.extends?.adds ?? []) drop(a, "info", (v) => v == null || v === "");
-  for (const k of ["services", "windows", "jobs", "queues", "topics", "port", "public", "frames", "accepts", "offers", "brings"]) drop(app, k, empty);
+  for (const k of ["services", "windows", "jobs", "queues", "topics", "folders", "port", "public", "frames", "accepts", "offers", "brings"]) drop(app, k, empty);
   drop(app, "access", (v) => v === "windows");
   return app;
 }

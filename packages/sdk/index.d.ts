@@ -102,6 +102,48 @@ export interface Job {
   get(id: string): Promise<JobRun>;
 }
 
+/** Something in a folder. */
+export interface FolderEntry {
+  name: string;
+  /** A `link` isn't followed, so nothing can be read through it. `other` is a pipe, a device and the like. */
+  kind: "file" | "folder" | "link" | "other";
+  /** In bytes, for a file. */
+  size?: number;
+  /** In milliseconds since 1970. */
+  modified: number;
+  /** For a file: another one once it has changed. */
+  etag?: string;
+}
+
+/**
+ * A folder that someone chose for this app, from a binding of the kind `{ "folder": "<name>" }`.
+ *
+ * Until they choose one `info()` answers `null`, and the other calls throw. That can change at any time, both ways. On
+ * Cloudflare there are no such folders, and it's always like that.
+ *
+ * A path has the names in the folder with a `/` between them, like `2026/cat.jpg`, and `""` is the folder itself. One
+ * with `.`, `..` or an empty name in it is refused. Names are as they are on the disk, so nothing in them is decoded.
+ */
+export interface Folder {
+  /**
+   * The folder's own name, whether this app may write in it now, and whether it's there: a disk may have been taken
+   * out. Where it is on the computer isn't told.
+   */
+  info(): Promise<{ name: string; write: boolean; available: boolean } | null>;
+  /** What's right in a folder, by name: 1000 at a time, or `limit`. `null` if there is no such folder. */
+  list(path?: string, options?: { limit?: number; cursor?: string }): Promise<{ entries: FolderEntry[]; cursor: string | null } | null>;
+  stat(path: string): Promise<FolderEntry | null>;
+  /**
+   * A file, or `null`. With `range`, as in a request's headers, it may be a part of it with status 206. Its type is
+   * always `application/octet-stream`: whether a page may show it as something else is up to this app.
+   */
+  read(path: string, options?: { range?: string | Headers }): Promise<Response | null>;
+  /** Writes a whole file, and the folders on the way to it. Others see all of it or what was there before. */
+  write(path: string, body: BodyInit | null): Promise<FolderEntry>;
+  /** Deletes a file for good, or a folder with nothing in it. False if there was none. */
+  delete(path: string): Promise<boolean>;
+}
+
 /** Something an extension adds to this app. */
 export interface Extension {
   /** Names it in `call`. */

@@ -1,0 +1,76 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Plain text</title>
+<style>
+  :root { color-scheme: light dark; font: 15px/1.5 system-ui, sans-serif; --line: color-mix(in srgb, currentColor 15%, transparent) }
+  body { display: grid; grid-template: auto minmax(0, 1fr) / 15rem minmax(0, 1fr); height: 100vh; margin: 0 }
+  header { grid-column: 1 / -1; display: flex; align-items: center; gap: .75rem; min-height: 2.2rem; padding: .5rem 1rem; border-bottom: 1px solid var(--line) }
+  h1 { margin: 0; font-size: 1rem } #say { flex: 1; opacity: .7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  button { font: inherit } header button { padding: .25rem .8rem }
+  nav { overflow: auto; padding: .5rem; border-right: 1px solid var(--line) }
+  nav button { display: block; width: 100%; padding: .3rem .6rem; border: 0; border-radius: .4rem; background: none; color: inherit; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer }
+  nav button:hover, nav [aria-current=true] { background: color-mix(in srgb, currentColor 9%, transparent) }
+  nav .folder::after { content: " /"; opacity: .5 }
+  textarea { padding: 1rem 1.25rem; border: 0; outline: 0; resize: none; background: none; color: inherit; font: 14px/1.6 ui-monospace, monospace }
+  #none { grid-column: 1 / -1; place-self: center; max-width: 26rem; padding: 2rem; text-align: center } #none p { opacity: .75 }
+  [hidden] { display: none !important }
+</style>
+<header><h1 id="where">Plain text</h1><span id="say" role="status"></span><button id="save" disabled>Save</button></header>
+<div id="none" hidden><h2 id="title"></h2><p id="why"></p></div>
+<nav id="list" aria-label="Files"></nav>
+<textarea id="text" aria-label="Text" spellcheck="false" disabled></textarea>
+<script type="module">
+  const $ = (id) => document.getElementById(id), at = (path) => `/text?${new URLSearchParams({ path })}`;
+  let folder = null, here = "", file = null, etag = "", clean = "";
+  const say = (text) => { $("say").textContent = text; };
+  const dirty = () => file !== null && $("text").value !== clean;
+  const ready = () => { $("save").disabled = !dirty() || !folder?.write; };
+
+  async function load(path = here) {
+    const said = await (await fetch(`/folder?${new URLSearchParams({ path })}`)).json();
+    folder = said.folder;
+    const there = !!folder?.available;
+    for (const id of ["list", "text", "save"]) $(id).hidden = !there;
+    $("none").hidden = there;
+    $("where").textContent = there ? [folder.name, path].filter(Boolean).join(" / ") : "Plain text";
+    if (!there) {
+      $("title").textContent = folder ? `${folder.name} isn't there now` : "No folder yet";
+      $("why").textContent = folder ? "It may be on a disk that isn't connected." : "Press Choose folder, at the top right in Cell. This app opens what's in that folder, and sees nothing else of yours.";
+      return;
+    }
+    here = path;
+    const row = (name, kind, go) => Object.assign(document.createElement("button"), { type: "button", textContent: name, className: kind, onclick: go });
+    const inner = (name) => (here ? `${here}/${name}` : name);
+    $("list").replaceChildren(
+      ...(here ? [row("..", "up", () => load(here.split("/").slice(0, -1).join("/")))] : []),
+      ...said.entries.map((e) => { const b = row(e.name, e.kind, () => (e.kind === "folder" ? load(inner(e.name)) : open(inner(e.name)))); b.ariaCurrent = inner(e.name) === file; return b; }));
+    $("text").readOnly = !folder.write;
+    say(folder.write ? "" : "Only to read");
+    ready();
+  }
+  async function open(path) {
+    if (dirty() && !confirm("Leave without saving?")) return;
+    const r = await fetch(at(path)), text = await r.text();
+    if (!r.ok) return say(text);
+    [file, etag] = [path, r.headers.get("etag")];
+    $("text").value = text;
+    clean = $("text").value;
+    $("text").disabled = false;
+    await load();
+  }
+  async function save() {
+    if (!dirty()) return;
+    const text = $("text").value, r = await fetch(at(file), { method: "PUT", body: text, headers: { "if-match": etag } });
+    if (!r.ok) return say(await r.text());
+    [etag, clean] = [r.headers.get("etag"), text];
+    say("Saved");
+    ready();
+  }
+  $("text").oninput = () => { say(""); ready(); };
+  $("save").onclick = save;
+  addEventListener("keydown", (e) => { if ((e.metaKey || e.ctrlKey) && e.key === "s") { e.preventDefault(); save(); } });
+  // A folder may have been chosen, and its files may have changed.
+  setInterval(() => { if (!document.hidden && !folder?.available) load(""); }, 1500);
+  addEventListener("focus", () => load());
+  load();
+</script>

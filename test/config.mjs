@@ -66,6 +66,12 @@ const app = () => ({
   assert.deepEqual([cfg.tidy(a).jobs, a.workers.api.bindings], [{ write: { command: ["x"], done: "ended" } }, { J: { job: "write" } }]);
 }
 {
+  const a = { ...app(), folders: { photos: { about: "Pictures", write: false }, texts: { about: "Texts", write: true } } };
+  a.workers.api.bindings = { P: { folder: "photos" } };
+  assert.ok(cfg.renameFolder(a, "photos", "pictures") && !cfg.renameFolder(a, "pictures", "texts"));
+  assert.deepEqual([cfg.tidy(a).folders, a.workers.api.bindings], [{ pictures: { about: "Pictures" }, texts: { about: "Texts", write: true } }, { P: { folder: "pictures" } }]);
+}
+{
   const a = { workers: { web: { main: "w.js", network: ["a.test"], bindings: { K: { secret: { name: "K", for: ["a.test"] } }, L: { secret: { name: "L", for: [] } }, M: { secret: "M" } } } }, offers: { x: { worker: "web", shared: true }, y: { worker: "web", shared: false }, z: "web" } };
   assert.deepEqual(cfg.secrets(a).map((s) => s.name), ["K", "L", "M"]);
   assert.ok(cfg.renameWorker(a, "web", "site"));
