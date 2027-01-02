@@ -52,7 +52,8 @@ function main() {
   }
   // Whoever raised the number in package.json decides. Otherwise it is the next small one.
   const version = !last || newer(now, last) ? now : next(last);
-  if (version !== now) shell(BUMP, { VERSION: version });
+  // Also when somebody raised it and something moved: a project can say in more places which version it follows.
+  if (version !== now || moved.length) shell(BUMP, { VERSION: version });
   if (pkg().version !== version) throw new Error(`package.json says ${pkg().version}, not ${version}.`);
   // Cell reads an app's version in its app.json, which goes along. One with another number, such as an example, has a version of its own.
   for (const file of out("git", "ls-files", "app.json", "*/app.json").split("\n").filter(Boolean)) {

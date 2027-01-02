@@ -54,7 +54,11 @@ jobs:
 
 The number is in `package.json`. Every `app.json` that had the same number gets the new one too, and Cell reads it there.
 A project that says its version in more places, or doesn't use npm, sets `bump` and `install`: see `action.yml`. A private
-repository can leave out `push`, so that a day's merges make one version and use fewer of the minutes that GitHub gives.
+repository can say `push: { branches: [main], paths: [package.json] }`, so that a day's merges make one version and use fewer
+of the minutes that GitHub gives, and a number that somebody raised still gets its tag right away.
+
+GitHub's schedule is no promise: in a new repository a run can come hours late or not at all. Nothing is lost then, and
+"Run workflow" under Actions does the same.
 
 From `1.0.0` on, the first number is the one that waits. Tags never move.
 
