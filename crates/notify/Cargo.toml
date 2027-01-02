@@ -1,0 +1,21 @@
+[package]
+name = "cell-notify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+# No Tauri here: the core sends these too, and runs without a screen.
+[dependencies]
+serde.workspace = true
+
+# The one that the keychain uses, also vendored.
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = { version = "0.9", features = ["vendored"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+serde_json.workspace = true
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDictionary", "NSError", "NSObject", "NSSet", "NSString"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }

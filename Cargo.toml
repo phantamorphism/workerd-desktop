@@ -17,6 +17,7 @@ cell-desktop = { path = "crates/desktop" }
 cell-backup = { path = "crates/backup" }
 cell-core = { path = "crates/core" }
 cell-host = { path = "crates/host" }
+cell-notify = { path = "crates/notify" }
 cell-palette = { path = "crates/palette" }
 tauri = { version = "2.13", features = ["unstable"] }
 tauri-build = "2.8"

@@ -1,0 +1,31 @@
+# For trying this branch on a Mac. It doesn't go to main.
+name: try on a Mac
+on: { push: { branches: [claude/native-desktop-x12mij] } }
+permissions: { contents: read }
+jobs:
+  try:
+    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-26] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build -p cell-notify --example notify
+      - run: |
+          mkdir -p /tmp/n out
+          target/debug/examples/notify /tmp/n > out/said.txt 2>&1 &
+          sleep 6
+          screencapture -x out/1.png || true
+          codesign -dv /tmp/n/Cell.app 2>&1 | tee out/signed.txt
+          osascript -e 'tell application "System Events" to get name of every process whose background only is false' || true
+          for p in UserNotificationCenter NotificationCenter; do
+            osascript -e "tell application \"System Events\" to tell process \"$p\" to get entire contents of every window" 2>&1 | tr ',' '\n' | head -40 || true
+          done | tee out/ui.txt
+          osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1' 2>&1 || true
+          sleep 12
+          screencapture -x out/2.png || true
+          cat out/said.txt
+          log show --last 2m --predicate 'process == "usernoted" OR process == "Cell"' --style compact 2>/dev/null | grep -i -E "cell|dev.example" | head -40 || true
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: "try-${{ matrix.os }}", path: out }
