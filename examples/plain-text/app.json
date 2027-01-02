@@ -1,0 +1,23 @@
+{
+  "$schema": "../../app.schema.json",
+  "id": "dev.example.plain-text",
+  "name": "Plain text",
+  "description": "Opens and changes the text files in a folder that you choose.",
+  "icon": "icon.png",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "src/web.ts",
+      "bindings": {
+        "TEXTS": { "folder": "texts" }
+      },
+      "network": "none"
+    }
+  },
+  "folders": {
+    "texts": { "about": "The text files to open and change", "write": true }
+  },
+  "windows": {
+    "main": { "title": "Plain text", "width": 820, "height": 600 }
+  }
+}

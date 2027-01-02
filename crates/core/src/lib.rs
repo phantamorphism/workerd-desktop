@@ -9,6 +9,7 @@ mod clones;
 mod commands;
 mod display;
 mod events;
+mod folders;
 mod git;
 mod login;
 mod logs;
@@ -36,6 +37,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
+use cell_host::config::Address;
 use cell_host::{App, Host, Ready, Status, StopsFor, Tools};
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +53,7 @@ use clones::Clones;
 use markets::Markets;
 pub use events::Event;
 use events::Events;
+use folders::Folders;
 use login::Login;
 use logs::Logs;
 use outside::Outside;
@@ -167,10 +170,11 @@ pub struct Core {
     updates: Updates,
     name: Option<String>,
     build: String,
-    registry: Registry,
+    registry: Arc<Registry>,
+    folders: Arc<Folders>,
     clones: Clones,
     markets: Markets,
-    store: Store,
+    store: Arc<Store>,
     logs: Arc<Mutex<Logs>>,
     /// The host that runs the apps. Another one takes its place when the storage moves.
     hosting: RwLock<Arc<Host>>,
@@ -200,13 +204,14 @@ impl Core {
         }
         fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
         let access = Access::load(&data, name.as_deref())?;
-        let store = Store::load(data.join("settings.json"), data.join("apps"), logs_folder)?;
+        let store = Arc::new(Store::load(data.join("settings.json"), data.join("apps"), logs_folder)?);
         let storage = kept_in(&store)?;
         let login = Login::of(&data)?;
         login.refresh();
         let (logs, events) = (Arc::new(Mutex::new(Logs::default())), Arc::new(Events::default()));
-        let host = new_host(&storage, &logs, &events)?;
-        let registry = Registry::load(data.join("apps.json"))?;
+        let registry = Arc::new(Registry::load(data.join("apps.json"))?);
+        let folders = Arc::new(Folders { registry: registry.clone(), store: store.clone(), data: data.clone() });
+        let host = new_host(&storage, &logs, &events, &folders)?;
         Backups::sweep(&storage);
         programs::tidy();
         let core = Self {
@@ -223,7 +228,7 @@ impl Core {
             closed: false.into(),
             updates: Updates::of(&data),
             program: std::env::current_exe().ok(),
-            data, name, store, logs, events, access, login, end,
+            data, name, folders, store, logs, events, access, login, end,
         };
         core.follow();
         Ok(Arc::new(core))
@@ -254,8 +259,10 @@ impl Core {
 
     fn run(&self, entry: &Entry) -> Answer<()> {
         let host = self.host();
+        self.keeps_off(entry)?;
         if let Some(before) = entry.git.as_ref().and_then(|g| g.before.as_ref()).filter(|_| !self.is_up(&entry.id)) {
             self.try_out(entry, before)?;
+            self.tidy_folders(&entry.id)?;
             return self.registry.set_on(&entry.id, true);
         }
         let id = host.start_as(&self.start_of(entry))?;
@@ -263,7 +270,43 @@ impl Core {
             host.stop(&id);
             return Err(format!("app.json, id: it was {} when the app was added, and names its data", entry.id));
         }
+        self.tidy_folders(&id)?;
         self.registry.set_on(&id, true)
+    }
+
+    /// Whoever reaches Cell's own page controls every app, so no address may lead there.
+    fn keeps_off(&self, entry: &Entry) -> Answer<()> {
+        let (Some(at), Ok(mut app)) = (*self.listens.lock().unwrap(), App::load(&entry.dir)) else { return Ok(()) };
+        app.move_addresses(&entry.moved);
+        let own = |text: &&&str| Address::parse(text).is_ok_and(|a| a.port == at.port() && (a.is_this_computer() || a.host == at.ip().to_string()));
+        match app.addresses().iter().find(own) {
+            Some(text) => Err(format!("{text} is Cell's own page, which no app may reach")),
+            None => Ok(()),
+        }
+    }
+
+    /// Has an app use another address in the house than its app.json names, from its next start. With none, that one again.
+    fn move_address(&self, id: &str, from: &str, to: Option<&str>) -> Answer<()> {
+        let mut entry = self.registry.find(id)?;
+        match to.filter(|to| *to != from) {
+            Some(to) => {
+                Address::parse(to)?;
+                entry.moved.insert(from.to_owned(), to.to_owned());
+            }
+            None => drop(entry.moved.remove(from)),
+        }
+        self.keeps_off(&entry)?;
+        self.registry.edit(id, |e| e.moved = entry.moved.clone())
+    }
+
+    /// Lets an app ask another for something that it has a binding to, or not any more. That counts at once.
+    fn let_ask(&self, id: &str, what: &str, on: bool) -> Answer<()> {
+        self.registry.edit(id, |e| {
+            let _ = if on { e.silent.remove(what) } else { e.silent.insert(what.to_owned()) };
+        })?;
+        self.host().silence(id, self.registry.find(id)?.silent);
+        self.events.tell("apps", ());
+        Ok(())
     }
 
     /// Runs each of these on its own, so that a slow one doesn't keep the others waiting.
@@ -388,7 +431,7 @@ impl Core {
                     Err(e)
                 }
             });
-            *host = new_host(&self.store.storage(), &self.logs, &self.events).map_err(|e| format!("{e}. Open Cell again to go on."))?;
+            *host = new_host(&self.store.storage(), &self.logs, &self.events, &self.folders).map_err(|e| format!("{e}. Open Cell again to go on."))?;
             moved
         });
         thread::scope(|scope| {
@@ -451,7 +494,7 @@ impl Core {
     }
 }
 
-fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>) -> Answer<Arc<Host>> {
+fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>, folders: &Arc<Folders>) -> Answer<Arc<Host>> {
     let (to, files) = (events.clone(), logs.clone());
     let host = Host::new(Tools::from_env(), storage, move |event| match event {
         cell_host::Event::Status { id, status } => to.tell("status", (id, status)),
@@ -465,5 +508,7 @@ fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>) -> An
     })?;
     let to = events.clone();
     host.on_windows(move |app, call| to.ask(app, &call));
+    let folders = folders.clone();
+    host.on_folders(move |id, name| folders.chosen(id, name));
     Ok(Arc::new(host))
 }

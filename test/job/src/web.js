@@ -13,8 +13,10 @@ export default {
     if (job === "heard") return Response.json(await env.HEARD.getByName("all").all());
     try {
       if (call === "create") {
-        const { stream, ...what } = await req.json();
+        const { stream, broken, ...what } = await req.json();
         if (stream) what.files = { [stream.name]: new Blob(Array.from({ length: stream.chunks }, () => new Uint8Array(1024 * 1024))).stream() };
+        // A download, say, that stops halfway. After a good one, and of which some came already.
+        if (broken) what.files = { "good.txt": "all of it", "half.txt": new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode("half")), pull: async (c) => { await scheduler.wait(50); c.error(new Error("the download stopped")); } }) };
         return Response.json((await env[job].create(what)).id);
       }
       const run = await env[job].get(id);

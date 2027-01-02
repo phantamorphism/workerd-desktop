@@ -266,8 +266,36 @@ someone presses Update. The version that ran makes the switch, and comes back wi
 one that starts no app is undone with what it did to the data, the window comes back by itself after an update, going back
 works, and nothing is left running. Done on Linux, and tried on a Mac.
 
+## 28. What an app may reach
+
+A worker can be kept to a list of sites, a secret to the site that it's for, and an app can ask another app or use one address
+in the house without getting everything there.
+
+**Works when** nothing that only looks like a listed site gets through, and no redirect leads out of the list; a secret for one
+site can't be read in the worker, in the log, in an answer's headers or at any other site; an app gets only what another one
+offers to all, and a switch ends that at once; and someone who adds an app sees all of it first.
+
+## 29. A folder of someone's own
+
+An app asks for a folder on the computer, someone chooses which one, and its worker reads and writes files there.
+
+**Works when** an app gets only the folder that was chosen, and runs without one; `..`, encoded paths and links, also one that
+takes a folder's place at the wrong moment, lead nowhere; an app that asks for one, or for more than before, says so before
+it's installed or updated and gets nothing by itself; and the folder can be changed, held to reading and taken away while
+the app runs.
+
+## 30. A folder on another computer
+
+The same, for a folder that's reached over SSH with the system's own `ssh`.
+
+**Works when** the tests of a folder here pass for one there as well; a computer that isn't known, has another key or doesn't let
+Cell in is refused and the person hears what to do; one that goes away is out of reach at once and comes back by itself;
+and no `ssh` is left when no app has a folder there, or after Cell ends, however it ends. Tested with a real server on
+the same computer.
+
 ## Next
 
+- **Folders for an app that runs by itself,** and for a published one.
 - **More kinds from extensions of Cell:** a mounted folder.
 
 ## Later

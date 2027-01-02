@@ -1,0 +1,41 @@
+{
+  "id": "dev.example.reach",
+  "name": "Reach",
+  "compatibilityDate": "2026-12-01",
+  "entry": "web",
+  "workers": {
+    "web": {
+      "main": "web.js",
+      "network": "none",
+      "bindings": {
+        "NOTHING": { "worker": "nothing" },
+        "LISTED": { "worker": "listed" },
+        "KEYED": { "worker": "keyed" },
+        "SIGNS": { "worker": "signs" }
+      }
+    },
+    "listed": { "main": "sends.js", "compatibilityFlags": ["nodejs_compat", "experimental"], "network": ["http://localhost:8801", "*.sites.test"], "bindings": { "LOADER": { "loader": true } } },
+    "nothing": { "main": "sends.js", "compatibilityFlags": ["nodejs_compat", "experimental"], "network": "none", "bindings": { "LOADER": { "loader": true } } },
+    "keyed": {
+      "main": "sends.js",
+      "compatibilityFlags": ["nodejs_compat", "experimental"],
+      "bindings": {
+        "LOADER": { "loader": true },
+        "KEY": { "secret": { "name": "KEY", "for": ["http://localhost:8801"] } },
+        "UNSET": { "secret": { "name": "UNSET", "for": ["http://localhost:8801"] } },
+        "HERE": { "local": "http://localhost:8803" },
+        "NEWS": { "app": "dev.example.news/content" },
+        "HIDDEN": { "app": "dev.example.news/own" }
+      }
+    },
+    "signs": {
+      "main": "sends.js",
+      "network": ["http://localhost:8801"],
+      "bindings": {
+        "OTHER": { "secret": { "name": "OTHER", "for": ["http://localhost:8801"], "seen": true } }
+      }
+    }
+  },
+  "windows": { "main": {} },
+  "access": "local"
+}

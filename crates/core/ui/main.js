@@ -5,6 +5,7 @@ import * as cfg from "./config.js";
 import * as containers from "./containers.js";
 import * as display from "./display.js";
 import { $, ask, bar, button, bytes, check, closeDialog, code, crumb, desktop, dialog, empty, facts, field, folderForm, glyph, h, icon, invoke, listen, oneOf, problem, title } from "./dom.js";
+import * as folders from "./folders.js";
 import * as git from "./git.js";
 import * as internet from "./internet.js";
 import * as jobs from "./jobs.js";
@@ -15,7 +16,10 @@ import * as view from "./view.js";
 import * as waiting from "./waiting.js";
 
 /** The settings of one app. */
-const TABS = { workers: "Workers", windows: "Windows", display: "Display", services: "Programs", queues: "Queues", containers: "Containers", extensions: "Extensions", secrets: "Secrets", internet: "Internet", storage: "Storage", backups: "Backups", logs: "Logs", file: "app.json" };
+market.knows(() => apps);
+const TABS = { workers: "Workers", windows: "Windows", display: "Display", services: "Programs", queues: "Queues", containers: "Containers", extensions: "Extensions", secrets: "Secrets", folders: "Folders", reach: "Reach", internet: "Internet", storage: "Storage", backups: "Backups", logs: "Logs", file: "app.json" };
+/** Those that show only for an app that has to do with them. */
+const SOME = { containers: containers.has, folders: folders.has };
 /** What keeps an app that runs from having its containers, by its id. */
 let troubles = {};
 /** The containers that stay up by themselves, of every app. */
@@ -48,7 +52,7 @@ const dirty = (doc) => doc.raw !== null ? doc.raw !== doc.base : JSON.stringify(
 
 async function load(id) {
   const old = open.get(id);
-  const doc = { base: "", app: null, raw: null, clean: "", problem: null, notice: old?.notice ?? null, logs: old?.logs ?? [], secrets: {}, typed: old?.typed ?? {}, storage: [], schedules: [], queues: null, jobs: null, containers: null, blank: new WeakSet() };
+  const doc = { base: "", app: null, raw: null, clean: "", problem: null, notice: old?.notice ?? null, logs: old?.logs ?? [], secrets: {}, typed: old?.typed ?? {}, storage: [], schedules: [], queues: null, jobs: null, containers: null, folders: null, blank: new WeakSet() };
   open.set(id, doc);
   try {
     doc.base = await invoke("read", { id });
@@ -108,6 +112,8 @@ async function refreshTab() {
     if (tab === "workers") doc.schedules = await invoke("schedules", { id: current });
     if (tab === "services") doc.jobs = await invoke("jobs", { id: current });
     if (tab === "queues") doc.queues = await invoke("queues", { id: current });
+    if (tab === "folders") doc.folders = await invoke("folders", { id: current });
+    if (tab === "reach") doc.found = await invoke("look", { dir: apps.find((a) => a.id === current).dir });
     if (tab === "containers") doc.containers = await invoke("containers", { id: current });
     if (tab === "extensions") doc.comes = await invoke("look", { dir: apps.find((a) => a.id === current).dir }).catch(() => null);
     if (tab === "storage") doc.storage = await invoke("storage", { id: current });
@@ -249,11 +255,14 @@ const KINDS = {
   key: { name: "Service key", says: "The key that Cell makes for a service that asks for one, new at each start." },
   job: { name: "Job", says: "A program to run once for each call, from the Programs tab." },
   bucket: { name: "Bucket", says: "A place for files. Type a name, like photos, and Cell makes it." },
+  folder: { name: "Folder", says: "A folder of your own that you choose for the app, from the Folders tab." },
   queue: { name: "Queue", says: "Sends messages to a queue from the Queues tab, for a worker to deal with later." },
   topic: { name: "Topic", says: "Tells everyone who follows a topic from the Queues tab that something happened." },
   secret: { name: "Secret", says: "A password or key. Type its name here, and its value under Secrets." },
   assets: { name: "Its own files", says: "The folder of files that this worker serves, to read one of them." },
   windows: { name: "App windows", says: "Lets the worker open, close and retitle this app's windows." },
+  app: { name: "Another app", says: "Something that another app here offers, to ask it questions." },
+  local: { name: "One address", says: "One program on this computer, or one device on your home network." },
   busy: { name: "Busy", says: "Lets the worker say what it's in the middle of, so that Cell waits before it stops the app." },
   loader: { name: "Code loader", says: "Runs code that the app gets while it runs, such as a plugin or a tool." },
   extensions: { name: "Extensions", says: "What extensions add to this app, at a point from the Extensions tab." },
@@ -261,6 +270,8 @@ const KINDS = {
   value: { name: "Value", says: "A fixed setting, such as a number or some text." },
 };
 
+/** What the apps here offer to others. */
+const openOffers = () => apps.filter((x) => x.id !== current).flatMap((x) => x.openOffers.map((o) => `${x.id}/${o}`));
 /** The kinds that extensions add to Cell, from those that are here. */
 const newKinds = () => apps.flatMap((x) => x.kinds.map((k) => ({ ...k, by: x })));
 /** What a binding has of such a kind: which one, and what it calls the thing. */
@@ -289,6 +300,7 @@ function bindingRow(app, worker, name, b) {
     bucket: () => input(`${at}/to`, b.bucket, set, props),
     key: () => pick(`${at}/to`, b.key, keyed, set, props),
     job: () => pick(`${at}/to`, b.job, Object.keys(app.jobs ?? {}), set, props),
+    folder: () => pick(`${at}/to`, b.folder, Object.keys(app.folders ?? {}), set, props),
     queue: () => pick(`${at}/to`, b.queue, Object.keys(app.queues ?? {}), set, props),
     topic: () => pick(`${at}/to`, b.topic, Object.keys(app.topics ?? {}), set, props),
     assets: () => h("span", { class: "ui-soft" }, app.workers[worker].assets?.directory ?? "Fill in Folder of files above"),
@@ -297,7 +309,15 @@ function bindingRow(app, worker, name, b) {
     loader: () => h("span", { class: "ui-soft" }, "Code that isn't in the app's folder"),
     extensions: () => pick(`${at}/to`, b.extensions, app.accepts ?? [], set, props),
     offered: () => input(`${at}/to`, b.offered, set, props),
-    secret: () => input(`${at}/to`, b.secret, set, props),
+    app: () => input(`${at}/to`, b.app, set, { ...props, mono: true, placeholder: "dev.example.news/content", list: `${at}/offers` }),
+    local: () => input(`${at}/to`, b.local, set, { ...props, mono: true, placeholder: "http://localhost:8080" }),
+    secret: () => {
+      const s = typeof b.secret === "string" ? { name: b.secret, for: [] } : b.secret;
+      return h("div", { class: "secret-to" },
+        input(`${at}/to`, s.name, (a, v) => set(a, s.for.length || s.seen ? { ...s, name: v } : v), props),
+        input(`${at}/for`, s.for.join(" "), (a, v) => { const all = v.split(/[\s,]+/).filter(Boolean); set(a, all.length ? { ...s, for: all } : s.name); }, { mono: true, placeholder: "Any site", "aria-label": `Sites that get ${s.name}` }),
+        h("small", {}, s.for.length ? (s.seen ? "The worker sees it, because it signs with it." : "Only these sites get it. The worker never sees it.") : "To keep it to one site, name that here."));
+    },
     value: () => input(`${at}/to`, cfg.showValue(b.value), (a, v) => set(a, cfg.readValue(v)), props),
   }[fromAdded(b) ? "" : kind] ?? (fromAdded(b) && (() => sharedName(`${at}/to`, fromAdded(b), (a, v) => { fromAdded(a.workers[worker].bindings[name]).name = v; }, props)));
   const kinds = [...Object.entries(KINDS).filter(([value]) => value !== "key" || keyed.length || kind === "key").map(([value, k]) => ({ value, ...k })), ...newKinds().filter((k) => k.by.id !== app.id).map((k) => ({ value: k.from, name: k.name, says: k.about }))];
@@ -308,11 +328,11 @@ function bindingRow(app, worker, name, b) {
     if (!new_) return { [k]: k === "bucket" && had ? had : first[k] };
     return { [new_.gives === "bucket" ? "bucket" : "added"]: { from: k, name: had || "files" } };
   };
-  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", key: keyed[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, assets: true, windows: true, busy: true, loader: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", key: keyed[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", folder: Object.keys(app.folders ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, app: openOffers()[0] ?? "", local: "", assets: true, windows: true, busy: true, loader: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (cfg.renameKey(a.workers[worker].bindings, name, v)) open.get(current).blank.delete(b); else el.value = name; }, { mono: true, "aria-label": `Name of binding ${name}` }),
     choose(`${at}/kind`, kind, kinds, (k) => edit((a) => { a.workers[worker].bindings[name] = chosen(k); }), { label: `Kind of ${name}` }),
-    to ? to() : code(JSON.stringify(b[kind])),
+    to ? to() : code(JSON.stringify(b[kind])), kind === "app" && h("datalist", { id: `${at}/offers` }, openOffers().map((value) => h("option", { value }))),
     removeButton(name, (a) => { delete a.workers[worker].bindings[name]; }));
 }
 
@@ -356,7 +376,8 @@ function workerSection(app, name, w) {
       field("Script", input(`${name}/main`, w.main, (a, v) => { at(a).main = v; }, { mono: true, placeholder: w.assets ? "None, it only serves files" : undefined })),
       field("Folder of files", input(`${name}/assets`, w.assets?.directory, (a, v) => { at(a).assets = v ? { ...at(a).assets, directory: v } : undefined; }, { mono: true, placeholder: "None" })),
       w.assets && field("Where there's no such file", pick(`${name}/none`, w.assets.notFoundHandling ?? "none", [["none", w.main ? "Ask the script" : "Say so"], ["single-page-application", "A page gets index.html"], ["404-page", "A page gets 404.html"]], (a, v) => { at(a).assets.notFoundHandling = v; })),
-      field("Network", pick(`${name}/network`, w.network ?? "public", [["public", "Public internet"], ["all", "Internet and local network"], ["none", "None"]], (a, v) => { at(a).network = v; })),
+      field("Network", pick(`${name}/network`, Array.isArray(w.network) ? "sites" : w.network ?? "public", [["public", "Any site on the internet"], ["sites", "Only these sites"], ["all", "Any site, this computer and the home network"], ["none", "None"]], (a, v) => { at(a).network = v === "sites" ? [] : v; })),
+      Array.isArray(w.network) && field("Sites", input(`${name}/sites`, w.network.join(" "), (a, v) => { at(a).network = v.split(/[\s,]+/).filter(Boolean); }, { mono: true, placeholder: "api.example.com *.example.org" })),
       field("Compatibility flags", input(`${name}/flags`, (w.compatibilityFlags ?? []).join(" "), (a, v) => { at(a).compatibilityFlags = v.split(/[\s,]+/).filter(Boolean); }, { mono: true }))),
     h("h4", {}, "Bindings"),
     Object.keys(w.bindings ?? {}).length > 0 && h("div", { class: "rows" },
@@ -412,6 +433,16 @@ async function renderInside() {
   await refreshTab();
   for (const el of document.querySelectorAll("[data-runs]")) el.replaceWith(jobs.runs(el.dataset.runs, about()));
   for (const el of document.querySelectorAll(".inside")) el.replaceWith(queues.inside(el.dataset.kind, el.dataset.name, about()));
+}
+
+/** What the page about folders needs of this one. */
+const aboutFolders = () => ({ id: current, now: open.get(current).folders, app: apps.find((a) => a.id === current), doc: open.get(current), act, input, edit, remove: removeButton, again: renderChosen });
+/** Draws only which ones were chosen. */
+async function renderChosen() {
+  await refresh();
+  await refreshTab();
+  renderStatus();
+  for (const el of document.querySelectorAll("[data-chosen]")) el.replaceWith(folders.chosen(el.dataset.chosen, aboutFolders()));
 }
 
 /** It goes by what the app said when it started, and not by what's being edited here. */
@@ -533,10 +564,11 @@ const views = {
           input(`x/point/${p}`, p, (a, v, el) => { if (!cfg.renamePoint(a, p, v)) el.value = p; }, { mono: true, "aria-label": `Point ${p}` }),
           removeButton(`point ${p}`, (a) => { a.accepts = a.accepts.filter((q) => q !== p); })))),
         button("Add point", () => edit((a) => { const l = (a.accepts ??= []); l.push(cfg.free(Object.fromEntries(l.map((p) => [p, 1])), "point")); }), { class: "add" })),
-      h("section", {}, h("h3", {}, "What extensions can call"),
+      h("section", {}, h("h3", {}, "What extensions and other apps can call"),
         h("div", { class: "rows" }, Object.entries(app.offers ?? {}).map(([n, w]) => h("div", { class: "row offer" },
           input(`x/offer/${n}`, n, (a, v, el) => { if (!cfg.renameKey(a.offers, n, v)) el.value = n; }, { mono: true, "aria-label": `Offer ${n}` }),
-          pick(`x/offer/${n}/to`, w, workers, (a, v) => { a.offers[n] = v; }, { "aria-label": `Worker for ${n}` }),
+          pick(`x/offer/${n}/to`, cfg.offered(w), workers, (a, v) => { a.offers[n] = typeof w === "string" ? v : { ...w, worker: v }; }, { "aria-label": `Worker for ${n}` }),
+          check(`x/offer/${n}/shared`, "Other apps too", !!w.shared, (on) => edit((a) => { a.offers[n] = { worker: cfg.offered(w), shared: on }; })),
           removeButton(`offer ${n}`, (a) => { delete a.offers[n]; })))),
         button("Offer a worker", () => edit((a) => { const o = (a.offers ??= {}); o[cfg.free(o, "offer")] = workers[0]; }), { class: "add" })),
       !e && itself,
@@ -564,6 +596,28 @@ const views = {
     ];
   },
 
+  folders: (app) => folders.draw(app, aboutFolders()),
+
+  reach: (app, id) => {
+    const x = open.get(id).found, own = apps.find((a) => a.id === id), named = (i) => apps.find((a) => a.id === i)?.name ?? i;
+    if (!x) return h("p", {}, "Its app.json can't be read.");
+    /** One thing that an app asks another, with a switch. `who` has it in its bindings. */
+    const asking = (who, what, label, hint) => check(`reach/${who.id}/${what}`, label, !who.silent?.includes(what), (on) => act(who.id, async () => { await invoke("let_ask", { id: who.id, what, on }); await refresh(); render(); }), { hint });
+    const by = apps.flatMap((a) => a.asks.filter((w) => w.startsWith(`${id}/`)).map((w) => [a, w]));
+    const each = Object.entries(app.workers);
+    return [
+      h("section", { id: "can-reach" }, h("h3", {}, `What ${x.name} can reach`), market.reach(x, apps.find((a) => a.id === x.extends?.app))),
+      (each.length > 1 || x.beside.length > 0) && h("section", {}, h("h3", {}, "Each of its workers"), h("dl", { class: "ui-facts" }, each.map(([name, w]) => [h("dt", {}, name), h("dd", {}, market.sites(w.network))]))),
+      x.asks.length > 0 && h("section", {}, h("h3", {}, "Asks other apps"), x.asks.map((what) => { const [to, offer] = what.split("/"); return asking(own, what, `${named(to)}, for ${offer}`, apps.some((a) => a.id === to) ? (running(to) ? null : `${named(to)} isn't running`) : "That app isn't here"); })),
+      by.length > 0 && h("section", {}, h("h3", {}, "Is asked by"), by.map(([a, what]) => asking(a, what, `${a.name}, for ${what.split("/")[1]}`))),
+      x.addresses.length > 0 && h("section", {}, h("h3", {}, "Single addresses"), x.addresses.map((from) => {
+        const now = own.moved?.[from] ?? from, el = h("input", { class: "ui-input ui-mono", "data-key": `reach/at/${from}`, value: now, spellcheck: "false", "aria-label": `Address in place of ${from}` });
+        const put = (to) => act(id, async () => { await invoke("move_address", { id, from, to }); await refresh(); render(); });
+        return h("div", { class: "row address" }, el, button("Save", () => put(el.value.trim() || null), { "aria-label": `Save the address ${from}` }), now !== from && button("Use the app's own", () => put(null), { class: "ui-plain" }),
+          h("small", {}, now === from ? `${market.placeOf(now)[0].toUpperCase()}${market.placeOf(now).slice(1)}.` : `In place of ${from}.`, running(id) ? " A change counts from the app's next start." : ""));
+      })),
+    ];
+  },
   internet: () => [drawInternet()],
 
   storage: (_, id) => {
@@ -707,7 +761,7 @@ function renderMain() {
       if (AS_TEXT.includes(e.detail.value) || leaveText(doc)) return settle(e.detail.value);
       e.target.selected = tab;
       renderSave();
-    } }, h("div", { role: "tablist", "aria-label": `Settings of ${app.name}` }, Object.entries(TABS).filter(([k]) => k !== "containers" || tab === k || (doc.app && containers.has(doc.app))).map(([k, t]) => h("button", { value: k, "data-tab": k, "data-key": `tab/${k}` }, t))));
+    } }, h("div", { role: "tablist", "aria-label": `Settings of ${app.name}` }, Object.entries(TABS).filter(([k]) => !SOME[k] || tab === k || (doc.app && SOME[k](doc.app))).map(([k, t]) => h("button", { value: k, "data-tab": k, "data-key": `tab/${k}` }, t))));
     $("main").replaceChildren(h("header", { id: "bar" }),
       h("div", { id: "scroll" }, h("div", { class: "column", id: "head" }), h("div", { class: "column", id: "tabrow" }, tabs),
         h("div", { class: `column body${asText ? " fill" : ""}`, "data-part": tab }, (asText ?? views[tab](doc.app, id)).flat(Infinity).filter(Boolean))),
@@ -731,7 +785,7 @@ function renderHead() {
   const sliders = glyph("sliders", `${app.name} settings`, () => (setup ? visit(id) : settle()), { "data-setup": id, "data-key": "setup", "aria-pressed": setup });
   keepFocus($("main"), () => $("bar").replaceWith(bar(art.keep("bar", app), setup
     ? [crumb(app.name, () => visit(id), { "aria-label": `Back to ${app.name}`, "data-key": "back" }), title("Settings")]
-    : [title(app.name), h("div", { class: "ui-grow" }, view.strip(app, doc, does)), git.updateButton(app, shop), view.out(app, doc, does)], sliders)));
+    : [title(app.name), h("div", { class: "ui-grow" }, view.strip(app, doc, does)), folders.chooseButton(app, doc, renderChosen, settle), git.updateButton(app, shop), view.out(app, doc, does)], sliders)));
   if (!setup) return $("problem").replaceChildren(...[waiting.notice(id, when), view.covers(app, doc) && problem(doc.notice), containers.trouble(troubles[id])].filter(Boolean));
   const head = $("head");
   keepFocus(head, () => head.replaceChildren(...[
@@ -918,7 +972,7 @@ await listen("apps", async () => {
   await refresh();
   for (const a of apps) if (open.has(a.id) && had.get(a.id) !== a.dir) await load(a.id);
   await view.load();
-  if (page === "market") whenClear(render); else renderStatus();
+  if (page === "market") whenClear(render); else if (setup && tab === "folders") renderChosen(); else renderStatus();
   renderDisplay();
 });
 /** A list in Git was looked at again. */

@@ -132,6 +132,9 @@ impl Core {
             "listed" => with!(args, |dir: PathBuf| say(self.listed(&dir)?.id)),
             // Whether a command added it and nobody has seen yet what comes with it. Only the first who asks hears so.
             "unseen" => with!(args, |id: String| say(self.unseen.lock().unwrap().remove(&id))),
+            // --- What an app may reach ---
+            "let_ask" => with!(args, |id: String, what: String, on: bool| say(self.let_ask(&id, &what, on)?)),
+            "move_address" => with!(args, |id: String, from: String, to: Option<String>| say(self.move_address(&id, &from, to.as_deref())?)),
             // --- app.json ---
             "read" => with!(args, |id: String| {
                 let file = registry.find(&id)?.dir.join(FILE);
@@ -217,6 +220,11 @@ impl Core {
                 registry.find(&id)?;
                 say(secrets::delete(&id, &name)?)
             }),
+            // --- Folders that someone chooses for an app ---
+            "folders" => with!(args, |id: String| say(self.folders_of(&id)?)),
+            "look_at_folder" => with!(args, |dir: PathBuf, host: Option<String>| say(self.look_at_folder(&dir, host.as_deref())?)),
+            "pick_folder" => with!(args, |id: String, name: String, dir: PathBuf, host: Option<String>, write: bool| say(self.pick_folder(&id, &name, &dir, host.as_deref(), write)?)),
+            "drop_folder" => with!(args, |id: String, name: String| say(self.drop_folder(&id, &name)?)),
             // --- Backups ---
             "backup_settings" => say(store.get().backup),
             "set_backup" => with!(args, |backup: Backup, keys: Option<Given>| say(self.set_backup(backup, keys)?)),

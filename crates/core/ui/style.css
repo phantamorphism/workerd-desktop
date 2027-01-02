@@ -50,6 +50,7 @@ ui-shell:not([data-side=none]) #bar > [data-ui-fold] { display: none } ui-shell:
 section { margin-top: var(--ui-space-6) } .waiting b { font-weight: var(--ui-weight-strong) } #waits .waiting { flex-wrap: wrap; margin: 0; padding: 12px } #waits .waiting > .ui-grow { flex-basis: 70% } #waits .waiting > .ui-row { margin-inline-start: auto }
 section > header { display: flex; align-items: center; gap: var(--ui-space-2); min-height: 28px; margin-bottom: var(--ui-space-3) } section > header > :first-child { flex: 1; min-width: 0 }
 #installed:first-child > :first-child { margin-top: 0 }
+.line { display: block } .line + .line { margin-top: var(--ui-space-1) }
 section h3 { font-size: calc(var(--ui-size-title) + 2px); font-weight: var(--ui-weight-strong); letter-spacing: -.01em; overflow-wrap: anywhere } section > h3 { margin-bottom: var(--ui-space-3) } section h4 { margin: var(--ui-space-5) 0 var(--ui-space-2); font-size: var(--ui-size-text); font-weight: var(--ui-weight-strong) }
 section > header small { color: var(--ui-faint); font-size: var(--ui-size-small); overflow-wrap: anywhere } small { font-size: var(--ui-size-small) }
 .hint { max-width: 68ch; margin-top: var(--ui-space-2); color: var(--ui-faint); font-size: var(--ui-size-small); text-wrap: pretty }
@@ -60,7 +61,8 @@ section > header small { color: var(--ui-faint); font-size: var(--ui-size-small)
 
 /* ---- The settings of an app ---- */
 #head { padding-bottom: var(--ui-space-2) } .where { display: flex; align-items: center; gap: 7px; margin-top: 6px; color: var(--ui-soft) } .where code { min-width: 0; margin-inline-start: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-faint) } .where span { flex: none }
-#tabrow { position: sticky; top: 0; z-index: 1; padding-block: var(--ui-space-2); background: var(--ui-page) } #tabs { margin-inline: -9px } #tabs > [role=tablist] { flex-wrap: wrap } #tabs > [role=tablist] > button { padding-inline: 9px }
+#tabrow { position: sticky; top: 0; z-index: 1; padding-block: var(--ui-space-2); background: var(--ui-page) } /* So that all of them fit in one row at the usual width. */
+#tabs { margin-inline: -6px } #tabs > [role=tablist] { flex-wrap: wrap; gap: 1px } #tabs > [role=tablist] > button { padding-inline: 6px }
 .body { padding-top: var(--ui-space-3) } .body > section:first-child { margin-top: var(--ui-space-2) } .body > section + button { margin-top: var(--ui-space-6) }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--ui-space-4) var(--ui-space-3); align-items: end } .grid .ui-input:not(.ui-mono) { font-size: var(--ui-size-text) } .grid .ui-check { align-self: end; padding-bottom: 7px }
 .looks { display: flex; align-items: center; gap: var(--ui-space-4) } .looks ui-avatar { --ui-avatar: 72px } .looks h3 { font-size: var(--ui-size-text) } .looks small { display: block; color: var(--ui-faint) } .looks .ui-row { margin-top: var(--ui-space-2) }
@@ -70,7 +72,7 @@ section > header small { color: var(--ui-faint); font-size: var(--ui-size-small)
 .row.head { color: var(--ui-faint); font-size: var(--ui-size-small) } .row .ui-input { font-size: var(--ui-size-text) } .row .ui-mono { font-size: 12.5px } .row small { display: block; color: var(--ui-faint) } .row small.ui-bad, .row small .ui-bad { color: var(--ui-bad) }
 .row.binding { grid-template-columns: minmax(110px, 1fr) 150px minmax(130px, 1.4fr) 28px } .row.schedule { grid-template-columns: minmax(100px, 1fr) minmax(150px, 1fr) minmax(190px, 1.7fr) 28px }
 .row.object { grid-template-columns: minmax(130px, 1fr) minmax(130px, 1.4fr) auto 28px } .row.secret { grid-template-columns: minmax(110px, 1fr) 56px minmax(140px, 1.5fr) 56px 64px }
-.row.installed { grid-template-columns: 8px 1fr auto auto; gap: 10px } .row.point { grid-template-columns: minmax(130px, 260px) 28px } .row.offer { grid-template-columns: minmax(130px, 1fr) minmax(130px, 1fr) 28px }
+.row.installed { grid-template-columns: 8px 1fr auto auto; gap: 10px } .row.point { grid-template-columns: minmax(130px, 260px) 28px } .row.offer { grid-template-columns: minmax(130px, 1fr) minmax(130px, 1fr) auto 28px } .row.address { grid-template-columns: minmax(180px, 340px) auto auto; justify-content: start } .row.address > small { grid-column: 1 / -1 } .row:has(> .secret-to) { align-items: start } .secret-to { display: grid; gap: 6px }
 .row.adds { grid-template-columns: minmax(90px, 1fr) minmax(90px, 1fr) minmax(170px, 3fr) 28px } .rows.adds { margin-top: var(--ui-space-4) }
 .row.image { grid-template-columns: minmax(130px, 1fr) minmax(180px, 2fr) 76px } .row.image > small:last-child { text-align: end } .row.beside { grid-template-columns: minmax(150px, 1.3fr) minmax(110px, 1fr) 110px minmax(100px, 1.3fr) } .row.beside pre { grid-column: 1 / -1; margin: 0 } .row.kept { grid-template-columns: 1fr auto } .row.pair { grid-template-columns: minmax(110px, 1fr) minmax(150px, 1.6fr) auto 28px }
 .row.box { grid-template-columns: minmax(130px, 1fr) minmax(110px, 1fr) minmax(110px, 1fr) 28px }
@@ -97,6 +99,7 @@ section > header small { color: var(--ui-faint); font-size: var(--ui-size-small)
 .split { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--ui-space-2) var(--ui-space-6); padding-top: var(--ui-space-5); margin-top: var(--ui-space-5); border-top: 1px solid var(--ui-line) } .top + .split { border: 0; margin-top: var(--ui-space-2) }
 .split > header { align-items: start; margin: 0 } .split small { display: block; margin-top: 2px } .split ui-field { max-width: 280px } .split .ui-check small { margin-top: 0 }
 .place { display: flex; flex-wrap: wrap; align-items: center; padding: var(--ui-space-3) var(--ui-space-3) var(--ui-space-3) var(--ui-space-4) } .place > .ui-grow { flex: 1 1 220px; overflow-wrap: anywhere } .place small { color: var(--ui-faint) }
+.chosen { display: grid; gap: var(--ui-space-3) } .place small { display: block }
 @media (max-width: 860px) { .split { grid-template-columns: minmax(0, 1fr) } }
 
 /* ---- The marketplace ---- */

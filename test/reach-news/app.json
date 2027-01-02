@@ -1,0 +1,15 @@
+{
+  "id": "dev.example.news",
+  "name": "News",
+  "compatibilityDate": "2026-12-01",
+  "entry": "web",
+  "workers": {
+    "web": { "main": "web.js" },
+    "offer": { "main": "offer.js", "network": "none" }
+  },
+  "windows": { "main": {} },
+  "offers": {
+    "content": { "worker": "offer", "shared": true },
+    "own": "offer"
+  }
+}

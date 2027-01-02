@@ -19,7 +19,7 @@ try {
   p = await browse(one.p.address);
   await p.click("css:[aria-label='Add app']");
   await p.fill("dialog .pick input", dir); await p.click("css:dialog footer .ui-main");
-  check("adding an app shows what comes with it, and what each can reach", await p.sees("Comes with") && await p.run(() => [...document.querySelectorAll("dialog [data-brings]")].map((s) => `${s.querySelector("label").innerText.split("\n")[0]} ${s.querySelector("input").checked} ${/Adds way/.test(s.innerText)} ${/Network\s+None/.test(s.innerText)}`).join()) === "Upper true true true,Lower true true true");
+  check("adding an app shows what comes with it, and what each can reach", await p.sees("Comes with") && await p.run(() => [...document.querySelectorAll("dialog [data-brings]")].map((s) => `${s.querySelector("label").innerText.split("\n")[0]} ${s.querySelector("input").checked} ${/Adds way/.test(s.innerText)} ${/Sites\s+None/.test(s.innerText)}`).join()) === "Upper true true true,Lower true true true");
   check("one that isn't an extension of it is left out, with the reason", await p.run(() => document.querySelector("dialog details").textContent.includes("Stray isn't an extension of Words")));
   await p.picture("brings");
   await p.click("css:dialog [data-brings='dev.example.brings-lower'] input");
@@ -42,8 +42,7 @@ try {
   // Until the app shows, the settings there are another one's.
   await p.until("the app", () => p.run(() => !document.querySelector("#head")));
   await p.tab();
-  await p.css("[data-key=restart]");
-  const title = await p.run(() => document.querySelector("[data-key=restart]").title);
+  const title = await until(() => p.run(() => document.querySelector("[data-key=restart]")?.title));
   check("Restart says what goes along", ["Together with Upper, Lower", "Together with Lower, Upper"].includes(title), title);
   await p.click("Restart");
   check("and takes them all to their new code", await until(async () => (await has(one)).split(",").length === 3 && (await said(one)) === "words 2,WORD 2,word 2"), await said(one));

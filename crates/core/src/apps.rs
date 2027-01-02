@@ -1,18 +1,20 @@
 //! The apps that Cell knows, and what each one says about itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use cell_host::config::{Access, Added, Extends, FILE, Gives, Network, Source, Standing};
+use cell_host::config::{Access, Added, Extends, FILE, Gives, Kept, Network, Source, Standing};
 use cell_host::{App, Place, Status};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::clones::Origin;
 use crate::needs::Waits;
 use crate::display::Display;
+use crate::folders::Picked;
 use crate::programs::{Needed, needs};
 use crate::{Answer, replace};
 
@@ -25,8 +27,17 @@ pub struct Entry {
     /// Whether it was running when Cell last ended. If so, it starts again with it.
     pub on: bool,
     /// Windows that someone moved, and where to. The others go where the settings say.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "known_places")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "known")]
     pub places: BTreeMap<String, Place>,
+    /// What someone chose for the folders that it asks for, by their names in app.json.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "known")]
+    pub picked: BTreeMap<String, Picked>,
+    /// What someone switched off of what it asks of other apps, as in its bindings: `<app>/<offer>`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub silent: BTreeSet<String>,
+    /// Addresses in the house that someone gave it in place of those in its app.json.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub moved: BTreeMap<String, String>,
     /// How someone wants it to show here.
     #[serde(default, skip_serializing_if = "Display::is_usual", deserialize_with = "Display::known")]
     pub display: Display,
@@ -44,9 +55,10 @@ pub fn already(name: &str, dir: &str, address: Option<&str>) -> String {
     plain(&format!("{name} is in Cell already, from {from}. There's nothing to install, and nothing that you have to remove."))
 }
 
-fn known_places<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, Place>, D::Error> {
+/// Those that this version of Cell can read.
+fn known<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> Result<BTreeMap<String, T>, D::Error> {
     let all = BTreeMap::<String, Value>::deserialize(from)?;
-    Ok(all.into_iter().filter_map(|(name, place)| Some((name, serde_json::from_value(place).ok()?))).collect())
+    Ok(all.into_iter().filter_map(|(name, one)| Some((name, serde_json::from_value(one).ok()?))).collect())
 }
 
 /// The list of apps, kept in one file.
@@ -97,6 +109,11 @@ impl Registry {
         self.all().into_iter().find(|e| e.id == id).ok_or_else(|| format!("{id} isn't in the list"))
     }
 
+    /// The same for one of its folders. It's asked at every call of an app, so this copies nothing else.
+    pub fn picked(&self, id: &str, name: &str) -> Option<Picked> {
+        self.entries.lock().unwrap().iter().find(|e| e.id == id)?.picked.get(name).cloned()
+    }
+
     pub fn edit(&self, id: &str, f: impl Fn(&mut Entry)) -> Answer<()> {
         self.change(|all| {
             all.iter_mut().filter(|e| e.id == id).for_each(f);
@@ -138,7 +155,7 @@ impl Registry {
                     format!("{} has the same id, {}. Two apps with one id would share their data.", same.dir.display(), app.id)
                 });
             }
-            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), display: Display::default(), git, others: Map::new() });
+            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), picked: BTreeMap::new(), silent: BTreeSet::new(), moved: BTreeMap::new(), display: Display::default(), git, others: Map::new() });
             Ok(app.id)
         })
     }
@@ -174,6 +191,16 @@ pub struct Links {
     /// Its topics that other apps can follow, and those of others that it follows, as `<app>/<topic>`.
     topics: Vec<String>,
     follows: Vec<String>,
+    folders: Vec<Asked>,
+    /// What it offers to other apps, and what it asks of them, as `<app>/<offer>`.
+    open_offers: Vec<String>,
+    asks: Vec<String>,
+    /// The widest reach that any of its workers or its own containers has.
+    network: Network,
+    /// Single addresses in the house that it can reach, as in app.json.
+    addresses: Vec<String>,
+    /// Other sites whose frames its windows can show.
+    frames: Vec<String>,
     /// Whether it runs containers, and whether any of its Durable Objects has one.
     containers: bool,
     classes: bool,
@@ -181,6 +208,21 @@ pub struct Links {
     icon: bool,
     /// The paths that others can reach once it's shared. Nothing when it doesn't say.
     outside: Option<Vec<String>>,
+}
+
+/// A folder that an app asks for. Someone chooses which one it gets.
+#[derive(Debug, Clone, Serialize)]
+pub struct Asked {
+    pub name: String,
+    pub about: String,
+    /// Whether it also wants to change and delete what's in it.
+    pub write: bool,
+}
+
+impl Asked {
+    pub fn all(app: &App) -> Vec<Self> {
+        app.folders.iter().map(|(name, f)| Self { name: name.clone(), about: plain(f.about.trim()), write: f.write }).collect()
+    }
 }
 
 /// A kind of binding that an extension adds, as the list of kinds shows it.
@@ -200,7 +242,12 @@ impl Links {
         let kinds = app.kinds.iter().map(|(id, k)| NewKind { from: format!("{}/{id}", app.id), name: k.name.clone(), about: k.about.clone(), gives: k.gives }).collect();
         let topics = app.shares().map(str::to_owned).collect();
         let follows = app.follows().into_iter().map(|(id, topic)| format!("{id}/{topic}")).collect();
-        Self { containers: app.has_containers(), classes: !app.containers().is_empty(), topics, follows, uses, kinds, shares, icon: app.icon.is_some(), outside: app.outside, accepts: app.accepts, extends: app.extends }
+        let folders = Asked::all(&app);
+        let asks = app.asks().into_iter().map(|(id, what)| format!("{id}/{what}")).collect();
+        let open_offers = app.open_offers().map(str::to_owned).collect();
+        let addresses = app.addresses().into_iter().map(str::to_owned).collect();
+        let network = Network::widest(app.workers.values().map(|w| &w.network).chain(app.standing().into_iter().map(|(_, s)| &s.network)));
+        Self { containers: app.has_containers(), classes: !app.containers().is_empty(), network, asks, open_offers, addresses, topics, follows, folders, uses, kinds, shares, icon: app.icon.is_some(), frames: app.frames, outside: app.outside, accepts: app.accepts, extends: app.extends }
     }
 }
 
@@ -252,12 +299,8 @@ pub struct Found {
     windows: bool,
     #[serde(flatten)]
     links: Links,
-    /// The widest network access that any of its workers has.
-    network: Network,
     /// Folders that answer also without being one of its windows.
     public: Vec<String>,
-    /// Other sites whose frames its windows can show.
-    frames: Vec<String>,
     services: Vec<String>,
     /// The programs that it needs and that aren't on this computer yet.
     pub needs: Vec<Needed>,
@@ -270,6 +313,10 @@ pub struct Found {
     /// Whether anything on this computer can call it.
     open: bool,
     secrets: Vec<String>,
+    /// Those that only some sites get.
+    keys: Vec<Kept>,
+    /// Those that a worker sees and could hand on to a part of the app that reaches more.
+    loose: Vec<String>,
     /// The extensions that come with it.
     pub brings: Vec<Brought>,
     /// Those of them that can't be used, and why.
@@ -322,7 +369,17 @@ pub fn look(dir: &Path) -> Answer<Found> {
 }
 
 fn found(dir: PathBuf, app: App) -> Found {
-    let has = |n| app.workers.values().any(|w| w.network == n);
+    let mut keys: Vec<Kept> = Vec::new();
+    for (_, k) in app.kept() {
+        // Two workers can have the same one for other sites.
+        match keys.iter_mut().find(|other| other.name == k.name) {
+            Some(other) => {
+                other.seen |= k.seen;
+                other.sites.extend(k.sites.iter().filter(|s| !other.sites.contains(s)).cloned().collect::<Vec<_>>());
+            }
+            None => keys.push(k.clone()),
+        }
+    }
     Found {
         brings: Vec::new(),
         brings_broken: Vec::new(),
@@ -331,9 +388,9 @@ fn found(dir: PathBuf, app: App) -> Found {
         windows: !app.windows.is_empty(),
         id: app.id.clone(),
         name: app.name.clone(),
-        network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
+        loose: app.loose().into_iter().map(str::to_owned).collect(),
+        keys,
         public: app.public.clone(),
-        frames: app.frames.clone(),
         services: app.commands().into_iter().map(|c| plain(&c.join(" "))).collect(),
         needs: needs(&app, &dir),
         beside: app.standing().into_iter().map(|(name, s)| plain(&gets(name, s))).collect(),
@@ -356,7 +413,8 @@ pub fn gets(name: &str, s: &Standing) -> String {
     all.push(match s.network {
         Network::All => "it reaches the internet and your local network",
         Network::Public => "it reaches the internet",
-        Network::None => "it reaches nothing outside of the app",
+        // A list isn't held for a container, so app.json can't give it one.
+        Network::None | Network::Sites(_) => "it reaches nothing outside of the app",
     }.into());
     if !s.volumes.is_empty() {
         all.push(format!("it keeps {} with the app's data", list(s.volumes.keys().cloned().collect())));
@@ -372,12 +430,11 @@ pub fn gets(name: &str, s: &Standing) -> String {
 
 /// Whether one gets something that it didn't get before. A newer version of the same image is no more than that.
 pub fn gets_more(old: &Standing, new: &Standing) -> bool {
-    let wide = |n| match n { Network::None => 0, Network::Public => 1, Network::All => 2 };
     let image = |s: &Standing| match &s.image {
         Source::Name(name) => { let name = name.split('@').next().unwrap_or_default(); name.rsplit_once(':').filter(|(_, tag)| !tag.contains('/')).map_or(name, |(name, _)| name).to_owned() }
         Source::Build(_) => String::new(),
     };
-    image(old) != image(new) || wide(new.network) > wide(old.network) || (new.keep && !old.keep)
+    image(old) != image(new) || new.network.beyond(&old.network).is_some() || (new.keep && !old.keep)
         || new.volumes.keys().any(|v| !old.volumes.contains_key(v)) || new.ports.keys().any(|p| !old.ports.contains_key(p))
 }
 

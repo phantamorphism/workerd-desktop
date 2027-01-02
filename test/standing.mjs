@@ -65,6 +65,9 @@ try {
   const reached = (await Promise.all([...tries.map(async ([host, port]) => [`tcp ${host}`, await ask("/store/tcp", { host, port, say: "GET / HTTP/1.0\r\n\r\n" })]), ...[...others, net].map(async (host) => [`udp ${host}`, await ask("/store/udp", { host, port: udp.address().port })])])).filter(([, a]) => a.got);
   check("they don't reach this computer or another container", reached.length === 0, JSON.stringify(reached));
   check("but each other, by name", (await ask("/store/tcp", { host: "lines", port: 7000, say: "hi" })).got === undefined && /HI|timeout/.test(JSON.stringify(await ask("/store/sh", "node -e \"const s=require('net').connect(7000,'lines',()=>s.write('hi'));s.on('data',(d)=>{console.log(String(d));s.destroy()})\""))));
+  // Docker asks for a name by itself when this computer's own name server is at 127.0.0.1, past the walls.
+  const upstream = JSON.parse(docker("inspect", `${named("lines")}-net`).join(""))[0].HostConfig.Dns;
+  check("no name server is asked for the one that reaches nothing", upstream.join() === "192.0.2.1", upstream.join());
   check("they can't take the walls down", (await ask("/store/sh", "ip link set eth0 down || ip route add default via 1.1.1.1")).code !== 0);
   const script = `require("net").connect({ host: "${Object.values(JSON.parse(docker("inspect", `${named("store")}-net`).join(""))[0].NetworkSettings.Networks)[0].IPAddress}", port: 8080, timeout: 1500 }, () => { console.log("OPEN"); process.exit(); }).on("error", () => {}).on("timeout", function () { this.destroy(); })`;
   check("and no other container reaches them", docker("exec", other, "node", "-e", script).length === 0);

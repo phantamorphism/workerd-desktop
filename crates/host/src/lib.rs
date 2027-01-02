@@ -18,13 +18,16 @@ pub mod cloudflare;
 pub mod config;
 mod cron;
 mod engine;
+mod folders;
 pub mod http;
 mod jobs;
 pub mod keeper;
 pub mod package;
 pub mod programs;
+mod reach;
 pub mod secrets;
 mod service;
+mod sftp;
 pub mod sites;
 mod supervisor;
 mod swap;
@@ -32,7 +35,7 @@ pub mod tend;
 pub mod versions;
 mod waits;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -58,6 +61,7 @@ pub use clock::{Ran, Shown as Schedule};
 pub use config::App;
 use engine::Engine;
 pub use engine::{Box as ContainerShown, Built, Image as ImageShown, Kept, Shown as Containers};
+pub use folders::{Chosen, FolderAt};
 use jobs::Jobs;
 pub use jobs::{Run as JobRun, Shown as JobShown, State as JobState};
 pub use supervisor::touch;
@@ -215,6 +219,10 @@ pub struct Start {
     /// Whether it counts as started only once its first window's page has an answer that isn't an error. Until then
     /// no schedule of it runs. For a new version, which may have to give way to the old one.
     pub proves: bool,
+    /// What it may not ask of other apps, although it has a binding to it, as in that binding.
+    pub silent: BTreeSet<String>,
+    /// Addresses in the house that it uses in place of those in its bindings.
+    pub moved: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -257,6 +265,9 @@ struct Inner {
     orders: Mutex<Option<ChildStdin>>,
     on_event: Box<dyn Fn(Event) + Send + Sync>,
     windows: OnceLock<Box<WindowHandler>>,
+    folders: OnceLock<Box<FolderHandler>>,
+    /// To other computers that have such folders.
+    lines: sftp::Lines,
     clock: Clock,
     jobs: Arc<Jobs>,
     engine: Arc<Engine>,
@@ -269,6 +280,7 @@ struct Inner {
 }
 
 type WindowHandler = dyn Fn(&App, WindowCall) -> Result<Value, String> + Send + Sync;
+type FolderHandler = dyn Fn(&str, &str) -> Option<Chosen> + Send + Sync;
 
 /// An app that's held still. Nothing of its data changes until this goes, whether it runs or not.
 pub struct Held {
@@ -737,6 +749,24 @@ impl Inner {
         route
     }
 
+    fn ask_app(&self, app: &App, to: &str, what: &str, path: &str) -> Route {
+        if !app.asks().contains(&(to, what)) {
+            return Route::Refuse(403, format!("{} has no binding to {to}/{what}", app.id));
+        }
+        if self.apps().get(&app.id).and_then(|a| a.from.as_ref()).is_some_and(|f| f.silent.contains(&format!("{to}/{what}"))) {
+            return Route::Refuse(403, format!("someone switched off in Cell that {} asks {to} for {what}", app.id));
+        }
+        // It may be starting with the manager.
+        self.wait(to, START, |s| *s != Status::Starting);
+        let Some(by) = self.way_to(to).and_then(|_| self.apps().get(to)?.app.clone()) else {
+            return Route::Refuse(503, format!("{to} isn't running"));
+        };
+        match by.offers.get(what).filter(|o| o.is_shared()) {
+            Some(offer) => self.pass_on(to, offer.worker(), path, &app.id),
+            None => Route::Refuse(403, format!("{to} doesn't offer {what} to other apps")),
+        }
+    }
+
     /// Waits until an app's status is one of these, and gives it back.
     fn wait(&self, id: &str, limit: Duration, done: impl Fn(&Status) -> bool) -> Option<Status> {
         let end = Instant::now() + limit;
@@ -812,6 +842,10 @@ impl Inner {
     fn run(&self, from: &Start, after: Option<u64>) -> Result<String, String> {
         let dir = from.dir.canonicalize().map_err(|e| format!("{}: {e}", from.dir.display()))?;
         let mut app = App::load(&dir)?;
+        // A published app's config is made already.
+        if from.programs.is_none() {
+            app.move_addresses(&from.moved);
+        }
         let id = app.id.clone();
         {
             let mut apps = self.apps();
@@ -894,7 +928,12 @@ impl Inner {
             });
         }
         // A secret that only a container needs stays away from the workers.
-        let mut vars: BTreeMap<_, _> = vars.into_iter().filter(|(name, _)| asked.contains(name)).map(|(name, value)| (build::secret_variable(&name), value)).collect();
+        let given = std::mem::take(&mut vars).into_iter().filter(|(name, _)| asked.contains(name));
+        for (name, value) in given {
+            // Another one at each start, so that nobody can write it into what the app sends.
+            vars.insert(build::stand_in_variable(&name), format!("key_{name}_{}", &random_hex()?[..16]));
+            vars.insert(build::secret_variable(&name), value);
+        }
         vars.insert("HOST_TOKEN".into(), token.clone());
         self.apps().get_mut(&app.id).unwrap().token = token;
         let port = choose_port(&state, app.port)?;
@@ -929,7 +968,7 @@ impl Inner {
             has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
             has_buckets: !app.buckets().is_empty(),
             has_queues: app.has_queues(),
-            experimental: !assets.is_empty() || !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.loads_code() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
+            experimental: app.kept().iter().any(|(_, k)| !k.seen) || !assets.is_empty() || !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.loads_code() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
             assets,
             containers: gate.map(|g| g.session),
             env: vars,
@@ -1046,9 +1085,19 @@ impl calls::Calls for Inner {
                     return Route::Refuse(503, format!("{} isn't running", extends.app));
                 };
                 match to.offers.get(name) {
-                    Some(worker) => self.pass_on(&extends.app, worker, path, &app.id),
+                    Some(offer) => self.pass_on(&extends.app, offer.worker(), path, &app.id),
                     None => Route::Refuse(403, format!("{} doesn't offer {name}", extends.app)),
                 }
+            }
+            // An app asks another only what it has a binding to, and only what that one offers to every app.
+            ("app", Some(rest)) => {
+                let (what, path) = rest.split_once('/').unwrap_or((rest, ""));
+                let (to, what) = (name, what.split('?').next().unwrap_or(what));
+                let route = self.ask_app(&app, to, what, path);
+                if let Route::Refuse(_, why) = &route {
+                    self.log(&app.id, "host", why.clone());
+                }
+                route
             }
             // An app reaches only what it has a binding to, by the name in that binding.
             ("added", Some(rest)) => {
@@ -1073,6 +1122,7 @@ impl calls::Calls for Inner {
                 self.pass_on(name, &build::topic_call(topic), &format!("/?{query}"), &app.id)
             }
             ("jobs", Some(_)) if app.jobs.contains_key(name) => Route::Job,
+            ("folders", Some(_)) if app.folders.contains_key(name) => Route::Folder,
             ("published", None) => {
                 self.published(&app.id, Some(name));
                 Route::Json(Value::Null)
@@ -1103,7 +1153,14 @@ impl calls::Calls for Inner {
                 let args = serde_json::from_str(&asked("args").unwrap_or_default()).unwrap_or_default();
                 say(jobs.create(id, job, asked("id"), args, &params).map(Value::from))
             }
-            ("PUT", [job, run, "files", name]) => done(jobs.put(id, job, run, name, head.stream(from))),
+            ("PUT", [job, run, "files", name]) => match head.whole(head.stream(from)) {
+                Ok(mut body) => {
+                    done(jobs.put(id, job, run, name, &mut body))?;
+                    // Closing with some of it unread would cut off the answer.
+                    std::io::copy(&mut body, &mut std::io::sink()).map(drop)
+                }
+                Err(e) => say(Err(e)),
+            },
             ("GET", [job, run, "files", name]) => match jobs.open(id, job, run, name) {
                 Ok(Some(file)) => http::send_file(to, file),
                 Ok(None) => http::answer(to, 404, &[], b"there is no such file"),
@@ -1116,6 +1173,15 @@ impl calls::Calls for Inner {
             ("POST", [job, run, "terminate"]) => done(jobs.terminate(id, job, run)),
             ("POST", [job, run, "delete"]) => done(jobs.remove(id, job, run)),
             _ => say(Err("no such call".into())),
+        }
+    }
+
+    fn folder(&self, pid: u32, head: &http::Head, from: BufReader<&http::Stream>) -> std::io::Result<()> {
+        let app = self.caller(pid);
+        let name = head.target.split('/').nth(2).unwrap_or("");
+        match app.as_ref().and_then(|app| Some((&app.id, app.folders.get(name)?))) {
+            Some((id, asks)) => folders::Call { name, asks, chosen: &|| self.folders.get().and_then(|f| f(id, name)), lines: &self.lines }.answer(head, from),
+            None => http::answer(*from.get_ref(), 403, &[], b"this process isn't a running app"),
         }
     }
 
@@ -1165,6 +1231,8 @@ impl Host {
             orders: Mutex::new(supervisor.stdin.take()),
             on_event: Box::new(on_event),
             windows: OnceLock::new(),
+            folders: OnceLock::new(),
+            lines: sftp::Lines::default(),
             clock: Clock::default(),
             jobs: Jobs::new(
                 move |app, queue, what| tells.upgrade().ok_or_else(gone)?.send(app, queue, &what),
@@ -1206,6 +1274,22 @@ impl Host {
     /// Says who carries out what workers ask of their app's windows. Only the first call counts.
     pub fn on_windows(&self, handler: impl Fn(&App, WindowCall) -> Result<Value, String> + Send + Sync + 'static) {
         let _ = self.inner.windows.set(Box::new(handler));
+    }
+
+    /// Says which folder someone chose for an app, by the app's id and the folder's name in `app.json`. It's asked at
+    /// every call, so what it says counts at once. Without it nothing is chosen. Only the first call counts.
+    pub fn on_folders(&self, handler: impl Fn(&str, &str) -> Option<Chosen> + Send + Sync + 'static) {
+        let _ = self.inner.folders.set(Box::new(handler));
+    }
+
+    /// Looks for a folder on another computer, over SSH. Gives back where it really is, and the home folder there.
+    pub fn look_there(&self, host: &str, path: &str) -> Result<(String, String), String> {
+        folders::look_there(&self.inner.lines, host, path)
+    }
+
+    /// Ends the lines to all computers but these.
+    pub fn keep_lines(&self, hosts: &[String]) {
+        self.inner.lines.keep(hosts);
     }
 
     /// The app as it was when it last started.
@@ -1274,6 +1358,13 @@ impl Host {
     }
 
     /// Stops an app and waits for it. The other apps go on as they were.
+    /// Switches off, or on again, what an app may ask of other apps. It counts at once.
+    pub fn silence(&self, id: &str, silent: BTreeSet<String>) {
+        if let Some(from) = self.inner.apps().get_mut(id).and_then(|a| a.from.as_mut()) {
+            from.silent = silent;
+        }
+    }
+
     pub fn stop(&self, id: &str) {
         self.inner.stop(id);
     }
@@ -1466,6 +1557,7 @@ impl Host {
         drop(self.inner.orders.lock().unwrap().take());
         let _ = self.supervisor.lock().unwrap().wait();
         self.inner.engine.close();
+        self.inner.lines.keep(&[]);
     }
 }
 
