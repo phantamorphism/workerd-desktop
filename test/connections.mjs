@@ -168,9 +168,28 @@ try {
   r = await pipe("", "disconnect", "github");
   check("it takes one away", r.code === 0 && (await hub()).linked === null, r.out + r.err);
 
-  console.log("# An app by itself, and another Cell");
+  console.log("# Code that was saved");
+  const pid = async () => (await entry()).status.pid, json = join(dir, "app.json"), whole = readFileSync(json, "utf8");
+  const again = (was) => until(async () => { const e = await entry(); return e.status.state === "running" && e.status.pid !== was; });
   await one.ask("link", { service: "github", token: "hub-key-1" });
   await one.ask("let_use", { id: C, service: "github", on: true });
+  let was = await pid();
+  writeFileSync(join(dir, "web.js"), `${readFileSync(join(dir, "web.js"), "utf8")}\nconsole.log("saved");\n`);
+  check("an app that starts again by itself still has the key", await again(was) && (app = await one.app(C)) && (await send(mine)).status === 200 && last().auth === "Bearer hub-key-1");
+  was = await pid();
+  await sleep(2500);
+  check("and starts once", (await pid()) === was);
+  const less = JSON.parse(whole);
+  for (const w of Object.values(less.workers)) for (const [k, b] of Object.entries(w.bindings ?? {})) if (b.connection === "cloudflare") delete w.bindings[k];
+  writeFileSync(json, JSON.stringify(less));
+  await again(was);
+  was = await pid();
+  writeFileSync(json, whole);
+  check("one that now asks for another account waits for someone's yes", await until(async () => /can do more than before[^]*Cloudflare/.test((await entry()).stays?.text)) && (await pid()) === was, JSON.stringify((await entry()).stays));
+  await one.ask("restart", { id: C });
+  app = await one.app(C);
+
+  console.log("# An app by itself, and another Cell");
   const two = cell("two", { ...env, CELL_SECRETS: join(one.data, "secrets.json") });
   await two.start();
   check("another Cell with data of its own has accounts of its own", (await two.ask("connections")).every((s) => !s.linked));

@@ -26,8 +26,8 @@ Apps in the manager go on when its window closes.
 
   cell install <address>       adds an app from a Git repository, and runs it
   cell update [app]            gets new versions of the apps that came from Git
-  cell get <app or folder>     gets the programs that an app needs on this computer, such as a
-                               server, once you agree to how
+  cell get <app or folder>     gets the npm packages and the programs that an app needs on this
+                               computer, once you agree to how
   cell secret <app>            lists the passwords and keys that an app asks for
   cell secret <app> <name>     sets one. It asks for the value without showing it, or reads
                                it from another program: cell secret notes KEY < key.txt
@@ -69,6 +69,7 @@ With no window, for a container or a machine without a screen:
                       it's in the middle of something
   --yes               with install, update and get, or an app that runs with no window: go ahead
                       without asking
+  --scripts           with get: also runs the install scripts that npm packages come with
   --delete            with secret: deletes it
   --region <name>     with backup: where an S3 bucket is, such as eu-west-1
   --endpoint <url>    with backup: the address of another server that speaks S3
@@ -168,7 +169,7 @@ function installed() {
 const flag = { type: "boolean" }, text = { type: "string" };
 let args;
 try {
-  args = parseArgs({ allowPositionals: true, options: { standalone: flag, headless: flag, yes: flag, now: flag, delete: flag, no: flag, port: text, listen: text, data: text, name: text, to: text, endpoint: text, region: text, every: text, days: text, help: { ...flag, short: "h" }, version: { ...flag, short: "v" } } });
+  args = parseArgs({ allowPositionals: true, options: { standalone: flag, headless: flag, yes: flag, now: flag, scripts: flag, delete: flag, no: flag, port: text, listen: text, data: text, name: text, to: text, endpoint: text, region: text, every: text, days: text, help: { ...flag, short: "h" }, version: { ...flag, short: "v" } } });
 } catch (e) { stop(`${e.message}\n\n${HELP}`); }
 const { values, positionals } = args;
 if (values.help) { console.log(HELP); process.exit(0); }
@@ -196,13 +197,14 @@ const about = ["to", "endpoint", "region", "every", "days"].filter((o) => values
 if (about.length && command !== "backup") stop(`--${about[0]} goes with cell backup.`);
 if (values.yes && !git && !["get", "start"].includes(command) && !(values.headless && positionals.length)) stop("--yes is for cell install, update, get and start, and for an app with --headless.");
 if (values.now && !["stop", "restart", "update", "restore"].includes(command)) stop("--now is for cell stop, restart, update and restore.");
+if (values.scripts && command !== "get") stop("--scripts is for cell get.");
 if (values.delete && (command !== "secret" || positionals.length !== 2)) stop("--delete is for one secret: cell secret <app> <name> --delete");
 if (command && (values.standalone || values.headless)) stop(`cell ${command} is for the manager's apps. An app that runs by itself ends with its own window or command.`);
 if (values.standalone && !positionals.length) stop("Name the app to run, for example: cell examples/notes --standalone");
 
 // These name an app in Cell's list, by its id or its name, or an address.
 const named = git || ["get", "restart", "secret", "backup", "copies", "restore"].includes(command);
-const app = [...(values.now ? ["--now"] : []), ...(named ? [...positionals, ...about.flatMap((o) => [`--${o}`, values[o]]), ...(values.delete ? ["--delete"] : [])] : positionals.map(appFolder)), ...(values.yes ? ["--yes"] : [])];
+const app = [...(values.now ? ["--now"] : []), ...(named ? [...positionals, ...about.flatMap((o) => [`--${o}`, values[o]]), ...(values.delete ? ["--delete"] : [])] : positionals.map(appFolder)), ...(values.yes ? ["--yes"] : []), ...(values.scripts ? ["--scripts"] : [])];
 const screen = process.platform === "darwin" || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 const headless = values.headless || !screen;
 const [program, ...first] = command ? ["cell-core", command] : !headless ? [values.standalone ? "shell" : "Cell"] : ["cell-core", values.standalone ? "run" : "open"];

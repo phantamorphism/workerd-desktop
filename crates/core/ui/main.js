@@ -150,16 +150,26 @@ const start = async (id) => {
     await view.load();
   });
 };
-/** Asks about the programs that it can't start without, and gets them. */
+/** Asks about the packages and programs that it can't start without, and gets them. */
 async function getFirst(app) {
   let got = false;
   await ask({
-    title: `Get what ${app.name} needs?`, say: "It can't start without this.", more: market.needed(app), yes: market.runs(app) ? "Run this and start" : "Get it and start",
+    title: `Get what ${app.name} needs?`, say: running(app.id) ? "It starts again with them when they're here." : app.needs.every((n) => n.step?.old) ? "Its code wants other versions of its packages than those that are here." : "It can't start without this.", more: market.needed(app, true), yes: market.runs(app) ? "Run this and start" : running(app.id) ? "Get them" : "Get it and start",
     then: async () => { got = await git.gets(app); },
   });
   await refresh();
   renderStatus();
   return got;
+}
+/** When code was saved that an app doesn't run yet: why that is, and what someone can do about it. */
+function newer(app) {
+  const s = running(app.id) && !waiting.of(app.id) && app.stays;
+  if (!s) return null;
+  const [first, ...rest] = s.text.split("\n"), more = rest.join("\n").trim();
+  const again = () => button("Restart", () => restartAll(app.id), { "data-key": "stays/restart" });
+  return h("div", { class: "ui-notice ui-is-wait trouble", role: "status", "data-stays": s.why }, icon("warn"),
+    h("span", { class: "ui-grow" }, first, more && h("details", {}, h("summary", {}, "What's wrong"), h("pre", { class: "ui-code" }, more))),
+    s.why === "packages" ? app.needs.some((n) => n.step) && button("Get them", () => getFirst(app), { "data-key": "stays/get" }) : s.why !== "build" && again());
 }
 /** Starts an app that someone wants to see. */
 const launch = async (id) => {
@@ -496,6 +506,7 @@ const views = {
       field("Compatibility date", input("app/date", app.compatibilityDate, (a, v) => { a.compatibilityDate = v; })),
       field("Who can call it", pick("app/access", app.access ?? "windows", [["windows", "Only its own windows"], ["local", "Anything on this computer"]], (a, v) => { a.access = v; })),
       field("Port", input("app/port", app.port, (a, v) => { a.port = /^\d+$/.test(v) ? +v : v || undefined; }, { placeholder: "Any free port" }))),
+      !apps.find((a) => a.id === current).git && check("app/saves", "Start again when its code is saved", !apps.find((a) => a.id === current).by_hand, (on) => act(current, () => invoke("reload_on_save", { id: current, on })), { hint: "It keeps its data, and finishes what it's in the middle of first." }),
       app.public?.length > 0 && app.access !== "local" && h("p", { class: "hint", id: "public" }, `Open also to others who reach its address, only to read: ${app.public.join(", ")}. The app decides what they get.`)),
     ...Object.entries(app.workers).map(([n, w]) => workerSection(app, n, w)),
     button("Add worker", () => edit((a) => {
@@ -801,7 +812,7 @@ function renderHead() {
   keepFocus($("main"), () => $("bar").replaceWith(bar(art.keep("bar", app), setup
     ? [crumb(app.name, () => visit(id), { "aria-label": `Back to ${app.name}`, "data-key": "back" }), title("Settings")]
     : [title(app.name), h("div", { class: "ui-grow" }, view.strip(app, doc, does)), folders.chooseButton(app, doc, renderChosen, settle), git.updateButton(app, shop), view.out(app, doc, does)], sliders)));
-  if (!setup) return $("problem").replaceChildren(...[waiting.notice(id, when), ...connections.notices(app, apps, aboutAccounts), view.covers(app, doc) && problem(doc.notice), containers.trouble(troubles[id])].filter(Boolean));
+  if (!setup) return $("problem").replaceChildren(...[waiting.notice(id, when), newer(app), ...connections.notices(app, apps, aboutAccounts), view.covers(app, doc) && problem(doc.notice), containers.trouble(troubles[id])].filter(Boolean));
   const head = $("head");
   keepFocus(head, () => head.replaceChildren(...[
     h("div", { class: "top" }, h("h1", { class: "ui-head" }, app.name), h("div", { class: "ui-row" },
@@ -813,6 +824,7 @@ function renderHead() {
       button("Remove", () => removeDialog(app, () => visit(apps[0]?.id ?? null)), { class: "ui-plain", "data-key": "remove" }))),
     h("p", { class: "where" }, dot(app), h("span", {}, s.state === "running" ? `Running on port ${s.port}` : LABEL[s.state]), h("code", { class: "ui-mono", title: app.dir }, app.git ? `${app.at} · ${git.shortly(app.git.address)}` : app.dir)),
     waiting.notice(id, when),
+    newer(app),
     ...connections.notices(app, apps, aboutAccounts),
     staying(id) && h("div", { class: "ui-row" }, h("span", { class: "ui-soft" }, staying(id).says), button("Stop that too", staying(id).end, { "data-key": "stop-kept" })),
     problem(wrong(app, doc)),
@@ -923,7 +935,7 @@ function installDialog(x) {
   ask({
     title: own ? `Add ${x.name}?` : `Install ${x.name}${app ? ` in ${app.name}` : x.kinds.length ? " in Cell" : ""}?`,
     say: waits ? "It asks for secrets, so it doesn't start yet. Fill them in, then press Start." : app || !x.extends ? null : `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.`,
-    more: [market.reach(x, app), comes.draw()],
+    more: [market.reach(x, app, true), comes.draw()],
     yes: market.runs(x) ? `Run this and ${own ? "add" : "install"}` : waits ? "Add" : own ? "Add and start" : "Install",
     then: async () => {
       if (own) {
@@ -969,10 +981,18 @@ async function removeDialog(app, then) {
 
 // --- What the running apps say ---
 
+/** Someone may have edited the file elsewhere. */
+async function reread() {
+  const id = current, doc = open.get(id);
+  if (!doc || dirty(doc) || document.activeElement?.matches("input, textarea, select, .choices *")) return;
+  if ((await invoke("read", { id }).catch(() => doc.base)) !== doc.base) { await load(id); render(); }
+}
 await listen("status", async ({ payload: [id, s] }) => {
   const app = apps.find((a) => a.id === id);
   if (!app) return;
   app.status = s;
+  // It may have started again because its file was saved.
+  if (id === current && s.state === "running" && setup) await reread();
   if (id !== current || tab !== "storage") {
     renderStatus();
     return id === current && ({ workers: renderGoing, queues: renderInside, services: renderInside, containers: renderLive })[tab]?.();
@@ -1066,12 +1086,7 @@ setInterval(async () => { if (setup && !page && tab === "internet" && !held) { a
 setInterval(() => { if (setup && !page && tab === "containers" && !held) renderLive(); }, 2000);
 // How far a backup is.
 setInterval(() => { if (setup && !page && tab === "backups" && backups.busy(current)) backups.look(current, renderBackups); }, 1500);
-// Someone may have edited the file elsewhere.
-window.addEventListener("focus", async () => {
-  const id = current, doc = open.get(id);
-  if (!doc || dirty(doc) || document.activeElement?.matches("input, textarea, select, .choices *")) return;
-  if ((await invoke("read", { id }).catch(() => doc.base)) !== doc.base) { await load(id); render(); }
-});
+window.addEventListener("focus", reread);
 
 hello = await invoke("hello");
 if (hello.name) document.title = `${hello.name} · Cell`;

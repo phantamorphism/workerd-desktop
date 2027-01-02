@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::connections;
 use crate::cron::Cron;
 pub use crate::reach::{Address, Kept, Network, Secret};
+use crate::packages;
 use crate::sites::Site;
 use crate::versions::Version;
 
@@ -39,8 +40,8 @@ pub struct App {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     /// What makes the app ready to run after it's fetched from Git, such as `npm ci`. Each line is run by `sh` in the
-    /// app's folder, once whoever installs it agrees. Without this, that's `npm ci` if there is a package-lock.json
-    /// beside app.json, and nothing otherwise.
+    /// app's folder, once whoever installs it agrees. Without this, Cell has npm get the packages that the workers
+    /// import, which runs no script of theirs. Only where scripts or programs of the app may need more, it's `npm ci`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<Vec<String>>,
     /// The worker that answers the app's windows. Not needed when there is only one.
@@ -994,7 +995,7 @@ impl App {
 
     /// What to run in `dir`, the app's folder, after it was fetched from Git.
     pub fn build_steps(&self, dir: &Path) -> Vec<String> {
-        let usual = || if dir.join("package-lock.json").is_file() { vec!["npm ci".to_owned()] } else { Vec::new() };
+        let usual = || if dir.join("package-lock.json").is_file() && !packages::quiet(self, dir) { vec!["npm ci".to_owned()] } else { Vec::new() };
         self.build.clone().unwrap_or_else(usual)
     }
 

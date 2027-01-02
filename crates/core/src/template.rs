@@ -37,6 +37,9 @@ export default {
 };
 "#;
 
+/// With this there, `npm install <package>` adds one to the app, and not to some project above its folder.
+const PACKAGES: &str = "{\n  \"private\": true,\n  \"type\": \"module\",\n  \"dependencies\": {}\n}\n";
+
 /// Writes a new app into a new folder in `parent`, and gives back the folder.
 pub fn write(parent: &Path, name: &str) -> Result<PathBuf, String> {
     let name = name.trim();
@@ -71,6 +74,7 @@ pub fn write(parent: &Path, name: &str) -> Result<PathBuf, String> {
         name = serde_json::to_string(name).map_err(|e| e.to_string())?
     );
     fs::write(dir.join("app.json"), config).map_err(io)?;
+    fs::write(dir.join("package.json"), PACKAGES).map_err(io)?;
     fs::write(dir.join("src/web.js"), WORKER).map_err(io)?;
     Ok(dir)
 }

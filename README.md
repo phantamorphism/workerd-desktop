@@ -19,7 +19,7 @@ cell stop                             # stops all of it. With --now it waits for
 cell install someone/app              # adds an app from a Git repository, and runs it
 cell update                           # new versions of the apps that came from Git
 cell restart notes                    # runs its new code, and that of its extensions
-cell get notes                        # the programs that an app needs here, such as a server
+cell get notes                        # what an app needs here, such as its npm packages or a server
 cell secret notes AUTHOR              # sets a password or key that an app asks for
 cell connect github                   # links your account there, for the apps that you let use it
 cell backup --to <folder>             # keeps copies of the apps' data there
@@ -167,6 +167,7 @@ cell share notes notes.example.com
   that the app runs.
 - **The plus** adds an app: from the marketplace, from a folder, from Git, or a new one. One from a folder first says what it can
   reach, and then starts. If it asks for secrets, it starts when you press **Start**.
+- **Save an app's code** and it starts again with that, if it came from a folder. See [While you work on it](#while-you-work-on-it).
 - **An app's own settings** are behind the sliders at the top right: its workers, windows, secrets,
   storage and logs, and Restart, Stop and Remove.
 - **How an app shows in Cell** is under **Display** there: its name, its icon and a group in the sidebar. Cell keeps
@@ -191,8 +192,8 @@ it can reach before it's in.
   folder on your computer, and shows every app in it or in a folder right inside it.
   It also takes the address of a Git repository with a list of others, as
   [docs/git.md](docs/git.md#a-marketplace) describes, and each app in that is installed from its own repository.
-- **An app from a folder runs from there,** so keep the folder. A change there counts from the
-  app's next start, so there is nothing to update.
+- **An app from a folder runs from there,** so keep the folder. When you save a change there, the
+  app starts again with it, so there is nothing to update.
 - **An extension brings its app along** when that isn't installed yet and a source has it.
 - **`description` and `icon`** in an `app.json` are what the marketplace shows, and the sidebar has the icon
   too. Without one, an app gets its first letter.
@@ -203,8 +204,8 @@ it can reach before it's in.
 name by its address. A private one works with the sign-in that Git on this computer has already, and Cell keeps none of it.
 Where Git has none, [your account at GitHub](#your-accounts) does.
 
-- **Nothing of it runs until you say so.** Cell shows first what the app can reach and which commands get it ready, such
-  as `npm ci`. Those run as you, outside of the sandbox.
+- **Nothing of it runs until you say so.** Cell shows first what the app can reach, which npm packages it gets and which
+  commands get it ready. Those run as you, outside of the sandbox.
 - **New versions** are looked for once a day, unless Settings says not to, and show as a button: in the marketplace and
   on top of the app. The new version is made ready while the old one runs. If it can reach more, that needs another yes.
 - **If a new version doesn't start,** the old one comes back, with its data as it was.
@@ -235,7 +236,7 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
 }
 ```
 
-- **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so npm packages and
+- **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so [npm packages](#npm-packages) and
   `import page from "./page.html"` work. Packages get Node's modules, as `events` or as `node:events`, with the flag
   `nodejs_compat` or a `compatibilityDate` from 2026-08-04 on. If another tool has made one file of it already, such as
   `wrangler deploy --dry-run --outdir dist`, `"bundled": true` runs that as it is. `objects` lists the Durable Object classes a worker exports, which can have
@@ -266,6 +267,43 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
 - **`schedules`:** when to call a worker's `scheduled()`. See [On a schedule](#on-a-schedule).
 
 `app.schema.json` describes every field. Point `$schema` at it for completion in an editor.
+
+## npm packages
+
+List a package in a `package.json` beside `app.json`, as in any project, and import it:
+
+```sh
+npm install hono
+```
+
+```ts
+import { Hono } from "hono";
+```
+
+There's no bundler to set up. `npm run cloudflare` puts the same packages in what goes to Cloudflare.
+
+- **Whoever gets the app** needs no command. Cell sees which packages are listed, imported and not there, and its dialog
+  shows them before it gets them. In a terminal that's `cell get <app>`.
+- **npm gets them,** so Node has to be on the computer. With a `package-lock.json`, everyone has the same versions.
+- **Install scripts don't run.** Some packages come with one, which could do anything that you can. The dialog names
+  those packages and has a box to let theirs run too, and so does `cell get <app> --scripts`. Few that work in a worker need it.
+- **With a `build` in `app.json`,** the app sees to its packages there, and Cell leaves that alone.
+- **pnpm, Yarn, Bun and workspaces** work once you've run their own install. Cell doesn't run those, nor npm where the
+  project's `.npmrc` could have it run another program. It says what to run instead.
+- **Not every package works.** One that needs a native program or a `.wasm` file doesn't, and one made for Node may need
+  the flag `nodejs_compat`.
+
+## While you work on it
+
+An app from a folder starts again by itself when you save its code, its `app.json` or its packages. Its data stays, and its
+pages load again. Anything else in the folder doesn't count, and a save that changes nothing in the workers does nothing.
+
+- **With a mistake in the code,** the app goes on as it was. Cell shows the mistake above it until the next save.
+- **One that's [busy](#an-app-thats-in-the-middle-of-something)** gets to finish first, and so does a job.
+- **If the new code can reach or run more,** or wants other packages, it waits for your click.
+- **To turn it off,** see **Start again when its code is saved** in the app's settings, under **Workers**.
+
+This is for apps in the manager, also without a window. One that runs by itself, and one from Git, start again when you say so.
 
 ## What an app may reach
 
