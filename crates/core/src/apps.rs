@@ -38,6 +38,9 @@ pub struct Entry {
     /// Addresses in the house that someone gave it in place of those in its app.json.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub moved: BTreeMap<String, String>,
+    /// Whether someone let it use the microphone. Until someone says so, it asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microphone: Option<bool>,
     /// How someone wants it to show here.
     #[serde(default, skip_serializing_if = "Display::is_usual", deserialize_with = "Display::known")]
     pub display: Display,
@@ -114,6 +117,11 @@ impl Registry {
         self.entries.lock().unwrap().iter().find(|e| e.id == id)?.picked.get(name).cloned()
     }
 
+    /// Whether someone let an app use the microphone.
+    pub fn microphone(&self, id: &str) -> Option<bool> {
+        self.entries.lock().unwrap().iter().find(|e| e.id == id)?.microphone
+    }
+
     pub fn edit(&self, id: &str, f: impl Fn(&mut Entry)) -> Answer<()> {
         self.change(|all| {
             all.iter_mut().filter(|e| e.id == id).for_each(f);
@@ -155,7 +163,7 @@ impl Registry {
                     format!("{} has the same id, {}. Two apps with one id would share their data.", same.dir.display(), app.id)
                 });
             }
-            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), picked: BTreeMap::new(), silent: BTreeSet::new(), moved: BTreeMap::new(), display: Display::default(), git, others: Map::new() });
+            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), picked: BTreeMap::new(), silent: BTreeSet::new(), moved: BTreeMap::new(), microphone: None, display: Display::default(), git, others: Map::new() });
             Ok(app.id)
         })
     }

@@ -219,7 +219,7 @@ fn come_in(s: &Stream, core: &Arc<Core>, id: &str) -> io::Result<()> {
     // The pass may have ended since it was looked at.
     let good = core.outside.kept.lock().unwrap().apps.get(id).is_some_and(|a| a.on && a.passes.iter().any(|p| p.id == caller.pass));
     let done = if good {
-        forward(&head, from, &Forward { port, path: &head.target, says: &[("host", &host), ("host-session", &session), ("cell-caller", &who)], drops: &[], upgrades: true, guards: Some(COOKIE) })
+        forward(&head, from, &Forward { port, path: &head.target, says: &[("host", &host), ("host-session", &session), ("cell-caller", &who)], drops: &[], upgrades: true, guards: Some(COOKIE), adds: Some(core.devices(id)) })
     } else {
         needs_pass(s)
     };

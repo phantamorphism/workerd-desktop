@@ -71,6 +71,12 @@ impl Apps for Core {
     fn state_dir(&self, id: &str) -> Answer<PathBuf> {
         self.ask("state_dir", json!({ "id": id }))
     }
+    fn microphone(&self, id: &str) -> Answer<Option<bool>> {
+        self.ask("microphone", json!({ "id": id }))
+    }
+    fn set_microphone(&self, id: &str, yes: bool) -> Answer<()> {
+        self.ask::<Value>("set_microphone", json!({ "id": id, "allow": yes })).map(drop)
+    }
 }
 
 /// Apps show inside this window.
@@ -98,6 +104,9 @@ impl Home for Inside {
     }
     fn returned(&self, id: &str, name: &str) {
         let _ = self.core.ask::<Value>("set_place", json!({ "id": id, "name": name, "place": null }));
+    }
+    fn asking(&self) {
+        tell(&self.handle, "microphone", ());
     }
 }
 
@@ -176,6 +185,17 @@ fn picture(id: String, name: String, windows: State<Arc<Windows>>) -> Answer<Res
 fn place_window(id: String, name: String, place: Place, windows: State<Arc<Windows>>, core: State<Core>) -> Answer<()> {
     windows.put(&id, &name, place)?;
     core.ask::<Value>("set_place", json!({ "id": id, "name": name, "place": place })).map(drop)
+}
+
+/// The apps inside this window that wait to hear whether they can use the microphone.
+#[tauri::command(async)]
+fn who_asks(windows: State<Arc<Windows>>) -> Vec<String> {
+    windows.asking()
+}
+
+#[tauri::command(async)]
+fn answer_microphone(id: String, allow: bool, windows: State<Arc<Windows>>) -> Answer<()> {
+    windows.answer_microphone(&id, allow)
 }
 
 /// Asks for a folder, or for an app by its app.json.
@@ -273,6 +293,8 @@ fn happened(handle: &AppHandle, windows: &Arc<Windows>, core: &Core, event: &str
                     windows.rename(id, &app.name);
                 }
             }
+            // And someone may have changed who can use the microphone.
+            windows.look_at_microphones();
             tell(handle, event, payload);
         }
         // Someone chose Quit, and something isn't done yet. The page says what, and this window may be out of sight.
@@ -496,7 +518,7 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            core, stop, forget, move_storage, open_window, windows, show_window, picture, place_window, pick, reveal, browse
+            core, stop, forget, move_storage, open_window, windows, show_window, picture, place_window, who_asks, answer_microphone, pick, reveal, browse
         ])
         .setup(|app| {
             if let Err(e) = setup(app.handle()) {

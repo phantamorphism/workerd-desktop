@@ -75,6 +75,8 @@ struct Page {
     path: String,
     /// Whether it opens with the app.
     opens: bool,
+    /// Whether someone let the app use the microphone.
+    microphone: bool,
 }
 
 /// Runs `$do` with these arguments, each by its name in camel case.
@@ -135,6 +137,13 @@ impl Core {
             // --- What an app may reach ---
             "let_ask" => with!(args, |id: String, what: String, on: bool| say(self.let_ask(&id, &what, on)?)),
             "move_address" => with!(args, |id: String, from: String, to: Option<String>| say(self.move_address(&id, &from, to.as_deref())?)),
+            "microphone" => with!(args, |id: String| say(registry.find(&id)?.microphone)),
+            // With no `allow`, it asks again.
+            "set_microphone" => with!(args, |id: String, allow: Option<bool>| {
+                registry.find(&id)?;
+                registry.edit(&id, |e| e.microphone = allow)?;
+                say(self.events.tell("apps", ()))
+            }),
             // --- app.json ---
             "read" => with!(args, |id: String| {
                 let file = registry.find(&id)?.dir.join(FILE);
@@ -402,13 +411,14 @@ impl Core {
         let running = self.registry.all().into_iter().filter(|e| matches!(host.status(&e.id), Status::Running { .. }));
         running
             // One that can't be read any more still has the windows that it started with.
-            .filter_map(|e| e.app().ok().or_else(|| host.app(&e.id).map(|app| (*app).clone())))
-            .map(|app| {
+            .filter_map(|e| Some((e.microphone == Some(true), e.app().ok().or_else(|| host.app(&e.id).map(|app| (*app).clone()))?)))
+            .map(|(microphone, app)| {
                 let page = |(name, w): (&String, &cell_host::config::Window)| Page {
                     name: name.clone(),
                     title: w.title.clone().unwrap_or_else(|| app.name.clone()),
                     path: w.path.clone(),
                     opens: w.open,
+                    microphone,
                 };
                 (app.id.clone(), app.windows.iter().map(page).collect())
             })

@@ -3,4 +3,9 @@
 <plist version="1.0"><dict>
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <!-- Without these two, macOS refuses the microphone before anyone is asked. -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Cell asks you about each app that wants to listen, and no other app hears anything.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Apps that you let use the microphone can have what you say written out.</string>
 </dict></plist>
