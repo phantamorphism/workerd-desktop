@@ -36,7 +36,7 @@ function signIn() {
   addEventListener("hashchange", () => location.reload());
 }
 
-let gone = false;
+let gone = false, build = null;
 function lost() {
   if (gone) return;
   gone = true;
@@ -112,12 +112,16 @@ async function watch() {
   const r = await request("events").catch(() => null);
   if (!r) return lost();
   if (r.status === 401) return signIn();
+  build ??= (await call("hello")).build;
   const lines = r.body.pipeThrough(new TextDecoderStream()).getReader();
   for (let rest = ""; ;) {
     const { value, done } = await lines.read().catch(() => ({ done: true }));
     if (done) {
       // Cell cuts off a page that can't keep up, and then that one reads everything again.
-      if (!(await request("hello", { method: "POST" }).catch(() => null))?.ok) return lost();
+      const hello = await request("hello", { method: "POST" }).then((r) => r.ok && r.json(), () => null);
+      if (!hello) return lost();
+      // Another version has another page.
+      if (hello.build !== build) return location.reload();
       watch();
       await settle();
       return tell("again");

@@ -7,12 +7,16 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::UNIX_EPOCH;
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use cell_host::KEPT;
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::serve::is_held;
+use crate::update::{repo_of, settle};
 use crate::{Answer, Event, Hello};
 
 /// The file in the data folder that says where the core answers.
@@ -61,44 +65,61 @@ impl Client {
             return Ok(running);
         }
         let folder = |p: &Path| p.parent().map(Path::to_owned).unwrap_or_default();
-        if let Some(from) = hello.program.as_deref().map(folder).filter(|f| *f != folder(program)) {
+        // What a clone built and the versions that it keeps are one Cell.
+        let home = |p: &Path| repo_of(p).unwrap_or_else(|| folder(p));
+        if let Some(from) = hello.program.as_deref().filter(|p| home(p) != home(program)).map(folder) {
             let other = format!("Cell runs already, from {}. This one is in {}.", from.display(), folder(program).display());
             if !instead(&other) {
                 return Err(format!("{other} To use this one, run `cell stop` first. To have both, give this one data of its own with --data."));
             }
         }
         // Before the one that works has to go.
-        let checked = Command::new(program).arg("check").env("CELL_DATA", data).output().map_err(|e| format!("{}: {e}", program.display()))?;
+        let mut check = Command::new(program);
+        settle(&mut check, program);
+        let checked = check.arg("check").env("CELL_DATA", data).output().map_err(|e| format!("{}: {e}", program.display()))?;
         if !checked.status.success() {
             return Err(format!("This Cell can't start, so the one that runs goes on. {}", String::from_utf8_lossy(&checked.stderr).trim()));
         }
         eprintln!("Cell has changed since its core started, so that starts again.");
         // The new one does what the old one did.
-        let mut env = HashMap::new();
-        if let Some(at) = hello.listens {
-            env.extend([("CELL_LISTEN", at.ip().to_string()), ("CELL_PORT", at.port().to_string())]);
-        }
-        if let Some(name) = hello.name {
-            env.insert("CELL_NAME", name);
-        }
-        if hello.kept {
-            env.insert("CELL_KEEP", "1".into());
-        }
+        let mut env = hello.hand_on();
         let apps = running.up()?;
-        crate::patience::during(&running, false, false, || running.ask::<Value>("quit", json!({})))?;
-        Self::start(data, program, &env, &apps).map_err(|problem| {
+        crate::patience::during(&running, false, false, || running.quit(data, false))?;
+        let started = Self::start_after(data, program, &env, &apps).map(|(core, said)| {
+            said.inspect(|said| eprintln!("{said}"));
+            core
+        });
+        started.map_err(|problem| {
             // The old one is still there only when the new one is somewhere else.
             let Some(old) = hello.program.filter(|p| build_of(p).is_ok_and(|build| build == hello.build)) else { return problem };
             env.extend([("CELL_WORKERD", hello.workerd.to_string_lossy().into_owned()), ("CELL_ESBUILD", hello.esbuild.to_string_lossy().into_owned())]);
-            match Self::start(data, &old, &env, &apps) {
+            match Self::start_after(data, &old, &env, &apps) {
                 Ok(_) => format!("{problem} The one before runs again."),
                 Err(_) => problem,
             }
         })
     }
 
+    /// Ends it, and waits until it has let go of its data. Until then no other core can start with that.
+    /// With `now` it waits for no app that's in the middle of something.
+    pub fn quit(&self, data: &Path, now: bool) -> Answer<()> {
+        let said = self.ask::<Value>("quit", json!({ "now": now }));
+        if said.as_ref().is_err_and(|e| e == KEPT) {
+            return said.map(drop);
+        }
+        // Any other error is from one that ended before it could answer, or that doesn't end at all.
+        let end = Instant::now() + Duration::from_secs(60);
+        while is_held(data) {
+            if Instant::now() > end {
+                return Err(said.err().unwrap_or_else(|| "Cell didn't stop".into()));
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
     /// The folders of the apps that run, or that are about to start again.
-    fn up(&self) -> Answer<Vec<PathBuf>> {
+    pub(crate) fn up(&self) -> Answer<Vec<PathBuf>> {
         #[derive(Deserialize)]
         struct Listed {
             dir: PathBuf,
@@ -108,10 +129,28 @@ impl Client {
         Ok(self.ask::<Vec<Listed>>("apps", json!({}))?.into_iter().filter(|app| up(&app.status)).map(|app| app.dir).collect())
     }
 
-    fn start(data: &Path, program: &Path, env: &HashMap<&str, String>, apps: &[PathBuf]) -> Answer<Self> {
+    /// Starts one in place of another, as `start` does. Its address for a browser can be someone else's by now, and then it
+    /// starts without one. That's better than none at all. Gives back what there is to say about it, too.
+    pub(crate) fn start_after(data: &Path, program: &Path, env: &HashMap<&str, String>, apps: &[PathBuf]) -> Answer<(Self, Option<String>)> {
+        let why = match Self::start(data, program, env, apps) {
+            Ok(core) => return Ok((core, None)),
+            Err(e) => e,
+        };
+        if !env.contains_key("CELL_PORT") {
+            return Err(why);
+        }
+        // Empty, and not left out, since this process may have been started with them itself.
+        let mut less = env.clone();
+        less.extend(["CELL_PORT", "CELL_LISTEN"].map(|name| (name, String::new())));
+        // The first error says more about one that can't start either way.
+        Self::start(data, program, &less, apps).map(|core| (core, Some("It couldn't keep its address for a browser. Open in a browser gives it a new one.".into()))).map_err(|_| why)
+    }
+
+    pub(crate) fn start(data: &Path, program: &Path, env: &HashMap<&str, String>, apps: &[PathBuf]) -> Answer<Self> {
         let log = fs::create_dir_all(data).and_then(|()| fs::File::create(data.join("core.log"))).map_err(|e| format!("{}: {e}", data.display()))?;
         let mut start = Command::new(program);
         start.arg("serve-apart").args(apps).envs(env).current_dir("/").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(log);
+        settle(&mut start, program);
         if std::env::var_os("CELL_DATA").is_some() {
             // It may have been named from this folder, and the core starts in another.
             start.env("CELL_DATA", data);

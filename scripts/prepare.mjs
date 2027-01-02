@@ -6,12 +6,12 @@ import { dirname, join } from "node:path";
 
 const require = createRequire(import.meta.url);
 const triple = execFileSync("rustc", ["--print", "host-tuple"]).toString().trim();
-const programs = {
+export const tools = {
   workerd: require("workerd").default,
   esbuild: join(dirname(require.resolve(`@esbuild/${process.platform}-${process.arch}/package.json`)), "bin/esbuild"),
 };
 mkdirSync("binaries", { recursive: true });
-for (const [name, from] of Object.entries(programs)) {
+for (const [name, from] of Object.entries(tools)) {
   const to = `binaries/${name}-${triple}`;
   // Copying only what changed spares Tauri a rebuild.
   const old = statSync(to, { throwIfNoEntry: false }), now = statSync(from);
