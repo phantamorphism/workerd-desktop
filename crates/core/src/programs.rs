@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cell_host::config::FILE;
 use cell_host::programs::{self, Found, Kind, Need, Step, size};
-use cell_host::{App, random_hex};
+use cell_host::{App, packages, random_hex};
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -66,6 +66,13 @@ pub fn needs(app: &App, dir: &Path) -> Vec<Needed> {
     }).collect()
 }
 
+fn and(all: &[String]) -> String {
+    match all {
+        [most @ .., last] if !most.is_empty() => format!("{} and {last}", most.join(", ")),
+        _ => all.concat(),
+    }
+}
+
 /// A step in words, for a list of what an app does here.
 pub fn words(step: &Step) -> String {
     match step {
@@ -74,6 +81,15 @@ pub fn words(step: &Step) -> String {
             format!("It needs {name}, which Cell downloads from {url} and checks. That's {}{room}", size(*bytes))
         }
         Step::Run { name, command } => format!("It needs {name}, and this installs it on your computer: {command}"),
+        Step::Packages { names, count, from, scripts, run_scripts, old, .. } => {
+            let all = count.filter(|n| *n > names.len()).map(|n| format!(", {n} packages with all that they need")).unwrap_or_default();
+            let left = match scripts.is_empty() {
+                true => "None of their install scripts run".into(),
+                false if *run_scripts => format!("The install scripts of {} run too, and can do anything that you can", and(scripts)),
+                false => format!("The install scripts of {} don't run", and(scripts)),
+            };
+            format!("It needs {}{}{all}, which npm gets from {}. {left}", if *old { "other versions of " } else { "" }, and(names), and(from))
+        }
     }
 }
 
@@ -328,23 +344,37 @@ fn run(app: &App, dir: &Path, program: &str, command: &str, folder: &Path, cance
     programs::note(folder, &app.id, Some((program, command)))
 }
 
+/// Has npm get an app's packages. Their own scripts run only if someone agreed to that too.
+fn npm(app: &App, command: &str, folder: &Path, run_scripts: bool, cancel: &Cancel, tell: Tell) -> Answer<()> {
+    tell(Heard::Line(&format!("{command}{}", if run_scripts { "" } else { " --ignore-scripts" })));
+    let path = programs::path();
+    let env: Vec<_> = packages::SETTINGS.into_iter().chain([("PATH", &*path)]).collect();
+    let nothing = programs::find("true").ok_or("there is no program `true` on this computer")?;
+    let args = command.split(' ').skip(1).map(str::to_owned).chain(packages::flags(run_scripts, &nothing));
+    let done = Errand { env: &env, ..Errand::new("npm", args, folder, INSTALL) }.run(cancel, &|line| tell(Heard::Line(line))).map_err(|e| format!("npm: {e}"))?;
+    cancel.check()?;
+    if done.ok { Ok(()) } else { Err(format!("npm couldn't get the packages of {}.\n\n{}", app.name, done.last.join("\n"))) }
+}
+
 /// Does what an app needs before it can start. `agreed` is what someone saw and said yes to, and nothing else is done.
 pub fn get(app: &App, dir: &Path, agreed: &[Step], cancel: &Cancel, tell: Tell) -> Answer<()> {
     let folder = programs::folder()?;
     for Need { kind, name, found, .. } in programs::look(app, dir)? {
         let Found::Get(step) = found else { continue };
-        if !agreed.contains(&step) {
+        let Some(step) = step.agreed(agreed) else {
             return Err(format!("How {} gets {name} isn't what was shown. Look at it again.", app.name));
-        }
+        };
         match &step {
             Step::Download { url, sha256, bytes, unpacked, file, .. } => {
                 let wanted = Wanted { name: &name, url, sha256, bytes: *bytes, unpacked: *unpacked, file: file.as_deref() };
                 download(&wanted, kind == Kind::Program, &folder, cancel, tell)?;
             }
             Step::Run { command, .. } => run(app, dir, &name, command, &folder, cancel, tell)?,
+            Step::Packages { command, folder, run_scripts, .. } => npm(app, command, folder, *run_scripts, cancel, tell)?,
         }
         match programs::look(app, dir)?.into_iter().find(|n| n.kind == kind && n.name == name) {
             Some(Need { found: Found::Here(_), .. }) => {}
+            None if kind == Kind::Packages => {}
             _ => return Err(format!("All of it went well, and there's still no {name} on this computer.")),
         }
     }
@@ -353,8 +383,9 @@ pub fn get(app: &App, dir: &Path, agreed: &[Step], cancel: &Cancel, tell: Tell) 
 
 /// Whether there's a way to all that an app says how to get. What it says nothing about, it may not need at once.
 pub fn can(app: &App, dir: &Path) -> Answer<()> {
-    match programs::look(app, dir)?.into_iter().find_map(|need| if let Found::No(why) = need.found { Some(why).filter(|_| need.sure) } else { None }) {
-        Some(why) => Err(format!("{} can't run here. {}.", app.name, plain(&why))),
+    match programs::look(app, dir)?.into_iter().find_map(|need| if let Found::No(why) = need.found { Some((need.kind, why)).filter(|_| need.sure) } else { None }) {
+        Some((Kind::Packages, why)) => Err(format!("{} needs its npm packages first. {}.", app.name, plain(&why))),
+        Some((_, why)) => Err(format!("{} can't run here. {}.", app.name, plain(&why))),
         None => Ok(()),
     }
 }

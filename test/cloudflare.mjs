@@ -135,8 +135,8 @@ try {
   const k = await dev(desk, 8921, "dev-example-desk.jsonc");
   stops.push(k.stop);
   const asks = async (path, ...args) => (await fetch(`${k.origin}/${path}`, { method: "POST", body: JSON.stringify(args) })).json();
-  const told = [await asks("NOTES/show", { title: "x" }), await asks("NOTES/remove", "x"), await asks("FILES/available"), await asks("FILES/open", {}), await asks("FILES/save", {}), await asks("MENUS/setMenu", []), await asks("MENUS/setTray", null)];
-  check("and a worker can tell, with the same calls", JSON.stringify(told) === "[false,false,false,[],null,false,false]", JSON.stringify(told));
+  const standIns = [await asks("NOTES/show", { title: "x" }), await asks("NOTES/remove", "x"), await asks("FILES/available"), await asks("FILES/open", {}), await asks("FILES/save", {}), await asks("MENUS/setMenu", []), await asks("MENUS/setTray", null)];
+  check("and a worker can tell, with the same calls", JSON.stringify(standIns) === "[false,false,false,[],null,false,false]", JSON.stringify(standIns));
 
   const n = await dev(notes, 8831, "dev-example-notes.jsonc");
   stops.push(n.stop);

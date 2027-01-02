@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::config::{Access, Added, Address, App, Assets, Binding, Bucket, Gives, Network, Protocol, Worker};
 use crate::engine::{self, Gate};
+use crate::packages;
 use crate::sites::Site;
 
 /// Where the environment carries a secret to workerd.
@@ -52,7 +53,7 @@ const NODE: &str = "assert assert/strict async_hooks buffer child_process cluste
     querystring readline readline/promises repl stream stream/consumers stream/promises stream/web string_decoder sys timers timers/promises tls \
     trace_events tty url util util/types v8 vm wasi worker_threads zlib";
 
-fn is_node(name: &str) -> bool {
+pub(crate) fn is_node(name: &str) -> bool {
     name.starts_with("node:") || NODE.split_whitespace().any(|n| n == name)
 }
 
@@ -61,10 +62,10 @@ fn is_node(name: &str) -> bool {
 const REQUIRE: &str = "import { createRequire as __cell_require } from \"node:module\"; const require = __cell_require(\"file:///\"); ";
 
 /// What's in a script, as esbuild tells it.
-struct Made {
-    exports: Vec<String>,
+pub(crate) struct Made {
+    pub(crate) exports: Vec<String>,
     /// What it still asks workerd for.
-    imports: Vec<String>,
+    pub(crate) imports: Vec<String>,
     /// Whether any of that is one of Node's modules, by `require`.
     requires_node: bool,
     /// Every file in it, from the app's folder.
@@ -87,7 +88,12 @@ impl Made {
     }
 }
 
-fn esbuild(program: &Path, dir: &Path, entry: &Path, out: &Path, more: &[String]) -> Result<Made, String> {
+/// How every worker is bundled: for workerd, with Cloudflare's own modules and Node's left to it. Packages that
+/// ask whether they're in production, as React does, are, as they are on Cloudflare.
+pub(crate) const BUNDLE: [&str; 12] = ["--bundle", "--define:process.env.NODE_ENV=\"production\"", "--conditions=workerd,worker,browser", "--main-fields=module,main", "--external:cloudflare:*", "--external:node:*",
+    "--loader:.html=text", "--loader:.txt=text", "--loader:.css=text", "--loader:.md=text", "--loader:.sql=text", "--loader:.svg=text"];
+
+pub(crate) fn esbuild(program: &Path, dir: &Path, entry: &Path, out: &Path, more: &[String]) -> Result<Made, String> {
     let meta = out.with_extension("json");
     let run = Command::new(program)
         .arg(entry)
@@ -104,10 +110,9 @@ fn esbuild(program: &Path, dir: &Path, entry: &Path, out: &Path, more: &[String]
     Made::read(&meta).ok_or_else(|| "esbuild didn't say what it made".into())
 }
 
-/// Bundles one worker with esbuild: TypeScript, npm packages, and text files as strings. Gives back
-/// the names that it exports. With `within`, every file in it has to be in that folder: what someone else wrote
+/// Bundles one worker with esbuild: TypeScript, npm packages, and text files as strings. Gives back what's in it. With `within`, every file in it has to be in that folder: what someone else wrote
 /// could name a file of yours, and carry it off in the bundle.
-pub(crate) fn bundle(program: &Path, app: &App, w: &Worker, dir: &Path, out: &Path, within: Option<&Path>) -> Result<Vec<String>, String> {
+pub(crate) fn bundle(program: &Path, app: &App, w: &Worker, dir: &Path, out: &Path, within: Option<&Path>) -> Result<Made, String> {
     let (main, entry) = (&w.main, dir.join(&w.main));
     if !entry.is_file() {
         return Err(format!("{main}: there is no such file in {}", dir.display()));
@@ -123,10 +128,9 @@ pub(crate) fn bundle(program: &Path, app: &App, w: &Worker, dir: &Path, out: &Pa
         if let Some(other) = made.imports.iter().find(|i| !is_node(i) && !i.starts_with("cloudflare:")) {
             return Err(format!("{main}: it's said to be bundled, and it still imports {other}"));
         }
-        return fs::copy(&entry, out).map(|_| made.exports).map_err(|e| format!("{}: {e}", out.display()));
+        return fs::copy(&entry, out).map(|_| made).map_err(|e| format!("{}: {e}", out.display()));
     }
-    let mut more: Vec<String> = ["--bundle", "--conditions=workerd,worker,browser", "--main-fields=module,main", "--external:cloudflare:*", "--external:node:*"].map(str::to_owned).into();
-    more.extend(["html", "txt", "css", "md", "sql", "svg"].map(|ext| format!("--loader:.{ext}=text")));
+    let mut more: Vec<String> = BUNDLE.map(str::to_owned).into();
     let has_node = app.has_node(w);
     let made = esbuild(program, dir, &entry, out, &more).or_else(|e| {
         // A package from npm with the name of one of Node's modules is found before this, and stays.
@@ -144,7 +148,7 @@ pub(crate) fn bundle(program: &Path, app: &App, w: &Worker, dir: &Path, out: &Pa
         }
         more.extend(missing.iter().map(|name| format!("--external:{name}")));
         esbuild(program, dir, &entry, out, &more)
-    })?;
+    }).map_err(|e| packages::explain(app, dir, e))?;
     // A package's file that's left out in a browser has nothing in it.
     if let Some(other) = made.inputs.iter().find(|f| !f.starts_with("(disabled):") && !inside(f)) {
         // What was made has that file in it.
@@ -156,33 +160,38 @@ pub(crate) fn bundle(program: &Path, app: &App, w: &Worker, dir: &Path, out: &Pa
         let script = fs::read_to_string(out).map_err(io)?;
         fs::write(out, format!("{REQUIRE}{script}")).map_err(io)?;
     }
-    Ok(made.exports)
+    Ok(made)
 }
 
-/// Bundles one of an app's workers, and checks that it exports its Durable Object classes.
-pub(crate) fn worker(app: &App, dir: &Path, name: &str, out: &Path, esbuild: &Path, within: Option<&Path>) -> Result<(), String> {
+/// Bundles one of an app's workers, and checks that it exports its Durable Object classes. Gives back the files of the
+/// app's own that are in it.
+pub(crate) fn worker(app: &App, dir: &Path, name: &str, out: &Path, esbuild: &Path, within: Option<&Path>) -> Result<Vec<PathBuf>, String> {
     let w = &app.workers[name];
-    let exports = bundle(esbuild, app, w, dir, out, within)?;
+    let Made { exports, inputs, .. } = bundle(esbuild, app, w, dir, out, within)?;
     match w.objects.keys().find(|class| !exports.contains(class)) {
         Some(class) => Err(format!("{}, workers.{name}.objects.{class}: {} doesn't export this class", crate::config::FILE, w.main)),
-        None => Ok(()),
+        None => Ok(inputs.iter().filter(|f| !f.starts_with("(disabled):") && !f.contains("node_modules/")).map(|f| dir.join(f)).collect()),
     }
 }
 
 /// Where a built app's config is, in the folder that `build` wrote.
 pub(crate) const CONFIG: &str = "workerd.capnp";
 
-/// Writes the workers and the workerd config into `out`, and returns the config's path.
+/// Writes the workers and the workerd config into `out`, and returns the config's path and the files that the workers
+/// are made of.
 /// `gate` is where workerd finds the container engine. Without one the workers are only tried out.
-pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path, within: Option<&Path>, gate: Option<&Gate>) -> Result<PathBuf, String> {
+pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path, within: Option<&Path>, gate: Option<&Gate>) -> Result<(PathBuf, Vec<PathBuf>), String> {
     let io = |e: std::io::Error| format!("{}: {e}", out.display());
     fs::create_dir_all(out).map_err(io)?;
     for i in app.images() {
         engine::places(&i, dir, within)?;
     }
+    let mut sources = Vec::new();
     for (name, _) in app.workers.iter().filter(|(_, w)| !w.main.is_empty()) {
-        worker(app, dir, name, &out.join(format!("{name}.js")), esbuild, within)?;
+        sources.extend(worker(app, dir, name, &out.join(format!("{name}.js")), esbuild, within)?);
     }
+    sources.sort();
+    sources.dedup();
     fs::write(out.join(".gate.js"), include_str!("gate.js")).map_err(io)?;
     fs::write(out.join(".out.js"), include_str!("out.js")).map_err(io)?;
     fs::write(out.join(".asks.js"), include_str!("../../../packages/sdk/asks.js")).map_err(io)?;
@@ -199,7 +208,7 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path, within: Option<&
     fs::write(out.join(".whole.js"), include_str!("../../../packages/sdk/whole.desktop.js")).map_err(io)?;
     let file = out.join(CONFIG);
     fs::write(&file, config(app, dir, gate)?).map_err(io)?;
-    Ok(file)
+    Ok((file, sources))
 }
 
 /// Where something that an extension adds is: `<extension>/<kind>/<name>`.

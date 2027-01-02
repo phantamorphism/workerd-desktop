@@ -52,6 +52,9 @@ test("a merge gets a version, and the same commit never gets two", () => {
   execFileSync("git", ["--git-dir", other, "tag", "v1.0.5", "main"]); const site = { UPDATES: "true", GITHUB_SERVER_URL: join(top, "site") };
   assert(versionsRun(merge(2), site)); assert.equal(tags().at(-1), "v0.2.3"); again(); git("tag", "-d", "v0.2.4");
   assert(versionsRun("true", site)); assert.equal(tags().at(-1), "v0.2.4"); assert.equal(read("package.json").follows.tool, "github:me/tool#v1.0.5");
+  // Somebody raised the number and something moved as well: `bump` still runs, for whatever else has to go along.
+  execFileSync("git", ["--git-dir", other, "tag", "v1.0.6", "main"]); again(); write("package.json", { ...read("package.json"), version: "0.3.0" }); writeFileSync(join(work, "says"), ""); commit("five");
+  assert(versionsRun("true", { ...site, BUMP: `node -p 'require("./package.json").follows.tool' > says` })); assert.equal(tags().at(-1), "v0.3.0"); assert.equal(git("show", "v0.3.0:says"), "github:me/tool#v1.0.6");
   // Anything else that stops it is one.
   writeFileSync(join(work, "file"), "4"); commit("four"); assert(!versionsRun(`git remote set-url --push origin "${join(top, "nowhere")}"`));
 });

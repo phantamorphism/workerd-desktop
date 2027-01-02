@@ -293,7 +293,17 @@ Cell in is refused and the person hears what to do; one that goes away is out of
 and no `ssh` is left when no app has a folder there, or after Cell ends, however it ends. Tested with a real server on
 the same computer.
 
-## 31. Notifications, file dialogs, menus and the tray
+## 31. npm packages, and code that was saved
+
+A worker imports an npm package that the app lists, with no bundler to set up, and an app from a folder starts again when its
+code is saved.
+
+**Works when** an app without `node_modules` says what it gets before it gets it, and no script of a package runs unless someone
+agreed to that; the same app gives the same answer on Cloudflare; an app with its own build stays as it was; and a save keeps the
+data, waits for an app that's busy, leaves the app as it was if the new code has a mistake, and gives it nothing more by itself.
+Tested on Linux, with npm 10 and 12.
+
+## 32. Notifications, file dialogs, menus and the tray
 
 An app tells someone something, asks for a file, and has menus and an icon of its own. One `pressed()` hears what someone
 presses in any of them.
@@ -301,7 +311,7 @@ presses in any of them.
 **Works when** a notification shows with no window open, and pressing it opens the app; an app gets only the file that
 someone picked, and never where it is; a menu's keys reach the app that's in front and no other; an icon brings back a window
 that was closed; what an app shows can be switched off; and the same code runs in a browser, by itself and on Cloudflare,
-where it can tell what there isn't. Done on Linux.
+where it can tell what there isn't. Done on Linux, and tried on a Mac up to its question about notifications.
 
 ## Next
 
@@ -310,7 +320,7 @@ where it can tell what there isn't. Done on Linux.
 
 ## Later
 
-- npm packages in workers (bundling), and reload on save
+- A `.wasm` file in a worker, and npm packages that come with one
 - Window events to workers, such as one that moves or closes
 - A published app that asks for its secrets, and says so when it's already open
 - Updates, storage migrations, signing and notarizing

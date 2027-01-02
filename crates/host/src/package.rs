@@ -86,7 +86,7 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
     build::build(&app, dir, &out.join(BUILD), esbuild, None, None)?;
     build::copy_assets(&app, dir, |name| out.join(BUILD).join("assets").join(name))?;
     let mut programs = BTreeMap::new();
-    for Need { kind, name, found, .. } in programs::look(&app, dir)?.into_iter().filter(|n| n.sure) {
+    for Need { kind, name, found, .. } in programs::look(&app, dir)?.into_iter().filter(|n| n.sure && n.kind != Kind::Packages) {
         let file = shipped(&app, kind, &name, found, dir, out)?;
         if kind == Kind::File {
             let to = Path::new("files").join(&name);
