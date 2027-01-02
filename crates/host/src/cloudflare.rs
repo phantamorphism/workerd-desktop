@@ -136,7 +136,7 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     if let Some((name, _)) = app.queues.iter().find(|(name, q)| q.consumer.is_none() && !app.queues.values().any(|o| o.dead_letter_queue.as_ref() == Some(name))) {
         notes.push(format!("The queue {name} has no consumer. There, messages are gone after four days."));
     }
-    if app.uses_windows() || app.says_busy() || !app.points().is_empty() || !app.jobs.is_empty() {
+    if app.uses_windows() || app.says_busy() || !app.points().is_empty() || !app.jobs.is_empty() || !app.folders.is_empty() {
         fs::write(out.join(format!("{host}.js")), include_str!("../../../packages/sdk/cloudflare.js")).map_err(io)?;
         let config = json!({
             "name": host, "main": format!("{host}.js"), "no_bundle": true, "compatibility_date": app.compatibility_date,
@@ -158,6 +158,9 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     }
     if !app.jobs.is_empty() {
         notes.push("Jobs are native programs, and those don't run there: create() and get() throw. The nearest thing is a container that a Durable Object starts, which runs here too.".into());
+    }
+    if !app.folders.is_empty() {
+        notes.push("There are no folders of anyone's computer there. info() answers null, as it does here before someone chooses one, and the other calls throw. For files there, use a bucket.".into());
     }
     if app.loads_code() {
         notes.push("Loading code there needs a paid Workers plan, and limits.cpuMs holds there, unlike here.".into());
@@ -248,6 +251,7 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
                 service(format!("{}-topics", app.id.replace('.', "-")), Some(&format!("Topic{i}")));
             }
             Binding::Job(_) => service(host.to_owned(), Some("Job")),
+            Binding::Folder(_) => service(host.to_owned(), Some("Folder")),
             Binding::Assets(_) => {}
             Binding::Loader(_) => loaders.push(json!({ "binding": key })),
             Binding::Busy(_) => service(host.to_owned(), Some("Busy")),

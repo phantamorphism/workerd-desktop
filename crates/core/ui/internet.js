@@ -1,5 +1,6 @@
 // Apps on the internet: what's shared, through which tunnel, and who has a pass.
 import { ask, button, code, facts, field, glyph, h, invoke, oneOf } from "./dom.js";
+import { shows } from "./folders.js";
 
 let now = null;
 export const load = async () => { now = await invoke("outside"); };
@@ -37,7 +38,7 @@ function shareDialog(app, { act }) {
   const cloudflare = now.way === "cloudflare";
   ask({
     title: `Share ${app.name} on the internet?`, say: "Anyone can find its address, and only who has a pass gets in. It's there while Cell runs and this computer is awake.",
-    more: [h("p", {}, reach(app, app.outside)), cloudflare && field("Its name at Cloudflare", host, "One that leads to your tunnel.")], yes: "Share",
+    more: [h("p", {}, reach(app, app.outside)), shows(app) && h("p", {}, shows(app)), cloudflare && field("Its name at Cloudflare", host, "One that leads to your tunnel.")], yes: "Share",
     then: () => act(app.id, () => change("share", { id: app.id, host: cloudflare ? host.value : null })),
   });
 }

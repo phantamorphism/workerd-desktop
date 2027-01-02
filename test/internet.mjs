@@ -1,5 +1,5 @@
 // Sharing an app by clicking, in Cell's own page. What the sharing itself lets in is in outside.mjs.
-import { cpSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:https";
 import { join } from "node:path";
 import { browse } from "./driver.mjs";
@@ -13,6 +13,9 @@ let c, p;
 try {
   cpSync("test/outside", join(temp, "app"), { recursive: true });
   cpSync("test/outside", join(temp, "silent"), { recursive: true });
+  const file = join(temp, "app/app.json"), notes = join(temp, "Notes");
+  mkdirSync(notes);
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file)), folders: { texts: { about: "What to show" } } }));
   const { outside, ...silent } = JSON.parse(readFileSync(join(temp, "silent/app.json")));
   writeFileSync(join(temp, "silent/app.json"), JSON.stringify({ ...silent, id: "dev.example.silent", name: "Silent" }));
   c = await serve(coreEnv("internet", programs), join(temp, "silent"), join(temp, "app"));
@@ -30,7 +33,17 @@ try {
   await p.picture("internet-off");
   await p.click("Share");
   check("before it's shared, it says what others can reach", await p.sees("only who has a pass gets in") && await p.sees("/echo, /page"));
+  check("and nothing of folders if it has none", !(await p.text()).includes("your folder"));
   await p.picture("internet-share");
+  await p.click("Cancel");
+  await p.click("css:[data-setup='dev.example.out']"); await p.click("Choose a folder for Out");
+  await p.fill("dialog .pick input", notes);
+  check("choosing one says nothing of the internet then", !(await p.text()).includes("It's shared on the internet"));
+  await p.click("css:dialog footer .ui-main");
+  await p.until("chosen", () => p.run(() => !document.querySelector("dialog") && !document.querySelector("[data-key=choose-folder]")));
+  await p.tab("internet"); await p.click("Share");
+  check("with one, it says that others may get to that", await p.sees(`It has your folder ${notes}. So others may get to what's in there through it.`));
+  await p.picture("internet-share-folder");
   await p.click("css:dialog button.ui-main");
   check("then it's on the internet, at its address", await p.sees("On the internet") && await p.until("up", async () => (await p.text()).includes(`https://${HOST}/`) && !!way("tailscale-443")));
   check("nobody gets in yet", await p.sees("Nobody gets in yet") && (await call("x")) === 401);
@@ -54,6 +67,9 @@ try {
   await p.click("End the pass for Claude"); await p.click("End it");
   check("a pass can be ended", await p.sees("Nobody gets in yet") && (await call(pass)) === 401);
 
+  await p.tab("folders"); await p.click("Change the folder for texts");
+  check("and choosing another folder says that it's shared", await p.sees("It's shared on the internet, so whoever has a pass may get to those files through it."));
+  await p.click("Cancel");
   await p.click("css:[data-page=settings]");
   check("the settings say what's shared, and how", await p.sees("Shared now\nOut"));
   await p.run(() => document.querySelector("[data-key='Tunnel/tailscale']").scrollIntoView({ block: "center" }));

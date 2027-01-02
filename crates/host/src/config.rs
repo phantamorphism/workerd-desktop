@@ -70,6 +70,10 @@ pub struct App {
     /// Lists of events, for any number of queues to follow.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub topics: BTreeMap<String, Topic>,
+    /// Folders of whoever uses the app that it wants to reach. Which ones those are is up to them, and the app gets
+    /// nothing until they choose. So this says what each is for, and never where it is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folders: BTreeMap<String, Folder>,
     /// A fixed port. Without one, the app gets a free port and keeps it between runs if it can.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
@@ -128,6 +132,17 @@ pub struct Job {
     /// How many days a run and its files are kept after that. 7 if left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_days: Option<u32>,
+}
+
+/// A folder that someone chooses for the app, on the computer that Cell runs on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Folder {
+    /// What the app wants it for, in a few words, such as "The pictures to show". Whoever chooses reads this.
+    pub about: String,
+    /// Whether the app also wants to change and delete what's in it. Otherwise it only reads.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub write: bool,
 }
 
 /// A queue. Its settings are Cloudflare's, and so is what they are when left out.
@@ -534,6 +549,8 @@ pub enum Binding {
     Queue(String),
     /// A topic of this app, to send to. A worker sees the same as with a queue.
     Topic(String),
+    /// One of this app's `folders`, to read and write files in.
+    Folder(String),
     /// Something else that an extension of Cell adds, to `fetch()`.
     Added(Added),
     /// A secret, by the name it is stored under.
@@ -1072,7 +1089,7 @@ impl App {
 
     /// Whether any worker, or what Cell adds to the app, calls the host.
     pub fn calls_host(&self) -> bool {
-        !self.jobs.is_empty() || !self.follows().is_empty() || self.shares().next().is_some() || self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty() || !self.added().is_empty() || !self.asks().is_empty()
+        !self.jobs.is_empty() || !self.folders.is_empty() || !self.follows().is_empty() || self.shares().next().is_some() || self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty() || !self.added().is_empty() || !self.asks().is_empty()
     }
 
     /// The workers that other apps can reach, through the host.
@@ -1389,6 +1406,14 @@ impl App {
                 return err(at(".done"), format!("there is no queue \"{q}\". Add it to \"queues\""));
             }
         }
+        for (name, f) in &self.folders {
+            if !is_name(name) {
+                return err(format!("folders.{name}"), "use letters, digits, - and _ in the name. Which folder it is, someone chooses".into());
+            }
+            if f.about.trim().is_empty() {
+                return err(format!("folders.{name}.about"), "say what the app wants it for. People choose a folder by that".into());
+            }
+        }
         for (name, t) in &self.topics {
             if !is_name(name) {
                 return err(format!("topics.{name}"), "use letters, digits, - and _ in a topic's name".into());
@@ -1565,6 +1590,9 @@ impl App {
                     return err(at, format!("the container of \"{t}\" has no \"port\" to call"));
                 }
                 Binding::Job(t) if !self.jobs.contains_key(t) => return err(at, format!("there is no job \"{t}\"")),
+                Binding::Folder(t) if !self.folders.contains_key(t) => {
+                    return err(at, format!("there is no folder \"{t}\". Add it to \"folders\", with what it's for. Which one it is, someone chooses in Cell"));
+                }
                 Binding::Queue(t) if !self.queues.contains_key(t) => {
                     return err(at, format!("there is no queue \"{t}\". Add it to \"queues\""));
                 }
@@ -1711,6 +1739,10 @@ mod tests {
             (r#"{"workers":{"web":{"schedules":[{"cron":"0 * * * *"},{"cron":"0 * * * *"}]}}}"#, "app.json, workers.web.schedules[1].cron: this worker has the same"),
             (r#"{"workers":{"web":{"bindings":{"Q":{"queue":"due"}}}}}"#, "app.json, workers.web.bindings.Q: there is no queue \"due\""),
             (r#"{"workers":{"web":{"bindings":{"J":{"job":"make"}}}}}"#, "app.json, workers.web.bindings.J: there is no job \"make\""),
+            (r#"{"workers":{"web":{"bindings":{"F":{"folder":"/Users/me/Pictures"}}}}}"#, "app.json, workers.web.bindings.F: there is no folder \"/Users/me/Pictures\""),
+            (r#"{"folders":{"../up":{"about":"x"}}}"#, "app.json, folders.../up: use letters"),
+            (r#"{"folders":{"photos":{"about":" "}}}"#, "app.json, folders.photos.about: say what"),
+            (r#"{"folders":{"photos":{"about":"x","path":"/Users/me"}}}"#, "app.json, folders.photos.path: unknown field"),
             (r#"{"services":{"db":{}}}"#, "app.json, services.db.command: name the program to start, or give it a container"),
             (r#"{"services":{"db":{"command":["x"],"container":{"image":"a:1"}}}}"#, "app.json, services.db: it's a program or a container"),
             (r#"{"services":{"db":{"env":{"A":"b"},"container":{"image":"a:1"}}}}"#, "app.json, services.db.env: what a container gets"),

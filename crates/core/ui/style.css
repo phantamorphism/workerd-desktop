@@ -61,7 +61,8 @@ section > header small { color: var(--ui-faint); font-size: var(--ui-size-small)
 
 /* ---- The settings of an app ---- */
 #head { padding-bottom: var(--ui-space-2) } .where { display: flex; align-items: center; gap: 7px; margin-top: 6px; color: var(--ui-soft) } .where code { min-width: 0; margin-inline-start: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-faint) } .where span { flex: none }
-#tabrow { position: sticky; top: 0; z-index: 1; padding-block: var(--ui-space-2); background: var(--ui-page) } #tabs { margin-inline: -9px } #tabs > [role=tablist] { flex-wrap: wrap } #tabs > [role=tablist] > button { padding-inline: 9px }
+#tabrow { position: sticky; top: 0; z-index: 1; padding-block: var(--ui-space-2); background: var(--ui-page) } /* So that all of them fit in one row at the usual width. */
+#tabs { margin-inline: -6px } #tabs > [role=tablist] { flex-wrap: wrap; gap: 1px } #tabs > [role=tablist] > button { padding-inline: 6px }
 .body { padding-top: var(--ui-space-3) } .body > section:first-child { margin-top: var(--ui-space-2) } .body > section + button { margin-top: var(--ui-space-6) }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--ui-space-4) var(--ui-space-3); align-items: end } .grid .ui-input:not(.ui-mono) { font-size: var(--ui-size-text) } .grid .ui-check { align-self: end; padding-bottom: 7px }
 .looks { display: flex; align-items: center; gap: var(--ui-space-4) } .looks ui-avatar { --ui-avatar: 72px } .looks h3 { font-size: var(--ui-size-text) } .looks small { display: block; color: var(--ui-faint) } .looks .ui-row { margin-top: var(--ui-space-2) }
@@ -98,6 +99,7 @@ section > header small { color: var(--ui-faint); font-size: var(--ui-size-small)
 .split { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--ui-space-2) var(--ui-space-6); padding-top: var(--ui-space-5); margin-top: var(--ui-space-5); border-top: 1px solid var(--ui-line) } .top + .split { border: 0; margin-top: var(--ui-space-2) }
 .split > header { align-items: start; margin: 0 } .split small { display: block; margin-top: 2px } .split ui-field { max-width: 280px } .split .ui-check small { margin-top: 0 }
 .place { display: flex; flex-wrap: wrap; align-items: center; padding: var(--ui-space-3) var(--ui-space-3) var(--ui-space-3) var(--ui-space-4) } .place > .ui-grow { flex: 1 1 220px; overflow-wrap: anywhere } .place small { color: var(--ui-faint) }
+.chosen { display: grid; gap: var(--ui-space-3) } .place small { display: block }
 @media (max-width: 860px) { .split { grid-template-columns: minmax(0, 1fr) } }
 
 /* ---- The marketplace ---- */
