@@ -458,8 +458,9 @@ fn share(app: &str, at: Option<&str>) -> Answer<()> {
     shared(&core)?;
     println!("Whoever calls needs a pass: cell pass {app} <who>");
     let apps: Vec<Value> = core.ask("apps", json!({}))?;
-    for account in apps.iter().find(|a| a["id"] == *id).and_then(|a| a["connections"].as_object()).into_iter().flatten().filter(|(_, on)| **on == true).map(|(service, _)| service) {
-        println!("It can use your account at {account}, so whoever has a pass can have it do things there.");
+    let allowed = apps.iter().find(|a| a["id"] == *id).and_then(|a| a["connections"].as_object());
+    for service in cell_host::connections::ALL.into_iter().filter(|s| allowed.is_some_and(|all| all.get(*s).is_some_and(|on| on == true))).filter_map(cell_host::connections::service) {
+        println!("It can use what you linked at {}, so whoever has a pass can have it do things there.", service.name);
     }
     Ok(())
 }
