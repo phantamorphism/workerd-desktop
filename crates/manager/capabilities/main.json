@@ -6,6 +6,6 @@
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "allow-core", "allow-stop", "allow-forget", "allow-move-storage", "allow-open-window", "allow-windows", "allow-show-window", "allow-picture", "allow-place-window", "allow-pick", "allow-reveal", "allow-browse", "allow-visit"
+    "allow-core", "allow-stop", "allow-forget", "allow-move-storage", "allow-open-window", "allow-windows", "allow-show-window", "allow-picture", "allow-place-window", "allow-who-asks", "allow-answer-microphone", "allow-pick", "allow-reveal", "allow-browse", "allow-visit"
   ]
 }

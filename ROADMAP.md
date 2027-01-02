@@ -303,7 +303,15 @@ agreed to that; the same app gives the same answer on Cloudflare; an app with it
 data, waits for an app that's busy, leaves the app as it was if the new code has a mistake, and gives it nothing more by itself.
 Tested on Linux, with npm 10 and 12.
 
-## 32. Connections
+## 32. The microphone
+
+An app's page asks for the microphone as in any browser, and Cell asks whoever sits there, by the app's name.
+
+**Works when** an app that nobody allowed hears nothing, and neither does another app, an extension or another site's page in a
+frame; the answer is kept and can be changed beside what else the app reaches, which ends what was listening; the camera stays shut;
+and in a browser it's off until someone allows it there. Tested on Linux, in Chrome and, with make-believe devices, on a Mac.
+
+## 33. Connections
 
 Someone links their account at GitHub or Cloudflare once, and lets the apps that ask use it.
 
