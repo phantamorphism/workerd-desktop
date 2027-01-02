@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { temp } from "./lib.mjs";
 
-const put = (dir, files) => { for (const [file, text] of Object.entries(files)) { const at = join(dir, file); mkdirSync(dirname(at), { recursive: true }); writeFileSync(at, typeof text === "string" ? text : JSON.stringify(text, null, 2)); } };
+const put = (dir, files) => { for (const [file, text] of Object.entries(files)) { const at = join(dir, file); mkdirSync(dirname(at), { recursive: true }); writeFileSync(at, typeof text === "string" || Buffer.isBuffer(text) ? text : JSON.stringify(text, null, 2)); } };
 
 /** `env` has npm use it, with a cache of its own. */
 export async function registry() {

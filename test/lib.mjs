@@ -172,6 +172,19 @@ export function nodeApp(name, change = () => {}) {
 }
 export const nodeSays = ["kept", "a/b", [0, true, "{ a: [ 1 ] }", "function", "none"], "from npm", "function"];
 
+/** A module in WebAssembly with one function, `go`, that adds two numbers or takes one from the other. */
+export const wasm = (op) => Buffer.from(`0061736d0100000001070160027f7f017f0302010007060102676f00000a09010700200020016${{ add: "a", sub: "b" }[op]}0b`, "hex");
+/** An app with two workers, and a package for each that comes with a `.wasm` file of the same name. */
+export const wasmApp = () => nodeApp("wasm", (a, put) => {
+  const answers = (more) => `export default { async fetch(req, env) { const { exports } = new WebAssembly.Instance(it); return Response.json([exports.go(7, 2)${more}]); } };`;
+  a.entry = "web";
+  a.workers = { web: { main: "web.js", bindings: { MINUS: { worker: "minus" } } }, minus: { main: "minus.js" } };
+  put("web.js", `import it from "plus/it.wasm";\nimport same from "plus/it.wasm?module";\n${answers(", same instanceof WebAssembly.Module, ...(await (await env.MINUS.fetch(req)).json())")}`);
+  put("minus.js", `import it from "minus/it.wasm";\n${answers("")}`);
+  for (const [name, op] of [["plus", "add"], ["minus", "sub"]]) { put(`node_modules/${name}/package.json`, JSON.stringify({ name })); put(`node_modules/${name}/it.wasm`, wasm(op)); }
+});
+export const wasmSays = [9, true, 5];
+
 /** A host with no windows, driven over its stdin. */
 export async function host(state = join(temp, "state"), env = {}) {
   const p = spawn("target/debug/examples/drive", [workerd, esbuild, state], { stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ...env } });

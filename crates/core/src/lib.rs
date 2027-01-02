@@ -187,6 +187,8 @@ pub struct Core {
     access: Access,
     backups: Backups,
     saves: Saves,
+    /// Held from the stop to the start of an app that starts again, so that a save and a click don't both do that.
+    restarts: Mutex<()>,
     outside: Outside,
     kept: AtomicBool,
     login: Login,
@@ -235,6 +237,7 @@ impl Core {
             listens: Mutex::default(),
             unseen: Mutex::default(),
             saves: Saves::default(),
+            restarts: Mutex::default(),
             closed: false.into(),
             updates: Updates::of(&data),
             program: std::env::current_exe().ok(),
@@ -375,6 +378,7 @@ impl Core {
         }
         let all: Vec<_> = with.iter().chain([&entry]).cloned().collect();
         let _ready = self.settle(&all, StopsFor::Restart)?;
+        let _alone = self.restarts.lock().unwrap();
         self.stop_all(&all);
         let app = self.run(&entry);
         for extension in with {
@@ -405,7 +409,8 @@ impl Core {
         let entry = self.listed(dir)?;
         self.events.tell("given", &entry.id);
         if !self.is_up(&entry.id) {
-            self.run(&entry)?;
+            // One that ran when Cell last ended is being started already.
+            self.run(&entry).or_else(|e| if self.is_up(&entry.id) { Ok(()) } else { Err(e) })?;
         }
         Ok(Some(entry.id))
     }
