@@ -37,6 +37,14 @@ Apps in the manager go on when its window closes.
   cell copies <app>            lists an app's backups
   cell restore <app> <backup>  puts its data back to how it was then
 
+Your accounts, for the apps that you let use them:
+
+  cell connect                 says which are linked, and which apps ask for them
+  cell connect github          links one: github or cloudflare. A token comes from another program:
+                               cell connect cloudflare < token.txt
+  cell disconnect github       takes it away from every app, and forgets it
+  cell allow <app> github      lets an app use it. With --no it can't any more
+
 On the internet, for whoever has a pass:
 
   cell share <app>             puts an app on the internet, through Tailscale
@@ -160,7 +168,7 @@ function installed() {
 const flag = { type: "boolean" }, text = { type: "string" };
 let args;
 try {
-  args = parseArgs({ allowPositionals: true, options: { standalone: flag, headless: flag, yes: flag, now: flag, delete: flag, port: text, listen: text, data: text, name: text, to: text, endpoint: text, region: text, every: text, days: text, help: { ...flag, short: "h" }, version: { ...flag, short: "v" } } });
+  args = parseArgs({ allowPositionals: true, options: { standalone: flag, headless: flag, yes: flag, now: flag, delete: flag, no: flag, port: text, listen: text, data: text, name: text, to: text, endpoint: text, region: text, every: text, days: text, help: { ...flag, short: "h" }, version: { ...flag, short: "v" } } });
 } catch (e) { stop(`${e.message}\n\n${HELP}`); }
 const { values, positionals } = args;
 if (values.help) { console.log(HELP); process.exit(0); }
@@ -169,11 +177,13 @@ if (values.port && !/^\d{1,5}$/.test(values.port)) stop("--port: give a number, 
 for (const [option, variable] of [["port", "CELL_PORT"], ["listen", "CELL_LISTEN"], ["name", "CELL_NAME"]]) if (values[option]) process.env[variable] = values[option];
 if (values.data) process.env.CELL_DATA = resolve(values.data);
 
-// What's on the internet has commands of its own. They name an app in Cell's list.
-if (["share", "unshare", "pass", "end-pass", "tunnel"].includes(positionals[0])) {
+if (values.no && positionals[0] !== "allow") stop("--no goes with cell allow <app> <service>.");
+
+// What's on the internet has commands of its own, and so do accounts. They name an app in Cell's list.
+if (["connect", "disconnect", "allow", "share", "unshare", "pass", "end-pass", "tunnel"].includes(positionals[0])) {
   if (positionals.length > 4) stop("That's more than it takes. `cell --help` shows how.");
   if (values.standalone || values.headless) stop(`cell ${positionals[0]} is for the manager's apps.`);
-  const { bin, env } = programs("nothing"), { status, error } = spawnSync(join(bin, "cell-core"), positionals, { stdio: "inherit", env: { ...process.env, ...env } });
+  const { bin, env } = programs("nothing"), { status, error } = spawnSync(join(bin, "cell-core"), [...positionals, ...(values.no ? ["--no"] : [])], { stdio: "inherit", env: { ...process.env, ...env } });
   if (error) stop(error.message, 1);
   process.exit(status ?? 1);
 }

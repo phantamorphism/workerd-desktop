@@ -1,23 +1,13 @@
 // What an app may reach: a list of sites, a secret that only one site gets, another app, and one address in the house.
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as tcp } from "node:net";
 import { join } from "node:path";
 import { browse } from "./driver.mjs";
-import { cell, check, finish, temp, until, workerd } from "./lib.mjs";
+import { cell, check, finish, house, temp, until } from "./lib.mjs";
 
-// No site on the internet is needed: these stand in for them. What "internet" means is changed in the config that workerd
-// gets, and nowhere else, so that they can be on this computer.
-const around = join(temp, "workerd");
-writeFileSync(around, `#!/bin/sh
-for a; do
-  case "$a" in */workerd.capnp) to="\${a%workerd.capnp}test.capnp"; /usr/bin/env sed 's/"internet", network = (allow = \\["public"/&, "private"/' "$a" > "$to"; a=$to;; esac
-  set -- "$@" "$a"; shift
-done
-exec ${workerd} "$@"
-`);
-chmodSync(around, 0o755);
+const around = house();
 
 let raw = 0;
 const got = [], open = (q, s) => s.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${createHash("sha1").update(`${q.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64")}\r\n\r\n\x81\x05hello`, "latin1");

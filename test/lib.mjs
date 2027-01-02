@@ -1,5 +1,5 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -83,6 +83,21 @@ export function cell(name, more) {
     copies: async (id) => (await it.ask("backups", { id })).copies,
   };
   return it;
+}
+
+/** A workerd for which the internet is this computer, so that servers here can stand in for sites. That's changed in the
+ * config that workerd gets, and nowhere else. */
+export function house() {
+  const around = join(temp, "workerd");
+  writeFileSync(around, `#!/bin/sh
+for a; do
+  case "$a" in */workerd.capnp) to="\${a%workerd.capnp}test.capnp"; /usr/bin/env sed 's/"internet", network = (allow = \\["public"/&, "private"/' "$a" > "$to"; a=$to;; esac
+  set -- "$@" "$a"; shift
+done
+exec ${workerd} "$@"
+`);
+  chmodSync(around, 0o755);
+  return around;
 }
 
 /** What test/bucket says about its buckets, and whether that's what R2 does. */

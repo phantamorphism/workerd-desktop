@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::connections;
 use crate::cron::Cron;
 pub use crate::reach::{Address, Kept, Network, Secret};
 use crate::sites::Site;
@@ -537,6 +538,9 @@ pub enum Binding {
     Added(Added),
     /// A secret, by the name it is stored under.
     Secret(Secret),
+    /// An account that someone linked with Cell, `github` or `cloudflare`, once they let this app use it. The worker gets
+    /// something that stands in for the key, and Cell puts the key in its place on the way to that service.
+    Connection(String),
     /// What another app offers to every app: its id and the offer's name, like `dev.example.news/content`.
     App(String),
     /// One address on this computer or its network, like `http://localhost:8080`, to `fetch()`.
@@ -1071,7 +1075,7 @@ impl App {
 
     /// Whether any worker, or what Cell adds to the app, calls the host.
     pub fn calls_host(&self) -> bool {
-        !self.jobs.is_empty() || !self.follows().is_empty() || self.shares().next().is_some() || self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty() || !self.added().is_empty() || !self.asks().is_empty()
+        !self.jobs.is_empty() || !self.follows().is_empty() || self.shares().next().is_some() || self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty() || !self.added().is_empty() || !self.asks().is_empty() || !self.connections().is_empty()
     }
 
     /// The workers that other apps can reach, through the host.
@@ -1147,6 +1151,14 @@ impl App {
         let wide = |n: &Network| matches!(n, Network::Public | Network::All);
         let free = |but: &str| !self.windows.is_empty() || !self.commands().is_empty() || self.standing().iter().any(|(_, s)| wide(&s.network)) || self.workers.iter().any(|(name, w)| name != but && wide(&w.network));
         let mut all: Vec<_> = self.kept().into_iter().filter(|(worker, k)| k.seen && free(worker)).map(|(_, k)| k.name.as_str()).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// The services at which it wants to use someone's account.
+    pub fn connections(&self) -> Vec<&str> {
+        let mut all: Vec<_> = self.bound().filter_map(|b| if let Binding::Connection(to) = b { Some(to.as_str()) } else { None }).collect();
         all.sort_unstable();
         all.dedup();
         all
@@ -1604,6 +1616,14 @@ impl App {
                         return err(at, why);
                     }
                 }
+                Binding::Connection(to) => match connections::service(to) {
+                    Some(service) => {
+                        if let Err(why) = service.check(&w.network) {
+                            return err(at, why);
+                        }
+                    }
+                    None => return err(at, format!("Cell links accounts at {}, and not at \"{to}\". For another service use a secret, and say with \"for\" which sites get it", connections::ALL.join(" and "))),
+                },
                 Binding::App(to) => match to.split_once('/') {
                     Some((id, _)) if id == self.id => return err(at, "this is the app itself. Bind to its worker".into()),
                     Some((id, offer)) if is_id(id) && is_name(offer) => {}
@@ -1688,6 +1708,9 @@ mod tests {
             (r#"{"workers":{"web":{"network":[]}}}"#, "app.json, workers.web.network: name a site"),
             (r#"{"workers":{"web":{"network":["a.test","b.test/x"]}}}"#, "app.json, workers.web.network[1]: \"b.test/x\" isn't a site"),
             (r#"{"workers":{"web":{"network":7}}}"#, "app.json, workers.web.network: invalid type: integer `7`, expected \"public\""),
+            (r#"{"workers":{"web":{"bindings":{"G":{"connection":"example"}}}}}"#, "app.json, workers.web.bindings.G: Cell links accounts at github and cloudflare"),
+            (r#"{"workers":{"web":{"network":"none","bindings":{"G":{"connection":"github"}}}}}"#, "so it can't use GitHub"),
+            (r#"{"workers":{"web":{"network":["a.test"],"bindings":{"G":{"connection":"github"}}}}}"#, "doesn't list api.github.com"),
             (r#"{"workers":{"web":{"bindings":{"K":{"secret":{"name":"K","for":[]}}}}}}"#, "app.json, workers.web.bindings.K: say in \"for\""),
             (r#"{"workers":{"web":{"bindings":{"K":{"secret":{"name":"K","for":["http://a.test"]}}}}}}"#, "anyone on the way can read"),
             (r#"{"workers":{"web":{"network":"none","bindings":{"K":{"secret":{"name":"K","for":["a.test"]}}}}}}"#, "this worker reaches no site"),

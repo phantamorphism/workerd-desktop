@@ -20,9 +20,13 @@
 //!   cell-core unshare <app>
 //!   cell-core pass <app> [who [days]]                    makes a pass, or lists them
 //!   cell-core end-pass <app> <who>
+//!   cell-core connect [service]         links an account, such as the one at GitHub, or lists them and the apps that ask
+//!   cell-core disconnect <service>
+//!   cell-core allow <app> <service> [--no]   lets an app use it, or not any more
 //!
 //! The environment has the rest: CELL_DATA, CELL_PORT, CELL_LISTEN, CELL_NAME, CELL_TOKEN, CELL_SECRETS.
 
+mod connect;
 mod secret;
 
 use std::cell::RefCell;
@@ -446,6 +450,10 @@ fn share(app: &str, at: Option<&str>) -> Answer<()> {
     }
     shared(&core)?;
     println!("Whoever calls needs a pass: cell pass {app} <who>");
+    let apps: Vec<Value> = core.ask("apps", json!({}))?;
+    for account in apps.iter().find(|a| a["id"] == *id).and_then(|a| a["connections"].as_object()).into_iter().flatten().filter(|(_, on)| **on == true).map(|(service, _)| service) {
+        println!("It can use your account at {account}, so whoever has a pass can have it do things there.");
+    }
     Ok(())
 }
 
@@ -778,6 +786,13 @@ fn main() -> ExitCode {
         ("unshare", [_]) => running().and_then(|core| core.ask::<Value>("unshare", json!({ "id": named(&core, &words[0])? })).map(drop)),
         ("pass", [_] | [_, _] | [_, _, _]) => pass(&words[0], word(1), word(2)),
         ("end-pass", [_, _]) => running().and_then(|core| core.ask::<Value>("end_pass", json!({ "id": named(&core, &words[0])?, "pass": words[1] })).map(drop)),
+        ("connect", []) => connect::list(),
+        ("connect", [_]) => connect::link(&words[0]),
+        ("disconnect", [_]) => connect::unlink(&words[0]),
+        ("allow", [_, _]) => connect::allow(&words[0], &words[1], true),
+        ("allow", [_, _, _]) if words[2] == "--no" => connect::allow(&words[0], &words[1], false),
+        // It may be a token, so it isn't said again.
+        ("connect" | "disconnect", _) => Err("Give a service, such as github. A token isn't part of the command: it's asked for, or read from stdin.".into()),
         ("check", []) => data_folder().and_then(|data| cell_core::check(&data)),
         ("backup", _) => backup(&words),
         ("copies", [_]) => copies(&words[0]),

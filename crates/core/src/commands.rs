@@ -135,6 +135,16 @@ impl Core {
             // --- What an app may reach ---
             "let_ask" => with!(args, |id: String, what: String, on: bool| say(self.let_ask(&id, &what, on)?)),
             "move_address" => with!(args, |id: String, from: String, to: Option<String>| say(self.move_address(&id, &from, to.as_deref())?)),
+            // --- Accounts. Their keys never go to the page ---
+            "connections" => say(self.shown_connections()),
+            "link" => with!(args, |service: String, token: String| say(self.link(&service, &token)?)),
+            "unlink" => with!(args, |service: String| say(self.unlink(&service)?)),
+            "check_connection" => with!(args, |service: String| say(self.check_connection(&service)?)),
+            // Gives a code for someone to type on the service's own page. It tells `connections` when that's done.
+            "sign_in" => with!(args, |service: String| say(self.sign_in(&service)?)),
+            "stop_sign_in" => with!(args, |service: String| say(self.stop_sign_in(&service)?)),
+            "let_use" => with!(args, |id: String, service: String, on: bool| say(self.let_use(&id, &service, on)?)),
+            "let_git" => with!(args, |on: bool| say(self.let_git(on)?)),
             // --- app.json ---
             "read" => with!(args, |id: String| {
                 let file = registry.find(&id)?.dir.join(FILE);
