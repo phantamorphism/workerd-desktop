@@ -1,6 +1,6 @@
 {
   "name": "cell",
-  "version": "0.1.29",
+  "version": "0.1.30",
   "private": true,
   "type": "module",
   "bin": {
@@ -30,7 +30,7 @@
     "schema": "UPDATE_SCHEMA=1 cargo test -p cell-host the_schema_file_is_current"
   },
   "dependencies": {
-    "@phantamorphism/palette": "github:phantamorphism/palette#v0.2.2",
+    "@phantamorphism/palette": "github:phantamorphism/palette#v0.2.4",
     "esbuild": "0.28.2",
     "workerd": "1.20261229.1"
   },
