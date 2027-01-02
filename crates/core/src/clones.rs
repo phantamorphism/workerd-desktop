@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cell_backup::Why;
-use cell_host::config::{Access, Container, FILE, Network};
+use cell_host::config::{self, Access, Container, FILE, Network};
 use cell_host::programs::{self, Step};
 use cell_host::sites::covered;
 use cell_host::tend::{Cancel, Errand};
@@ -291,7 +291,7 @@ const LOADS: &str = "It can run code that isn't in its repository, such as a plu
 /// What `new` can do that `old` can't. Without an old one, that's all that it can do.
 fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<String> {
     let old_app = old.map(|(app, _)| app);
-    let widest = |app: &App| app.workers.values().map(|w| match w.network { Network::None => 0, Network::Public => 1, Network::All => 2 }).max().unwrap_or(0);
+    let widest = |app: &App| Network::widest(app.workers.values().map(|w| &w.network));
     let mut all = Vec::new();
     let steps: Vec<_> = { let had = old.map(|(app, dir)| app.build_steps(dir)).unwrap_or_default(); new.build_steps(new_dir).into_iter().filter(|s| !had.contains(s)).collect() };
     if !steps.is_empty() {
@@ -319,8 +319,8 @@ fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<Strin
             all.push(format!("It runs the container {}", apps::gets(name, now)));
         }
     }
-    if widest(new) > old_app.map_or(0, widest) {
-        all.push(format!("It can reach {}", if widest(new) == 2 { "the internet and your local network" } else { "the public internet" }));
+    if let Some(more) = widest(new).beyond(&old_app.map_or(Network::None, widest)) {
+        all.push(format!("It can reach {more}"));
     }
     if new.access == Access::Local && old_app.is_none_or(|o| o.access != Access::Local) {
         all.push("Anything on this computer can call it".into());
@@ -344,6 +344,32 @@ fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<Strin
             Some(had) if f.write && !had.write => all.push(format!("It asks to change and delete what's in the folder for {name}. It still only reads there, until you allow that in its settings")),
             _ => {}
         }
+    }
+    // Who gets a secret that it had already counts too.
+    for (_, k) in new.kept() {
+        let was: Vec<_> = old_app.iter().flat_map(|o| o.kept()).filter(|(_, o)| o.name == k.name).map(|(_, o)| o).collect();
+        if !had.contains(&k.name) || !was.is_empty() {
+            let sites: Vec<_> = k.sites.iter().filter(|s| !was.iter().any(|o| o.sites.contains(s))).cloned().collect();
+            if !sites.is_empty() {
+                all.push(format!("It can send {} to {}", k.name, sites.join(", ")));
+            }
+            if k.seen && !was.iter().any(|o| o.seen) {
+                all.push(format!("Its code can read {}", k.name));
+            }
+        }
+    }
+    let freed: Vec<_> = old_app.iter().flat_map(|o| o.kept()).map(|(_, k)| k.name.clone()).filter(|name| new.secrets().contains(name) && !new.kept().iter().any(|(_, k)| k.name == *name)).collect();
+    if !freed.is_empty() {
+        all.push(format!("Its code can read {}, and send it anywhere that it reaches", freed.join(", ")));
+    }
+    let asks: Vec<_> = new.asks().into_iter().filter(|a| !old_app.is_some_and(|o| o.asks().contains(a))).map(|(id, what)| format!("{id} for {what}")).collect();
+    if !asks.is_empty() {
+        all.push(format!("It can ask {}", asks.join(", ")));
+    }
+    let addresses: Vec<_> = new.addresses().into_iter().filter(|a| !old_app.is_some_and(|o| o.addresses().contains(a)))
+        .map(|a| format!("{a} on {}", if config::Address::parse(a).is_ok_and(|a| a.is_this_computer()) { "your computer" } else { "your network" })).collect();
+    if !addresses.is_empty() {
+        all.push(format!("It can reach {}", addresses.join(", ")));
     }
     if let Some(to) = &new.extends {
         let same = old_app.filter(|o| o.extends.as_ref().is_some_and(|e| e.app == to.app));
@@ -824,7 +850,7 @@ impl Core {
 
     /// How to start an app from Git.
     pub(crate) fn start_of(&self, entry: &Entry) -> Start {
-        let usual = Start { dir: entry.dir.clone(), ..Start::default() };
+        let usual = Start { dir: entry.dir.clone(), silent: entry.silent.clone(), moved: entry.moved.clone(), ..Start::default() };
         let Some(git) = &entry.git else { return usual };
         let clone = self.clones.home(&entry.id, &git.at);
         let within = App::load(&entry.dir).ok().and_then(|app| within(&app, &entry.dir, &clone));

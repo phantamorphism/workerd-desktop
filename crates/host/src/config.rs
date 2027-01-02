@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::cron::Cron;
+pub use crate::reach::{Address, Kept, Network, Secret};
 use crate::sites::Site;
 use crate::versions::Version;
 
@@ -93,9 +94,10 @@ pub struct App {
     /// The points where extensions can add something to this app.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepts: Vec<String>,
-    /// What extensions of this app can call: a name for each, and the worker that answers.
+    /// What extensions of this app can call, and other apps too if it says so: a name for each, and the worker that
+    /// answers.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub offers: BTreeMap<String, String>,
+    pub offers: BTreeMap<String, Offer>,
     /// Extensions that come with this app: folders in the app's own, each with an app.json. They're offered when the app
     /// is added, and each is still an extension of its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -257,6 +259,36 @@ pub enum Bucket {
     Own(String),
     /// One that an extension keeps, which other apps can use too.
     Added(Added),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, expecting = "expected a worker's name, or an object with worker and shared")]
+pub enum Offer {
+    /// For extensions of this app alone: the worker that answers.
+    Extensions(String),
+    Shared(Shared),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Shared {
+    /// The worker that answers.
+    pub worker: String,
+    /// Lets other apps bind to it as well, by this app's id and its name.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub shared: bool,
+}
+
+impl Offer {
+    pub fn worker(&self) -> &str {
+        match self {
+            Self::Extensions(worker) | Self::Shared(Shared { worker, .. }) => worker,
+        }
+    }
+
+    pub fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared(s) if s.shared)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -497,17 +529,6 @@ impl ImageOf<'_> {
     }
 }
 
-/// What a worker's `fetch()` may reach.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum Network {
-    #[default]
-    Public,
-    /// The public internet, this computer and the local network.
-    All,
-    None,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Binding {
@@ -532,7 +553,11 @@ pub enum Binding {
     /// Something else that an extension of Cell adds, to `fetch()`.
     Added(Added),
     /// A secret, by the name it is stored under.
-    Secret(String),
+    Secret(Secret),
+    /// What another app offers to every app: its id and the offer's name, like `dev.example.news/content`.
+    App(String),
+    /// One address on this computer or its network, like `http://localhost:8080`, to `fetch()`.
+    Local(String),
     /// What extensions add at one of this app's points.
     Extensions(String),
     /// Something that the app this one extends offers it.
@@ -836,6 +861,9 @@ impl Standing {
                 return no(&format!(".volumes.{name}"), "another volume has this folder already");
             }
         }
+        if let Network::Sites(_) = self.network {
+            return no(".network", "a list of sites doesn't hold for a container. Use \"none\", and let a worker fetch for it");
+        }
         if let Some(name) = self.env.keys().find(|n| !is_identifier(n)) {
             return no(&format!(".env.{name}"), "use letters, digits and _ in a variable's name");
         }
@@ -1060,14 +1088,14 @@ impl App {
 
     /// Whether any worker, or what Cell adds to the app, calls the host.
     pub fn calls_host(&self) -> bool {
-        !self.jobs.is_empty() || !self.folders.is_empty() || !self.follows().is_empty() || self.shares().next().is_some() || self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty() || !self.added().is_empty()
+        !self.jobs.is_empty() || !self.folders.is_empty() || !self.follows().is_empty() || self.shares().next().is_some() || self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty() || !self.added().is_empty() || !self.asks().is_empty()
     }
 
     /// The workers that other apps can reach, through the host.
     pub fn callable(&self) -> Vec<&str> {
         let added = self.extends.iter().flat_map(|e| e.adds.iter().map(|a| a.worker.as_str()));
         let kinds = self.kinds.values().filter_map(|k| k.worker.as_deref());
-        let mut all: Vec<_> = self.offers.values().map(String::as_str).chain(added).chain(kinds).collect();
+        let mut all: Vec<_> = self.offers.values().map(Offer::worker).chain(added).chain(kinds).collect();
         all.sort_unstable();
         all.dedup();
         all
@@ -1107,7 +1135,7 @@ impl App {
     /// The names of the secrets that its workers ask for.
     pub fn worker_secrets(&self) -> Vec<String> {
         let all = self.workers.values().flat_map(|w| w.bindings.values());
-        all.filter_map(|b| match b { Binding::Secret(name) => Some(name.clone()), _ => None }).collect()
+        all.filter_map(|b| match b { Binding::Secret(s) => Some(s.name().to_owned()), _ => None }).collect()
     }
 
     /// The names of every secret that a worker or a container asks for.
@@ -1123,6 +1151,54 @@ impl App {
         names.sort();
         names.dedup();
         names
+    }
+
+    /// The secrets that only some sites get, and of each who asks for it.
+    pub fn kept(&self) -> Vec<(&str, &Kept)> {
+        self.workers.iter().flat_map(|(name, w)| w.bindings.values().filter_map(move |b| if let Binding::Secret(Secret::Kept(k)) = b { Some((name.as_str(), k)) } else { None })).collect()
+    }
+
+    /// The secrets that a worker sees and could hand on to something else in this app that isn't held to their sites, as
+    /// its pages aren't.
+    pub fn loose(&self) -> Vec<&str> {
+        let wide = |n: &Network| matches!(n, Network::Public | Network::All);
+        let free = |but: &str| !self.windows.is_empty() || !self.commands().is_empty() || self.standing().iter().any(|(_, s)| wide(&s.network)) || self.workers.iter().any(|(name, w)| name != but && wide(&w.network));
+        let mut all: Vec<_> = self.kept().into_iter().filter(|(worker, k)| k.seen && free(worker)).map(|(_, k)| k.name.as_str()).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// What it asks of other apps, each as the app's id and what that one offers.
+    pub fn asks(&self) -> Vec<(&str, &str)> {
+        let mut all: Vec<_> = self.bound().filter_map(|b| if let Binding::App(to) = b { to.split_once('/') } else { None }).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// What it offers to every app.
+    pub fn open_offers(&self) -> impl Iterator<Item = &str> {
+        self.offers.iter().filter(|(_, o)| o.is_shared()).map(|(name, _)| name.as_str())
+    }
+
+    /// The single addresses in the house that it can reach.
+    pub fn addresses(&self) -> Vec<&str> {
+        let mut all: Vec<_> = self.bound().filter_map(|b| if let Binding::Local(at) = b { Some(at.as_str()) } else { None }).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// Has it use other addresses than it names. `to` says which for which.
+    pub fn move_addresses(&mut self, to: &BTreeMap<String, String>) {
+        for b in self.workers.values_mut().flat_map(|w| w.bindings.values_mut()) {
+            if let Binding::Local(at) = b
+                && let Some(new) = to.get(at.as_str()).filter(|new| Address::parse(new).is_ok())
+            {
+                *at = new.clone();
+            }
+        }
     }
 
     /// Splits an object binding into its worker and class.
@@ -1228,6 +1304,14 @@ impl App {
                 }
             }
         }
+        // A container would get the secret itself, and could send it anywhere.
+        for (name, c) in self.standing() {
+            for (key, secret) in c.env.iter().filter_map(|(key, v)| if let Setting::Secret(s) = v { Some((key, &s.secret)) } else { None }) {
+                if let Some((worker, k)) = self.kept().into_iter().find(|(_, k)| k.name == *secret) {
+                    return err(format!("services.{name}.container.env.{key}"), format!("{secret} is only for {} in {worker}, so a container can't have it", k.sites.join(", ")));
+                }
+            }
+        }
         let parts = || self.services.values().flat_map(|s| s.command.iter().chain(s.env.values())).chain(self.jobs.values().flat_map(|j| &j.command));
         for (field, ways, data) in [("programs", &self.programs, false), ("files", &self.files, true)] {
             let stands = if data { "{file:" } else { "{program:" };
@@ -1263,13 +1347,20 @@ impl App {
         if let Some(point) = self.accepts.iter().find(|p| !is_name(p)) {
             return err("accepts".into(), format!("use letters, digits, - and _ in a point's name, not \"{point}\""));
         }
-        for (name, worker) in &self.offers {
-            let at = format!("offers.{name}");
+        for (name, offer) in &self.offers {
+            let (at, worker) = (format!("offers.{name}"), offer.worker());
             if !is_name(name) {
                 return err(at, "use letters, digits, - and _ in the name".into());
             }
             if !self.workers.contains_key(worker) {
                 return err(at, format!("there is no worker \"{worker}\""));
+            }
+        }
+        // Where one worker gets a secret as it is, keeping it from another has no use.
+        for (worker, k) in self.kept() {
+            let plain = |b: &Binding| matches!(b, Binding::Secret(Secret::Plain(name)) if *name == k.name);
+            if let Some((other, _)) = self.workers.iter().find(|(_, w)| w.bindings.values().any(plain)) {
+                return err(format!("workers.{other}.bindings"), format!("{} is only for {} in {worker}. Say so here too", k.name, k.sites.join(", ")));
             }
         }
         if let Some(e) = &self.extends {
@@ -1452,8 +1543,9 @@ impl App {
             if c.grace.is_some_and(|s| s > 24 * 60 * 60) {
                 return err(format!("{at}.grace"), "give a number of seconds, at most a day".into());
             }
-            if w.network == Network::None {
-                return err(at, "\"network\": \"none\" doesn't hold for a container, so a worker can't have both".into());
+            if let Network::None | Network::Sites(_) = w.network {
+                let which = if w.network == Network::None { "\"network\": \"none\"" } else { "a list of sites in \"network\"" };
+                return err(at, format!("{which} doesn't hold for a container, so a worker can't have both"));
             }
         }
         for (i, s) in w.schedules.iter().enumerate() {
@@ -1463,6 +1555,16 @@ impl App {
             }
             if w.schedules[..i].iter().any(|other| other.cron == s.cron) {
                 return err(at, "this worker has the same one already".into());
+            }
+        }
+        if let Network::Sites(all) = &w.network {
+            if all.is_empty() {
+                return err(format!("{at}.network"), "name a site, or use \"none\"".into());
+            }
+            for (i, site) in all.iter().enumerate() {
+                if let Err(why) = Site::parse(site) {
+                    return err(format!("{at}.network[{i}]"), why);
+                }
             }
         }
         for (key, b) in &w.bindings {
@@ -1522,8 +1624,23 @@ impl App {
                 Binding::Assets(false) => return err(at, "use true, or take the binding out".into()),
                 Binding::Assets(_) if w.assets.is_none() => return err(at, "this worker has no \"assets\"".into()),
                 Binding::Windows(false) | Binding::Loader(false) | Binding::Busy(false) => return err(at, "use true, or take the binding out".into()),
-                Binding::Secret(t) if !is_identifier(t) => {
+                Binding::Secret(s) if !is_identifier(s.name()) => {
                     return err(at, "use letters, digits and _ in a secret's name".into());
+                }
+                Binding::Secret(Secret::Kept(k)) => {
+                    if let Err(why) = k.check(&w.network) {
+                        return err(at, why);
+                    }
+                }
+                Binding::App(to) => match to.split_once('/') {
+                    Some((id, _)) if id == self.id => return err(at, "this is the app itself. Bind to its worker".into()),
+                    Some((id, offer)) if is_id(id) && is_name(offer) => {}
+                    _ => return err(at, "give the other app's id and what it offers, like dev.example.news/content".into()),
+                },
+                Binding::Local(text) => {
+                    if let Err(why) = Address::parse(text) {
+                        return err(at, why);
+                    }
                 }
                 _ => {}
             }
@@ -1596,6 +1713,20 @@ mod tests {
             (r#"{"workers":{"web":{"bindings":{"N":{"worker":"api"}}}}}"#, "there is no worker \"api\""),
             (r#"{"workers":{"api":{"main":"b.js"}}}"#, "app.json, entry:"),
             (r#"{"workers":{"web":{"network":"some"}}}"#, "app.json, workers.web.network: unknown variant"),
+            (r#"{"workers":{"web":{"network":[]}}}"#, "app.json, workers.web.network: name a site"),
+            (r#"{"workers":{"web":{"network":["a.test","b.test/x"]}}}"#, "app.json, workers.web.network[1]: \"b.test/x\" isn't a site"),
+            (r#"{"workers":{"web":{"network":7}}}"#, "app.json, workers.web.network: invalid type: integer `7`, expected \"public\""),
+            (r#"{"workers":{"web":{"bindings":{"K":{"secret":{"name":"K","for":[]}}}}}}"#, "app.json, workers.web.bindings.K: say in \"for\""),
+            (r#"{"workers":{"web":{"bindings":{"K":{"secret":{"name":"K","for":["http://a.test"]}}}}}}"#, "anyone on the way can read"),
+            (r#"{"workers":{"web":{"network":"none","bindings":{"K":{"secret":{"name":"K","for":["a.test"]}}}}}}"#, "this worker reaches no site"),
+            (r#"{"workers":{"web":{"network":["b.test"],"bindings":{"K":{"secret":{"name":"K","for":["a.test"]}}}}}}"#, "doesn't list a.test"),
+            (r#"{"workers":{"web":{"bindings":{"K":{"secret":{"name":"K","for":["a.test"],"seen":true}}}}}}"#, "can only reach the sites that it's for"),
+            (r#"{"workers":{"web":{"network":["a.test","b.test"],"bindings":{"K":{"secret":{"name":"K","for":["a.test"],"seen":true}}}}}}"#, "can reach b.test, which isn't in"),
+            (r#"{"workers":{"web":{"bindings":{"K":{"secret":{"name":"K","for":["a.test"]}},"L":{"secret":"K"}}}}}"#, "app.json, workers.web.bindings: K is only for a.test in web"),
+            (r#"{"workers":{"web":{"bindings":{"A":{"app":"dev.example.a/x"}}}}}"#, "this is the app itself"),
+            (r#"{"workers":{"web":{"bindings":{"A":{"app":"dev.example.b"}}}}}"#, "give the other app's id and what it offers"),
+            (r#"{"workers":{"web":{"bindings":{"A":{"local":"http://example.com"}}}}}"#, "isn't on this computer or its network"),
+            (r#"{"offers":{"x":{"worker":"api","shared":true}}}"#, "app.json, offers.x: there is no worker \"api\""),
             (r#"{"workers":{"web":{"assets":{"directory":"../other"}}}}"#, "app.json, workers.web.assets.directory: name a folder in the app's own folder"),
             (r#"{"workers":{"web":{"bindings":{"F":{"assets":true}}}}}"#, "app.json, workers.web.bindings.F: this worker has no \"assets\""),
             (r#"{"workers":{"web":{"bindings":{"B":{"busy":false}}}}}"#, "app.json, workers.web.bindings.B: use true, or take the binding out"),
@@ -1621,6 +1752,8 @@ mod tests {
             (r#"{"services":{"db":{"container":{"image":"a:1","volumes":{"x":"/"}}}}}"#, "app.json, services.db.container.volumes.x: give the whole path"),
             (r#"{"services":{"db":{"container":{"image":"a:1","volumes":{"x":"/a/../b"}}}}}"#, "app.json, services.db.container.volumes.x: give the whole path"),
             (r#"{"services":{"db":{"container":{"image":"a:1","volumes":{"x":"/a","y":"/a/b"}}}}}"#, "app.json, services.db.container.volumes.y: another volume"),
+            (r#"{"services":{"db":{"container":{"image":"a:1","network":["a.test"]}}}}"#, "app.json, services.db.container.network: a list of sites doesn't hold for a container"),
+            (r#"{"services":{"db":{"container":{"image":"a:1","env":{"K":{"secret":"KEY"}}}}},"workers":{"web":{"bindings":{"K":{"secret":{"name":"KEY","for":["a.test"]}}}}}}"#, "app.json, services.db.container.env.K: KEY is only for a.test in web, so a container can't have it"),
             (r#"{"services":{"db":{"container":{"image":"a:1","grace":61}}}}"#, "app.json, services.db.container.grace: give a number of seconds, at most 60"),
             (r#"{"services":{"db":{"container":{"image":"a:1","privileged":true}}}}"#, "app.json, services.db.container.privileged: unknown field"),
             (r#"{"services":{"db":{"container":{"image":"a:1"}}},"workers":{"web":{"bindings":{"D":{"service":"db"}}}}}"#, "app.json, workers.web.bindings.D: the container of \"db\" has no \"port\""),
@@ -1644,6 +1777,7 @@ mod tests {
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"web.Notes"}}}}}"#, "same storage as"),
             (r#"{"workers":{"web":{"objects":{"B":{"storageKey":"../x"}}}}}"#, "in storageKey"),
             (r#"{"workers":{"web":{"objects":{"Notes":{"container":{"images":{}}}}}}}"#, "app.json, workers.web.objects.Notes.container: give it one"),
+            (r#"{"workers":{"web":{"network":["a.test"],"objects":{"Notes":{"container":{"images":{"base":{"dockerfile":"Dockerfile"}}}}}}}}"#, "a list of sites in \"network\" doesn't hold for a container"),
             (r#"{"workers":{"web":{"network":"none","objects":{"Notes":{"container":{"images":{"base":{"dockerfile":"Dockerfile"}}}}}}}}"#, "app.json, workers.web.objects.Notes.container: \"network\""),
             (r#"{"workers":{"web":{"objects":{"Notes":{"container":{"memory":1,"images":{"base":{"dockerfile":"Dockerfile"}}}}}}}}"#, "Notes.container.memory: give a number"),
             (r#"{"workers":{"web":{"objects":{"Notes":{"container":{"cpus":0,"images":{"base":{"dockerfile":"Dockerfile"}}}}}}}}"#, "Notes.container.cpus: give a number"),

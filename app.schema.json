@@ -125,10 +125,10 @@
       "type": "string"
     },
     "offers": {
-      "description": "What extensions of this app can call: a name for each, and the worker that answers.",
+      "description": "What extensions of this app can call, and other apps too if it says so: a name for each, and the worker that\nanswers.",
       "type": "object",
       "additionalProperties": {
-        "type": "string"
+        "$ref": "#/$defs/Offer"
       }
     },
     "outside": {
@@ -441,12 +441,38 @@
           "type": "object",
           "properties": {
             "secret": {
-              "type": "string"
+              "$ref": "#/$defs/Secret"
             }
           },
           "additionalProperties": false,
           "required": [
             "secret"
+          ]
+        },
+        {
+          "description": "What another app offers to every app: its id and the offer's name, like `dev.example.news/content`.",
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "app"
+          ]
+        },
+        {
+          "description": "One address on this computer or its network, like `http://localhost:8080`, to `fetch()`.",
+          "type": "object",
+          "properties": {
+            "local": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "local"
           ]
         },
         {
@@ -747,6 +773,32 @@
         "command"
       ]
     },
+    "Kept": {
+      "description": "A secret for some sites. The worker gets something that stands in for it, and Cell puts the secret itself in\nits place on the way there: in a header, or in the address.",
+      "type": "object",
+      "properties": {
+        "for": {
+          "description": "The sites that get it, written as in `network`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "description": "The name it's stored under.",
+          "type": "string"
+        },
+        "seen": {
+          "description": "Gives the worker the secret itself, for a service that wants each request signed with it. The worker can then\nreach no other site than these.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "for"
+      ]
+    },
     "Kind": {
       "description": "A kind of binding that an extension adds to Cell. Every app that gives the same name gets the same thing.",
       "type": "object",
@@ -799,19 +851,16 @@
       ]
     },
     "Network": {
-      "description": "What a worker's `fetch()` may reach.",
-      "oneOf": [
+      "anyOf": [
         {
-          "type": "string",
-          "enum": [
-            "public",
-            "none"
-          ]
+          "$ref": "#/$defs/Wide"
         },
         {
-          "description": "The public internet, this computer and the local network.",
-          "type": "string",
-          "const": "all"
+          "description": "Only these sites, like `api.example.com`, or `*.example.com` for all below it. Each is for https on its usual\nport, unless it starts with `http://` or ends with a port.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       ]
     },
@@ -870,6 +919,17 @@
       "additionalProperties": false,
       "required": [
         "secret"
+      ]
+    },
+    "Offer": {
+      "anyOf": [
+        {
+          "description": "For extensions of this app alone: the worker that answers.",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/Shared"
+        }
       ]
     },
     "On": {
@@ -989,6 +1049,19 @@
         "cron"
       ]
     },
+    "Secret": {
+      "description": "A secret, and who gets it.",
+      "anyOf": [
+        {
+          "description": "The name it's stored under. The worker gets it, and can do anything with it.",
+          "type": "string"
+        },
+        {
+          "description": "One that only some sites get.",
+          "$ref": "#/$defs/Kept"
+        }
+      ]
+    },
     "Service": {
       "description": "Something that runs beside workerd and answers its workers: a native program, or a Linux container.",
       "type": "object",
@@ -1040,6 +1113,23 @@
         {
           "$ref": "#/$defs/OfSecret"
         }
+      ]
+    },
+    "Shared": {
+      "type": "object",
+      "properties": {
+        "shared": {
+          "description": "Lets other apps bind to it as well, by this app's id and its name.",
+          "type": "boolean"
+        },
+        "worker": {
+          "description": "The worker that answers.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "worker"
       ]
     },
     "Source": {
@@ -1250,6 +1340,22 @@
         }
       },
       "additionalProperties": false
+    },
+    "Wide": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "public",
+            "none"
+          ]
+        },
+        {
+          "description": "The public internet, this computer and the local network.",
+          "type": "string",
+          "const": "all"
+        }
+      ]
     },
     "Window": {
       "type": "object",

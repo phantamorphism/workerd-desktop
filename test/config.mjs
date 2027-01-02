@@ -72,6 +72,13 @@ const app = () => ({
   assert.deepEqual([cfg.tidy(a).folders, a.workers.api.bindings], [{ pictures: { about: "Pictures" }, texts: { about: "Texts", write: true } }, { P: { folder: "pictures" } }]);
 }
 {
+  const a = { workers: { web: { main: "w.js", network: ["a.test"], bindings: { K: { secret: { name: "K", for: ["a.test"] } }, L: { secret: { name: "L", for: [] } }, M: { secret: "M" } } } }, offers: { x: { worker: "web", shared: true }, y: { worker: "web", shared: false }, z: "web" } };
+  assert.deepEqual(cfg.secrets(a).map((s) => s.name), ["K", "L", "M"]);
+  assert.ok(cfg.renameWorker(a, "web", "site"));
+  assert.deepEqual(cfg.tidy(a).offers, { x: { worker: "site", shared: true }, y: "site", z: "site" });
+  assert.deepEqual(a.workers.site, { main: "w.js", network: ["a.test"], bindings: { K: { secret: { name: "K", for: ["a.test"] } }, L: { secret: "L" }, M: { secret: "M" } } });
+}
+{
   const way = (x) => [{ file: x }], a = { services: { v: { command: ["tool", "{file:words}"], env: { B: "{program:both}" } } }, jobs: { j: { command: ["./j", "{program:both}"] } }, programs: { tool: way("t"), both: way("b") }, files: { words: way("w") } };
   cfg.renameProgram(a, a.services.v, "other");
   assert.deepEqual([Object.keys(a.programs), a.services.v.command[0]], [["other", "both"], "other"]);
