@@ -8,10 +8,12 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 use std::process::Command;
 use std::process::{Child, Stdio};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -161,7 +163,7 @@ pub(crate) fn introduce(pid: u32, word: &str) -> String {
 // --- Trying it ---
 
 /// How apps are held on this computer.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "state")]
 pub enum Sandbox {
     /// The system holds each app's workerd. `house` is whether that goes for what it connects to on this computer's
@@ -191,6 +193,8 @@ impl Sandbox {
     }
 }
 
+/// The role of the program that tries the sandbox, and of the one that it puts in there.
+const LOOK: &str = "--cell-host-sandbox-look";
 const CHECK: &str = "--cell-host-sandbox";
 /// How long the worker of Cell's own can take. A busy computer needs a while for its first workerd.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -224,7 +228,18 @@ impl Drop for Kill {
     }
 }
 
+/// The folders of a trial, for whoever has to end it in the middle.
+static FOLDERS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
 struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Result<Self, String> {
+        let dir = socket_dir()?.canonicalize().map_err(|e| e.to_string())?;
+        FOLDERS.lock().unwrap().push(dir.clone());
+        Ok(Self(dir))
+    }
+}
 
 impl Drop for Folder {
     fn drop(&mut self) {
@@ -232,9 +247,41 @@ impl Drop for Folder {
     }
 }
 
-/// Finds out whether this system can hold workerd, with a worker that does what apps do. An app's own code is never
-/// what decides that: one that breaks out could have itself started without walls.
+pub(crate) fn is_look(arg: Option<&std::ffi::OsStr>) -> bool {
+    arg == Some(std::ffi::OsStr::new(LOOK))
+}
+
+/// Finds out whether this system can hold workerd. That's for a process of its own, so that nothing of it is left when
+/// this one ends meanwhile, however it ends.
 pub(crate) fn look(workerd: &Path) -> Sandbox {
+    let ask = || {
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        let mut child = command.arg(LOOK).arg(workerd).process_group(0).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        // Closed when this process ends, which is what the other one waits for.
+        let _stays = child.stdin.take();
+        let said = child.wait_with_output()?;
+        serde_json::from_slice(&said.stdout).map_err(io::Error::other)
+    };
+    ask().unwrap_or_else(|e: io::Error| Sandbox::Unable { why: format!("it can't be tried: {e}") })
+}
+
+/// That process's whole life.
+pub(crate) fn keep_looking(workerd: &Path) {
+    thread::spawn(|| {
+        let _ = io::copy(&mut io::stdin(), &mut io::sink());
+        for dir in FOLDERS.lock().unwrap().iter() {
+            let _ = fs::remove_dir_all(dir);
+        }
+        // SAFETY: a plain system call. Zero is this process's own group: it, and all that it started.
+        unsafe { libc::kill(0, libc::SIGKILL) };
+    });
+    let found = try_all(workerd);
+    let _ = serde_json::to_writer(io::stdout(), &found);
+}
+
+/// Tries it with a worker that does what apps do. An app's own code is never what decides this: one that breaks out could
+/// have itself started without walls.
+fn try_all(workerd: &Path) -> Sandbox {
     let mut first = None;
     for gate in [true, false] {
         match try_out(workerd, gate) {
@@ -250,8 +297,7 @@ pub(crate) fn look(workerd: &Path) -> Sandbox {
 
 fn try_out(workerd: &Path, gate: bool) -> Result<Sandbox, String> {
     let io = |e: io::Error| e.to_string();
-    let dir = Folder(socket_dir()?.canonicalize().map_err(io)?);
-    let outside = Folder(socket_dir()?.canonicalize().map_err(io)?);
+    let (dir, outside) = (Folder::new()?, Folder::new()?);
     let (dir, outside) = (&dir.0, &outside.0);
     // As the folder of an app is, and with the same kinds of things in it.
     for name in ["data", "build", "files", "assets"] {

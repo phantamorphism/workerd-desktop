@@ -173,6 +173,8 @@ impl Core {
             "stop" => with!(args, |id: String, r#for: Option<StopsFor>| {
                 let host = self.host();
                 let _ready = host.settle(std::slice::from_ref(&id), r#for.unwrap_or(StopsFor::Stop))?;
+                // First, so that whoever is starting it again for its new code hears of it.
+                registry.set_on(&id, false)?;
                 host.stop(&id);
                 say(registry.set_on(&id, false)?)
             }),

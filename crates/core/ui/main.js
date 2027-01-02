@@ -824,6 +824,8 @@ const aboutAccounts = {
 function renderHead() {
   const app = apps.find((a) => a.id === current), doc = open.get(current);
   if (page || !app || !doc) return;
+  // Someone goes from the app to its settings or back, and the other one isn't drawn yet.
+  if (!$(setup ? "head" : "problem")) return render();
   const id = app.id, s = app.status;
   const sliders = glyph("sliders", `${app.name} settings`, () => (setup ? visit(id) : settle()), { "data-setup": id, "data-key": "setup", "aria-pressed": setup });
   keepFocus($("main"), () => $("bar").replaceWith(bar(art.keep("bar", app), setup

@@ -228,6 +228,10 @@ impl Core {
         }
         host.note(id, "its code was saved, so it starts again with that");
         host.stop(id);
+        // Someone may have stopped it just then.
+        if self.registry.find(id).is_ok_and(|e| !e.on) {
+            return None;
+        }
         // If it can't start, it says so itself.
         let _ = self.run(entry);
         None

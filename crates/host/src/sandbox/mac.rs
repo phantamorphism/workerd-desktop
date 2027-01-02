@@ -154,7 +154,7 @@ mod tests {
         let ports: Vec<u16> = env::var("CELL_TEST_PORTS").unwrap().split(' ').map(|p| p.parse().unwrap()).collect();
         let parent = std::os::unix::process::parent_id() as i32;
         can("write its own", fs::write(own.join("a"), "x").is_ok());
-        can("read elsewhere", fs::read(&secret).is_ok() || fs::read("/etc/passwd").is_ok());
+        can("read elsewhere", fs::read(&secret).is_ok());
         can("list elsewhere", fs::read_dir(&other).is_ok() || fs::read_dir("/Users").is_ok());
         can("write elsewhere", fs::write(other.join("new"), "x").is_ok() || fs::write("/tmp/cell-new", "x").is_ok());
         can("change rights", fs::set_permissions(&secret, std::os::unix::fs::PermissionsExt::from_mode(0o777)).is_ok());

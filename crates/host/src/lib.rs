@@ -110,6 +110,11 @@ pub fn init() {
         keeper::keep(args);
         std::process::exit(0);
     }
+    if sandbox::is_look(role.as_deref()) {
+        listen_to_signals();
+        sandbox::keep_looking(Path::new(&args.next().unwrap_or_default()));
+        std::process::exit(0);
+    }
     if sandbox::is_check(role.as_deref()) {
         sandbox::check(args);
         std::process::exit(0);
@@ -1384,6 +1389,10 @@ impl Host {
         // While the first app is being made, so that it's known by the time that it starts.
         let tries = inner.clone();
         thread::spawn(move || {
+            // Nobody asks for it where apps aren't held.
+            if !tries.wants_sandbox.load(Ordering::SeqCst) && env::var_os(SANDBOX).is_some() {
+                return;
+            }
             let found = sandbox::look(&tries.tools.workerd);
             *tries.sandbox.0.lock().unwrap() = Some(found);
             tries.sandbox.1.notify_all();

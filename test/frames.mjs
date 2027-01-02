@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { browse, launch, ownWindows, shot, windowNamed, x } from "./driver.mjs";
-import { cell, check, finish, sleep, temp, until } from "./lib.mjs";
+import { cell, check, coreTree, finish, sleep, temp, until } from "./lib.mjs";
 
 const PORT = 9100 + Math.floor(Math.random() * 800), [GOOD, OTHER] = [PORT + 2, PORT + 3].map((p) => `http://127.0.0.1:${p}`);
 // Two sites. Each says which of its frames ran, as a post there would.
@@ -128,10 +128,12 @@ try {
   await p.fill("[data-key=frames]", GOOD);
   await p.until("ready", () => p.run(() => document.querySelector(".save .ui-main")?.disabled === false));
   await p.picture("frames-setting");
+  const pid = () => coreTree(env.CELL_DATA).find((t) => /workerd serve/.test(t.args))?.pid, was = pid();
   await p.click("Save and restart");
   await until(() => /"frames"/.test(readFileSync(join(dir, "app.json"), "utf8")));
   await p.click("Back to Posts");
   await p.sees("1 running");
+  await until(() => pid() && pid() !== was);
   await until(async () => (await state()).born); // The page that was open asks the new worker.
   await lead("/");
   r = await ran();

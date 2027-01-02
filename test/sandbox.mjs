@@ -1,9 +1,9 @@
 // The second wall around an app's code: what the system holds workerd to, that apps work in there, and what Cell says and
 // does where the system can't. What code can do that broke out of workerd is in crates/host/src/sandbox/linux.rs.
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { cell, check, finish, host, temp, until, workerd } from "./lib.mjs";
+import { cell, check, finish, host, sleep, temp, until, workerd } from "./lib.mjs";
 
 const linux = process.platform === "linux", at = (name) => join(realpathSync(temp), name);
 const put = (dir, files) => { for (const [name, text] of Object.entries(files)) { mkdirSync(join(dir, name, ".."), { recursive: true }); writeFileSync(join(dir, name), typeof text === "string" ? text : JSON.stringify(text)); } return dir; };
@@ -55,6 +55,17 @@ try {
   check("one that may not is told so by workerd, as before", /^error/.test(await get(r, `/?to=http://127.0.0.1:${other.address().port}/`)) && /^error/.test(await get(r, `/?to=http://localhost:${other.address().port}/`)));
   if (process.env.CELL_TEST_ONLINE) check("and it reaches the internet, with certificates", /Example Domain/.test(await get(r, "/?to=https://example.com/")));
   await h.quit();
+
+  // While Cell tries it, and a little before and after.
+  const room = at("left");
+  mkdirSync(room);
+  for (const ms of [5, 15, 25, 40, 60]) {
+    const one = await host(at(`killed${ms}`), { TMPDIR: room });
+    await sleep(ms);
+    one.p.kill("SIGKILL");
+    await one.exited;
+  }
+  check("a Cell that's killed meanwhile leaves nothing of that behind", await until(() => readdirSync(room).length === 0, 50), readdirSync(room).join());
 
   console.log("# Where it can't");
   // Nothing else may start in there, so a script in front of workerd doesn't get to it.
