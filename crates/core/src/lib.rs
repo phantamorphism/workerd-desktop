@@ -288,9 +288,10 @@ impl Core {
             return;
         }
         if App::load(&entry.dir).is_ok_and(|app| self.host().moves_classes(&app))
-            && let Err(e) = self.back_up(&entry.id, cell_backup::Why::Update)
+            && self.back_up(&entry.id, cell_backup::Why::Update).is_err()
         {
-            eprintln!("{}: there's no backup from before its classes changed. {e}", entry.name);
+            // The reason comes from elsewhere, so it isn't for a log.
+            eprintln!("There's no backup of {} from before its classes changed. `cell copies {}` says why.", entry.name, entry.id);
         }
     }
 
