@@ -1,0 +1,21 @@
+{
+  "id": "dev.example.folder",
+  "name": "Folder",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "src/web.js",
+      "network": "all",
+      "bindings": {
+        "FILES": { "folder": "files" },
+        "PICTURES": { "folder": "pictures" }
+      }
+    }
+  },
+  "folders": {
+    "files": { "about": "Files to read and to change", "write": true },
+    "pictures": { "about": "The pictures to show" }
+  },
+  "windows": { "main": {} },
+  "access": "local"
+}

@@ -6,6 +6,8 @@ rust-version.workspace = true
 
 [dependencies]
 libc.workspace = true
+# Opens files from a folder that's open already, which the standard library can't.
+rustix = { version = "1", features = ["fs"] }
 schemars = "1"
 serde.workspace = true
 serde_json.workspace = true

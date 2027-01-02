@@ -5,6 +5,7 @@ import * as cfg from "./config.js";
 import * as containers from "./containers.js";
 import * as display from "./display.js";
 import { $, ask, bar, button, bytes, check, closeDialog, code, crumb, desktop, dialog, empty, facts, field, folderForm, glyph, h, icon, invoke, listen, oneOf, problem, title } from "./dom.js";
+import * as folders from "./folders.js";
 import * as git from "./git.js";
 import * as internet from "./internet.js";
 import * as jobs from "./jobs.js";
@@ -16,7 +17,9 @@ import * as waiting from "./waiting.js";
 
 /** The settings of one app. */
 market.knows(() => apps);
-const TABS = { workers: "Workers", windows: "Windows", display: "Display", services: "Programs", queues: "Queues", containers: "Containers", extensions: "Extensions", secrets: "Secrets", reach: "Reach", internet: "Internet", storage: "Storage", backups: "Backups", logs: "Logs", file: "app.json" };
+const TABS = { workers: "Workers", windows: "Windows", display: "Display", services: "Programs", queues: "Queues", containers: "Containers", extensions: "Extensions", secrets: "Secrets", folders: "Folders", reach: "Reach", internet: "Internet", storage: "Storage", backups: "Backups", logs: "Logs", file: "app.json" };
+/** Those that show only for an app that has to do with them. */
+const SOME = { containers: containers.has, folders: folders.has };
 /** What keeps an app that runs from having its containers, by its id. */
 let troubles = {};
 /** The containers that stay up by themselves, of every app. */
@@ -49,7 +52,7 @@ const dirty = (doc) => doc.raw !== null ? doc.raw !== doc.base : JSON.stringify(
 
 async function load(id) {
   const old = open.get(id);
-  const doc = { base: "", app: null, raw: null, clean: "", problem: null, notice: old?.notice ?? null, logs: old?.logs ?? [], secrets: {}, typed: old?.typed ?? {}, storage: [], schedules: [], queues: null, jobs: null, containers: null, blank: new WeakSet() };
+  const doc = { base: "", app: null, raw: null, clean: "", problem: null, notice: old?.notice ?? null, logs: old?.logs ?? [], secrets: {}, typed: old?.typed ?? {}, storage: [], schedules: [], queues: null, jobs: null, containers: null, folders: null, blank: new WeakSet() };
   open.set(id, doc);
   try {
     doc.base = await invoke("read", { id });
@@ -109,6 +112,7 @@ async function refreshTab() {
     if (tab === "workers") doc.schedules = await invoke("schedules", { id: current });
     if (tab === "services") doc.jobs = await invoke("jobs", { id: current });
     if (tab === "queues") doc.queues = await invoke("queues", { id: current });
+    if (tab === "folders") doc.folders = await invoke("folders", { id: current });
     if (tab === "reach") doc.found = await invoke("look", { dir: apps.find((a) => a.id === current).dir });
     if (tab === "containers") doc.containers = await invoke("containers", { id: current });
     if (tab === "extensions") doc.comes = await invoke("look", { dir: apps.find((a) => a.id === current).dir }).catch(() => null);
@@ -251,6 +255,7 @@ const KINDS = {
   key: { name: "Service key", says: "The key that Cell makes for a service that asks for one, new at each start." },
   job: { name: "Job", says: "A program to run once for each call, from the Programs tab." },
   bucket: { name: "Bucket", says: "A place for files. Type a name, like photos, and Cell makes it." },
+  folder: { name: "Folder", says: "A folder of your own that you choose for the app, from the Folders tab." },
   queue: { name: "Queue", says: "Sends messages to a queue from the Queues tab, for a worker to deal with later." },
   topic: { name: "Topic", says: "Tells everyone who follows a topic from the Queues tab that something happened." },
   secret: { name: "Secret", says: "A password or key. Type its name here, and its value under Secrets." },
@@ -295,6 +300,7 @@ function bindingRow(app, worker, name, b) {
     bucket: () => input(`${at}/to`, b.bucket, set, props),
     key: () => pick(`${at}/to`, b.key, keyed, set, props),
     job: () => pick(`${at}/to`, b.job, Object.keys(app.jobs ?? {}), set, props),
+    folder: () => pick(`${at}/to`, b.folder, Object.keys(app.folders ?? {}), set, props),
     queue: () => pick(`${at}/to`, b.queue, Object.keys(app.queues ?? {}), set, props),
     topic: () => pick(`${at}/to`, b.topic, Object.keys(app.topics ?? {}), set, props),
     assets: () => h("span", { class: "ui-soft" }, app.workers[worker].assets?.directory ?? "Fill in Folder of files above"),
@@ -322,7 +328,7 @@ function bindingRow(app, worker, name, b) {
     if (!new_) return { [k]: k === "bucket" && had ? had : first[k] };
     return { [new_.gives === "bucket" ? "bucket" : "added"]: { from: k, name: had || "files" } };
   };
-  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", key: keyed[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, app: openOffers()[0] ?? "", local: "", assets: true, windows: true, busy: true, loader: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", key: keyed[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", folder: Object.keys(app.folders ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, app: openOffers()[0] ?? "", local: "", assets: true, windows: true, busy: true, loader: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (cfg.renameKey(a.workers[worker].bindings, name, v)) open.get(current).blank.delete(b); else el.value = name; }, { mono: true, "aria-label": `Name of binding ${name}` }),
     choose(`${at}/kind`, kind, kinds, (k) => edit((a) => { a.workers[worker].bindings[name] = chosen(k); }), { label: `Kind of ${name}` }),
@@ -427,6 +433,16 @@ async function renderInside() {
   await refreshTab();
   for (const el of document.querySelectorAll("[data-runs]")) el.replaceWith(jobs.runs(el.dataset.runs, about()));
   for (const el of document.querySelectorAll(".inside")) el.replaceWith(queues.inside(el.dataset.kind, el.dataset.name, about()));
+}
+
+/** What the page about folders needs of this one. */
+const aboutFolders = () => ({ id: current, now: open.get(current).folders, app: apps.find((a) => a.id === current), doc: open.get(current), act, input, edit, remove: removeButton, again: renderChosen });
+/** Draws only which ones were chosen. */
+async function renderChosen() {
+  await refresh();
+  await refreshTab();
+  renderStatus();
+  for (const el of document.querySelectorAll("[data-chosen]")) el.replaceWith(folders.chosen(el.dataset.chosen, aboutFolders()));
 }
 
 /** It goes by what the app said when it started, and not by what's being edited here. */
@@ -579,6 +595,8 @@ const views = {
       h("p", { class: "hint" }, `Values are kept in ${hello.secretsFile ? "a file that only Cell's user can read" : "this computer's keychain"}, not in app.json. A running app gets a new value when it restarts.`),
     ];
   },
+
+  folders: (app) => folders.draw(app, aboutFolders()),
 
   reach: (app, id) => {
     const x = open.get(id).found, own = apps.find((a) => a.id === id), named = (i) => apps.find((a) => a.id === i)?.name ?? i;
@@ -743,7 +761,7 @@ function renderMain() {
       if (AS_TEXT.includes(e.detail.value) || leaveText(doc)) return settle(e.detail.value);
       e.target.selected = tab;
       renderSave();
-    } }, h("div", { role: "tablist", "aria-label": `Settings of ${app.name}` }, Object.entries(TABS).filter(([k]) => k !== "containers" || tab === k || (doc.app && containers.has(doc.app))).map(([k, t]) => h("button", { value: k, "data-tab": k, "data-key": `tab/${k}` }, t))));
+    } }, h("div", { role: "tablist", "aria-label": `Settings of ${app.name}` }, Object.entries(TABS).filter(([k]) => !SOME[k] || tab === k || (doc.app && SOME[k](doc.app))).map(([k, t]) => h("button", { value: k, "data-tab": k, "data-key": `tab/${k}` }, t))));
     $("main").replaceChildren(h("header", { id: "bar" }),
       h("div", { id: "scroll" }, h("div", { class: "column", id: "head" }), h("div", { class: "column", id: "tabrow" }, tabs),
         h("div", { class: `column body${asText ? " fill" : ""}`, "data-part": tab }, (asText ?? views[tab](doc.app, id)).flat(Infinity).filter(Boolean))),
@@ -767,7 +785,7 @@ function renderHead() {
   const sliders = glyph("sliders", `${app.name} settings`, () => (setup ? visit(id) : settle()), { "data-setup": id, "data-key": "setup", "aria-pressed": setup });
   keepFocus($("main"), () => $("bar").replaceWith(bar(art.keep("bar", app), setup
     ? [crumb(app.name, () => visit(id), { "aria-label": `Back to ${app.name}`, "data-key": "back" }), title("Settings")]
-    : [title(app.name), h("div", { class: "ui-grow" }, view.strip(app, doc, does)), git.updateButton(app, shop), view.out(app, doc, does)], sliders)));
+    : [title(app.name), h("div", { class: "ui-grow" }, view.strip(app, doc, does)), folders.chooseButton(app, doc, renderChosen, settle), git.updateButton(app, shop), view.out(app, doc, does)], sliders)));
   if (!setup) return $("problem").replaceChildren(...[waiting.notice(id, when), view.covers(app, doc) && problem(doc.notice), containers.trouble(troubles[id])].filter(Boolean));
   const head = $("head");
   keepFocus(head, () => head.replaceChildren(...[
@@ -954,7 +972,7 @@ await listen("apps", async () => {
   await refresh();
   for (const a of apps) if (open.has(a.id) && had.get(a.id) !== a.dir) await load(a.id);
   await view.load();
-  if (page === "market") whenClear(render); else renderStatus();
+  if (page === "market") whenClear(render); else if (setup && tab === "folders") renderChosen(); else renderStatus();
   renderDisplay();
 });
 /** A list in Git was looked at again. */
