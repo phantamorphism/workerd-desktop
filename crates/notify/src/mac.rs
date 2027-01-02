@@ -12,7 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::UNIX_EPOCH;
+use std::time::{Instant, UNIX_EPOCH};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -90,6 +90,8 @@ fn program(folder: &Path) -> Result<PathBuf, String> {
         let _ = fs::remove_dir_all(&app);
         return Err(format!("the app that shows notifications can't be signed: {}", String::from_utf8_lossy(&signed.stderr).trim()));
     }
+    // macOS takes notifications only from apps that it knows of, and it doesn't look in this folder by itself.
+    let _ = Command::new("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister").arg("-f").arg(&app).output();
     Ok(program)
 }
 
@@ -256,9 +258,13 @@ fn show(center: &UNUserNotificationCenter, known: &mut Vec<Retained<UNNotificati
         let done = RcBlock::new(move |e: *mut NSError| say(&From::Shown(n, why(e))));
         center.addNotificationRequest_withCompletionHandler(&request, Some(&done));
     };
-    // The first time, the system asks whoever is there, and that can take a while. It answers at once after that.
+    // The first time, the system asks whoever is there, and that can take a while. It answers at once after that. Once
+    // Cell has given up on it, it isn't to show either.
+    let since = Instant::now();
     let asked = RcBlock::new(move |yes: Bool, e: *mut NSError| {
-        if yes.as_bool() {
+        if yes.as_bool() && since.elapsed() >= crate::PATIENCE {
+            say(&From::Shown(n, Some("it was too late for this one".into())));
+        } else if yes.as_bool() {
             add(&UNUserNotificationCenter::currentNotificationCenter());
         } else {
             say(&From::Shown(n, Some(why(e).unwrap_or_else(|| "macOS doesn't let Cell show notifications. Allow it in System Settings, under Notifications".into()))));

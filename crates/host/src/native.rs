@@ -216,7 +216,60 @@ impl Note {
     }
 }
 
-/// A call on a notifications or a menus binding.
+/// What a file dialog asks for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Ask {
+    /// Whether it's to save a file, and not to open one.
+    #[serde(default)]
+    pub save: bool,
+    #[serde(default)]
+    pub title: Option<String>,
+    /// The name that a file to save starts out with.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// What can be opened, or the kinds to save as. Anything if there are none.
+    #[serde(default)]
+    pub types: Vec<Type>,
+    /// Whether someone can open several.
+    #[serde(default)]
+    pub multiple: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Type {
+    /// What people see, like Pictures.
+    pub name: String,
+    /// Without a dot, like png.
+    pub extensions: Vec<String>,
+}
+
+impl Ask {
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if self.title.as_ref().is_some_and(|t| !is_line(t, 100)) {
+            return Err("give a dialog a title in one line, of 100 characters at most".into());
+        }
+        if self.name.as_ref().is_some_and(|n| !is_line(n, 200) || n.contains(['/', '\\', ':']) || n.starts_with('.')) {
+            return Err("give a file's name, like Notes.md, and not a path".into());
+        }
+        let extension = |e: &String| (1..=20).contains(&e.len()) && !e.starts_with('.') && e.chars().all(|c| c.is_ascii_alphanumeric() || ".+-_".contains(c));
+        if self.types.len() > 20 || self.types.iter().any(|t| !is_line(&t.name, 100) || t.extensions.is_empty() || !t.extensions.iter().all(extension)) {
+            return Err("give each type a name and its extensions without a dot, like { name: \"Pictures\", extensions: [\"png\", \"jpg\"] }".into());
+        }
+        Ok(())
+    }
+}
+
+/// A file that someone picked, for as long as the app runs.
+#[derive(Debug, Clone)]
+pub(crate) struct Picked {
+    pub folder: PathBuf,
+    pub name: String,
+    pub write: bool,
+}
+
+/// A call on a notifications, a menus or a dialogs binding.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum Call {
@@ -224,6 +277,9 @@ pub(crate) enum Call {
     Remove { id: String },
     SetMenu { menu: Option<Vec<Menu>> },
     SetTray { tray: Option<Tray> },
+    /// Whether a dialog can show here now.
+    Available {},
+    Ask(Ask),
 }
 
 /// What someone pressed.
@@ -267,13 +323,17 @@ pub struct ShownTray {
     pub opens: bool,
 }
 
-/// What shows notifications where Cell runs.
+/// What shows notifications and dialogs where Cell runs.
 pub trait Native: Send + Sync + 'static {
-    /// Shows one, and says whether anyone could see it. `icon` is the app's.
-    fn show(&self, app: &App, icon: Option<&Path>, note: &Note) -> bool;
+    /// Shows one. An error says why nobody could see it. `icon` is the app's. The first time, this can wait until someone
+    /// has told their system that it may.
+    fn show(&self, app: &App, icon: Option<&Path>, note: &Note) -> Result<(), String>;
     fn remove(&self, app: &App, id: &str);
-    /// Someone pressed a notification, and there's no window that could open for it here.
-    fn come(&self, app: &App, window: Option<&str>);
+    /// Someone pressed this notification, and there's no window that could open for it here.
+    fn come(&self, app: &App, window: Option<&str>, note: &Note);
+    fn has_dialogs(&self) -> bool;
+    /// Shows a file dialog, and waits for what someone picks. Nothing where there are no dialogs.
+    fn ask(&self, app: &App, ask: &Ask) -> Result<Option<Vec<PathBuf>>, String>;
 }
 
 /// How many notifications an app can have out, and send in a minute. One in a loop can't bury the screen.
@@ -291,6 +351,21 @@ struct Asked {
     /// What took the place of the menu and the tray in app.json.
     menu: Option<Vec<Menu>>,
     tray: Option<Option<Tray>>,
+    /// Whether one of its dialogs shows.
+    asking: bool,
+    /// What someone picked, by the names that the app knows it by.
+    files: HashMap<String, Picked>,
+}
+
+/// Goes when the dialog does.
+pub(crate) struct Asking<'a>(&'a Desk, String);
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        if let Some(asked) = self.0.0.lock().unwrap().get_mut(&self.1) {
+            asked.asking = false;
+        }
+    }
 }
 
 impl Desk {
@@ -323,6 +398,39 @@ impl Desk {
         let notes = &mut all.get_mut(app)?.notes;
         let at = notes.iter().position(|n| n.id == id)?;
         notes.remove(at)
+    }
+
+    /// Notes that a dialog shows. There's one at a time.
+    pub fn ask(&self, app: &str) -> Result<Asking<'_>, String> {
+        let mut all = self.0.lock().unwrap();
+        if std::mem::replace(&mut all.entry(app.to_owned()).or_default().asking, true) {
+            return Err("this app shows a dialog already".into());
+        }
+        Ok(Asking(self, app.to_owned()))
+    }
+
+    /// Lets an app have a file that someone picked, and gives back what it gets to know: an id and the file's own name,
+    /// and not where it is.
+    pub fn pick(&self, app: &str, path: &Path, write: bool) -> Result<Value, String> {
+        let why = |e: std::io::Error| format!("{}: {e}", path.file_name().unwrap_or_default().to_string_lossy());
+        // What a link leads to is what someone picked. One that comes there later isn't followed.
+        let real = match path.canonicalize() {
+            Ok(real) => real,
+            Err(e) if write && e.kind() == std::io::ErrorKind::NotFound => path.parent().unwrap_or(path).canonicalize().map_err(why)?.join(path.file_name().unwrap_or_default()),
+            Err(e) => return Err(why(e)),
+        };
+        let (Some(folder), Some(name)) = (real.parent(), real.file_name().and_then(|n| n.to_str())) else { return Err("that isn't a file that an app can have".into()) };
+        let (id, name) = (crate::random_hex()?[..32].to_owned(), name.to_owned());
+        let said = serde_json::json!({ "id": id, "name": name });
+        let mut all = self.0.lock().unwrap();
+        // It can have stopped while the dialog showed.
+        let asked = all.get_mut(app).ok_or("the app stopped")?;
+        asked.files.insert(id, Picked { folder: folder.to_owned(), name, write });
+        Ok(said)
+    }
+
+    pub fn file(&self, app: &str, id: &str) -> Option<Picked> {
+        self.0.lock().unwrap().get(app)?.files.get(id).cloned()
     }
 
     pub fn set_menu(&self, app: &App, menu: Option<Vec<Menu>>) -> Result<(), String> {

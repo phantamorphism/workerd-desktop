@@ -564,7 +564,7 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
         s += "    (name = \"objects\", disk = (writable = true)),\n";
     }
     s += "  ],\n  sockets = [(name = \"main\", http = (), service = \"gate\")],\n";
-    let modules: Vec<_> = [("cell:jobs", ".jobs.js", !app.jobs.is_empty()), ("cell:folders", ".folders.js", !app.folders.is_empty()), ("cell:whole", ".whole.js", !app.jobs.is_empty() || !app.folders.is_empty())]
+    let modules: Vec<_> = [("cell:jobs", ".jobs.js", !app.jobs.is_empty()), ("cell:folders", ".folders.js", !app.folders.is_empty()), ("cell:dialogs", ".dialogs.js", app.asks_for_files()), ("cell:whole", ".whole.js", !app.jobs.is_empty() || !app.folders.is_empty() || app.asks_for_files())]
         .into_iter()
         .filter(|(.., used)| *used)
         .map(|(name, file, _)| format!("(name = {}, internal = true, esModule = embed {})", quote(name), quote(file)))

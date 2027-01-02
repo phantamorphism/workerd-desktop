@@ -22,6 +22,7 @@ mod folders;
 pub mod http;
 mod jobs;
 pub mod keeper;
+pub mod native;
 pub mod package;
 pub mod programs;
 mod reach;
@@ -61,6 +62,7 @@ pub use config::App;
 use engine::Engine;
 pub use engine::{Box as ContainerShown, Built, Image as ImageShown, Kept, Shown as Containers};
 pub use folders::Chosen;
+pub use native::Press;
 use jobs::Jobs;
 pub use jobs::{Run as JobRun, Shown as JobShown, State as JobState};
 pub use supervisor::touch;
@@ -202,6 +204,8 @@ pub enum Event {
     Schedules { id: String },
     /// Something about this app's containers is different, such as an image that's ready.
     Containers { id: String },
+    /// This app changed its menus or its icon in the tray. See `Host::menus`.
+    Menus { id: String },
     /// An app that's about to stop is in the middle of something, or no longer. See `Host::waiting`.
     Waiting,
 }
@@ -265,6 +269,8 @@ struct Inner {
     on_event: Box<dyn Fn(Event) + Send + Sync>,
     windows: OnceLock<Box<WindowHandler>>,
     folders: OnceLock<Box<FolderHandler>>,
+    native: OnceLock<Box<dyn native::Native>>,
+    desk: native::Desk,
     clock: Clock,
     jobs: Arc<Jobs>,
     engine: Arc<Engine>,
@@ -647,6 +653,82 @@ impl Inner {
             Ok((_, why)) => (Some(why), true),
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => (Some("it took longer than 15 minutes".into()), true),
             Err(_) => (Some("the app stopped".into()), true),
+        }
+    }
+
+    /// The folder that an app started from.
+    fn dir_of(&self, id: &str) -> Option<PathBuf> {
+        self.apps().get(id)?.from.as_ref().map(|f| f.dir.clone())
+    }
+
+    /// Takes away what a stopped app had on the desktop.
+    fn put_away(&self, id: &str) {
+        let (notes, app) = (self.desk.leave(id), self.apps().get(id).and_then(|a| a.app.clone()));
+        if let (Some(native), Some(app)) = (self.native.get(), app) {
+            notes.iter().for_each(|note| native.remove(&app, note));
+        }
+    }
+
+    /// Tells an app what someone pressed. That may take as long as the app likes, and what goes wrong is in its log.
+    fn press(self: &Arc<Self>, id: &str, press: Press) -> Result<(), String> {
+        let app = self.way_to(id).and_then(|_| self.apps().get(id)?.app.clone()).ok_or_else(|| format!("{id} isn't running"))?;
+        let dir = self.dir_of(id).unwrap_or_default();
+        let (mut press, mut brings) = (press, None);
+        match &mut press {
+            Press::Notification { id: note, button, data } => {
+                let note = self.desk.take(id, note).ok_or("that notification is over")?;
+                if button.as_ref().is_some_and(|b| !note.buttons.iter().any(|known| known.id == *b)) {
+                    return Err("the notification has no such button".into());
+                }
+                // It may also show somewhere else.
+                if let Some(native) = self.native.get() {
+                    native.remove(&app, &note.id);
+                }
+                data.clone_from(&note.data);
+                brings = button.is_none().then_some(note);
+            }
+            other if self.desk.shown(&app, &dir).is_some_and(|s| s.has(other)) => {}
+            _ => return Err("the app doesn't have that in its menus any more".into()),
+        }
+        let inner = self.clone();
+        let id = id.to_owned();
+        thread::spawn(move || {
+            if let Some(note) = brings {
+                inner.bring(&app, &note);
+            }
+            let Some((port, session)) = inner.way_to(&id) else { return };
+            let what = serde_json::to_string(&press).unwrap_or_default();
+            let wrong = match ask(port, "POST", "/.host/pressed", &session, &what, RUN) {
+                Ok((200, said)) => serde_json::from_str::<Option<String>>(&said).ok().flatten(),
+                Ok((_, why)) => Some(why),
+                // It stopped meanwhile.
+                Err(_) => None,
+            };
+            if let Some(why) = wrong {
+                inner.log(&id, "host", format!("someone pressed {}, and {} didn't take it: {why}", match &press {
+                    Press::Notification { .. } => "a notification",
+                    Press::Menu { .. } => "a menu",
+                    Press::Tray { .. } => "its icon's menu",
+                }, app.entry()));
+            }
+        });
+        Ok(())
+    }
+
+    /// Someone pressed a notification, and wants to see what it's about.
+    fn bring(&self, app: &App, note: &native::Note) {
+        let usual = app.windows.iter().find(|(_, w)| w.open).or_else(|| app.windows.iter().next()).map(|(name, _)| name.clone());
+        let name = note.window.clone().or(usual);
+        if let (Some(windows), Some(name)) = (self.windows.get(), &name) {
+            let call = WindowCall::Open { name: name.clone(), path: note.path.clone(), title: None, width: None, height: None };
+            match windows(app, call) {
+                Ok(Value::Bool(true)) => return,
+                Ok(_) => {}
+                Err(e) => return self.log(&app.id, "host", format!("the window {name} doesn't open for a notification: {e}")),
+            }
+        }
+        if let Some(native) = self.native.get() {
+            native.come(app, name.as_deref(), note);
         }
     }
 
@@ -1033,6 +1115,7 @@ impl Inner {
                 };
                 let reason = reason.or(refused);
                 self.clock.leave(&id);
+                self.put_away(&id);
                 self.jobs.leave(&id);
                 match reason {
                     Some(reason) if was_up && !self.closing.load(Ordering::SeqCst) => {
@@ -1119,6 +1202,10 @@ impl calls::Calls for Inner {
                 self.pass_on(name, &build::topic_call(topic), &format!("/?{query}"), &app.id)
             }
             ("jobs", Some(_)) if app.jobs.contains_key(name) => Route::Job,
+            ("notifications", None) if app.notifies() && head.method == "POST" => Route::Native,
+            ("menus", None) if app.changes_menus() && head.method == "POST" => Route::Native,
+            ("dialogs", None) if app.asks_for_files() && head.method == "POST" => Route::Native,
+            ("dialogs", Some(_)) if app.asks_for_files() => Route::Picked,
             ("folders", Some(_)) if app.folders.contains_key(name) => Route::Folder,
             ("published", None) => {
                 self.published(&app.id, Some(name));
@@ -1182,6 +1269,67 @@ impl calls::Calls for Inner {
         }
     }
 
+    fn native(&self, pid: u32, body: &[u8]) -> Result<Value, String> {
+        let app = self.caller(pid).ok_or("this process isn't a running app")?;
+        let dir = self.dir_of(&app.id).unwrap_or_default();
+        let native = self.native.get();
+        // A worker with one of these bindings has the whole app's.
+        match serde_json::from_slice(body).map_err(|e| e.to_string())? {
+            native::Call::Show { mut note } if app.notifies() => {
+                if note.id.is_empty() {
+                    note.id = random_hex()?[..16].to_owned();
+                }
+                self.desk.note(&app.id, &note)?;
+                let icon = app.icon.as_ref().and_then(|i| native::within(&dir, i));
+                let shown = native.map_or_else(|| Err("nothing here shows notifications".into()), |n| n.show(&app, icon.as_deref(), &note));
+                if let Err(why) = &shown {
+                    self.desk.take(&app.id, &note.id);
+                    self.log(&app.id, "host", format!("a notification didn't show: {why}"));
+                }
+                Ok(shown.is_ok().into())
+            }
+            native::Call::Remove { id } if app.notifies() => {
+                let had = self.desk.take(&app.id, &id).is_some();
+                if let Some(native) = native.filter(|_| had) {
+                    native.remove(&app, &id);
+                }
+                Ok(had.into())
+            }
+            native::Call::SetMenu { menu } if app.changes_menus() => {
+                self.desk.set_menu(&app, menu)?;
+                (self.on_event)(Event::Menus { id: app.id.clone() });
+                Ok(native.is_some().into())
+            }
+            native::Call::SetTray { tray } if app.changes_menus() => {
+                self.desk.set_tray(&app, tray)?;
+                (self.on_event)(Event::Menus { id: app.id.clone() });
+                Ok(native.is_some().into())
+            }
+            native::Call::Available {} if app.asks_for_files() => Ok(native.is_some_and(|n| n.has_dialogs()).into()),
+            native::Call::Ask(ask) if app.asks_for_files() => {
+                ask.check()?;
+                let _one = self.desk.ask(&app.id)?;
+                let picked = native.map_or(Ok(None), |n| n.ask(&app, &ask))?.unwrap_or_default();
+                let files = picked.iter().map(|path| self.desk.pick(&app.id, path, ask.save)).collect::<Result<Vec<_>, _>>()?;
+                Ok(json!(files))
+            }
+            _ => Err("this app has no binding for that".into()),
+        }
+    }
+
+    fn picked(&self, pid: u32, head: &http::Head, from: BufReader<&http::Stream>) -> std::io::Result<()> {
+        let to = *from.get_ref();
+        let Some(app) = self.caller(pid) else { return http::answer(to, 403, &[], b"this process isn't a running app") };
+        let file = self.desk.file(&app.id, head.target.split(['/', '?']).nth(2).unwrap_or(""));
+        let Some(file) = file else { return http::answer(to, 404, &[], b"nobody picked such a file since the app started") };
+        if head.method == "PUT" && !file.write {
+            return http::answer(to, 400, &[], format!("{} was opened to read. To write there, ask where to save with save()", file.name).as_bytes());
+        }
+        let chosen = Chosen { path: file.folder.clone(), write: file.write, refused: None };
+        let asks = config::Folder { about: String::new(), write: file.write };
+        folders::Call { name: &file.name, asks: &asks, chosen: &|| Some(chosen.clone()) }.answer_one(&file.name, head, from)
+    }
+
     fn window(&self, pid: u32, call: WindowCall) -> Result<Value, String> {
         let app = self.caller(pid).ok_or("this process isn't a running app")?;
         match self.windows.get() {
@@ -1229,6 +1377,8 @@ impl Host {
             on_event: Box::new(on_event),
             windows: OnceLock::new(),
             folders: OnceLock::new(),
+            native: OnceLock::new(),
+            desk: native::Desk::default(),
             clock: Clock::default(),
             jobs: Jobs::new(
                 move |app, queue, what| tells.upgrade().ok_or_else(gone)?.send(app, queue, &what),
@@ -1276,6 +1426,23 @@ impl Host {
     /// every call, so what it says counts at once. Without it nothing is chosen. Only the first call counts.
     pub fn on_folders(&self, handler: impl Fn(&str, &str) -> Option<Chosen> + Send + Sync + 'static) {
         let _ = self.inner.folders.set(Box::new(handler));
+    }
+
+    /// Says who shows notifications and file dialogs. Only the first call counts.
+    pub fn on_native(&self, shows: impl native::Native) {
+        let _ = self.inner.native.set(Box::new(shows));
+    }
+
+    /// The menus and tray icons of the apps that run, for those that have any.
+    pub fn menus(&self) -> native::Menus {
+        let up: Vec<_> = self.inner.apps().values().filter(|a| matches!(a.status, Some(Status::Running { .. }))).filter_map(|a| Some((a.app.clone()?, a.from.as_ref()?.dir.clone()))).collect();
+        up.iter().filter_map(|(app, dir)| Some((app.id.clone(), self.inner.desk.shown(app, dir)?))).collect()
+    }
+
+    /// Someone pressed something of an app's that isn't on a page: a notification, or something in a menu. Its entry
+    /// worker hears of it. An error says that it's no longer there to press.
+    pub fn press(&self, id: &str, press: Press) -> Result<(), String> {
+        self.inner.press(id, press)
     }
 
     /// The app as it was when it last started.

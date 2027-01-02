@@ -41,8 +41,8 @@ enum Ask {
 /// Someone pressed the one with this key: a button of it, or the thing itself.
 type Pressed = Arc<dyn Fn(String, Option<String>) + Send + Sync>;
 
-/// How long showing one can take. The system may have to start something for it.
-const PATIENCE: Duration = Duration::from_secs(5);
+/// How long showing one can take. The system may have to start something for it, and a Mac asks someone the first time.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 60 } else { 5 });
 
 /// What shows them. Nothing runs for it before the first one.
 pub struct Notifier {
@@ -78,7 +78,7 @@ impl Notifier {
     pub fn show(&self, notice: Notice) -> Result<(), String> {
         let (to, said) = mpsc::channel();
         let _ = self.asks().send(Ask::Show(Box::new(notice), to));
-        said.recv_timeout(PATIENCE).unwrap_or_else(|_| Err("what shows notifications here doesn't answer".into()))
+        said.recv_timeout(PATIENCE).unwrap_or_else(|_| Err((if cfg!(target_os = "macos") { "nobody has told macOS yet whether Cell may show notifications. It's in System Settings, under Notifications" } else { "what shows notifications here doesn't answer" }).into()))
     }
 
     /// Takes one away again, if it still shows.

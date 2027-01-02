@@ -56,6 +56,10 @@ pub(crate) enum Route {
     Job,
     /// It's about one of the folders that someone chose for the app.
     Folder,
+    /// It's about notifications, menus or a file dialog. What it asks for is in the body.
+    Native,
+    /// It's about a file that someone picked for the app in such a dialog.
+    Picked,
     Refuse(u16, String),
     /// Pass it on to a worker of another app.
     Forward { port: u16, session: String, worker: String, path: String, by: String },
@@ -68,6 +72,8 @@ pub(crate) trait Calls: Send + Sync + 'static {
     /// The same for its folders.
     fn folder(&self, pid: u32, head: &Head, from: BufReader<&Stream>) -> io::Result<()>;
     fn window(&self, pid: u32, call: WindowCall) -> Result<Value, String>;
+    fn native(&self, pid: u32, body: &[u8]) -> Result<Value, String>;
+    fn picked(&self, pid: u32, head: &Head, from: BufReader<&Stream>) -> io::Result<()>;
 }
 
 fn handle(s: &Stream, calls: &Arc<impl Calls>) -> io::Result<()> {
@@ -87,6 +93,11 @@ fn handle(s: &Stream, calls: &Arc<impl Calls>) -> io::Result<()> {
         }
         Route::Job => calls.job(pid, &head, from),
         Route::Folder => calls.folder(pid, &head, from),
+        Route::Native => match calls.native(pid, &head.body(from, LONGEST)?) {
+            Ok(value) => say(200, &value.to_string()),
+            Err(e) => say(400, &e),
+        },
+        Route::Picked => calls.picked(pid, &head, from),
         Route::Json(value) => say(200, &value.to_string()),
         Route::Refuse(status, why) => say(status, &why),
         // The host alone says who is calling.

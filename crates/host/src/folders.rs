@@ -374,15 +374,25 @@ impl Call<'_> {
 
     /// Answers `/folders/<name>/<call>?path=...`.
     pub fn answer(&self, head: &Head, from: BufReader<&Stream>) -> io::Result<()> {
+        self.carry_out(None, head, from)
+    }
+
+    /// The same for one file in the folder, and nothing else there, whatever the call says.
+    pub fn answer_one(&self, file: &str, head: &Head, from: BufReader<&Stream>) -> io::Result<()> {
+        self.carry_out(Some(file), head, from)
+    }
+
+    fn carry_out(&self, only: Option<&str>, head: &Head, from: BufReader<&Stream>) -> io::Result<()> {
         let to = *from.get_ref();
         // Files can be large, and come from somewhere slow.
         to.patience(None)?;
         let (path, query) = head.target.split_once('?').unwrap_or((&head.target, ""));
         // Decoded once, here. What's encoded twice is a name with a % in it.
         let asked = |name: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(n, _)| *n == name).map(|(_, v)| decode(&v.replace('+', " ")));
-        let at = asked("path").unwrap_or_default();
+        let at = only.map(str::to_owned).or_else(|| asked("path")).unwrap_or_default();
         let mut body = head.stream(from);
         let said = match (head.method.as_str(), path.rsplit('/').next().unwrap_or("")) {
+            (_, "info" | "list") | ("DELETE", _) if only.is_some() => Err("no such call".into()),
             ("GET", "info") => Ok(self.info()),
             ("GET", "list") => self.list(&at, asked("limit").and_then(|l| l.parse().ok()).unwrap_or(ENTRIES.0).clamp(1, ENTRIES.1), asked("cursor").as_deref()),
             ("GET", "stat") => self.stat(&at),

@@ -1,4 +1,4 @@
-// What bindings to windows, extensions, jobs, folders and busy are on Cloudflare, where an app has none of them.
+// What bindings to windows, notifications, dialogs, menus, extensions, jobs, folders and busy are on Cloudflare, where an app has none of them.
 import { RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 
 export class Windows extends WorkerEntrypoint {
@@ -37,6 +37,23 @@ export class Folder extends WorkerEntrypoint {
   read() { return this.list(); }
   write() { return this.list(); }
   delete() { return this.list(); }
+}
+
+export class Notifications extends WorkerEntrypoint {
+  show() { return false; }
+  remove() { return false; }
+}
+
+export class Dialogs extends WorkerEntrypoint {
+  available() { return false; }
+  open() { return []; }
+  save() { return null; }
+  get() { throw new Error("there are no file dialogs on Cloudflare"); }
+}
+
+export class Menus extends WorkerEntrypoint {
+  setMenu() { return false; }
+  setTray() { return false; }
 }
 
 export default { fetch: () => new Response(null, { status: 404 }) };
