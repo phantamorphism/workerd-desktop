@@ -258,6 +258,18 @@ impl Core {
                 self.follow();
                 say(())
             }),
+            // How the system holds apps, and what that means in words.
+            "sandbox" => {
+                let sandbox = self.host().sandbox();
+                let (mut it, says) = (serde_json::to_value(&sandbox).map_err(|e| e.to_string())?, sandbox.says());
+                it["says"] = says.into();
+                say(it)
+            }
+            // Counts for an app from its next start.
+            "set_sandbox" => with!(args, |on: bool| {
+                store.change(|s| s.sandbox = on)?;
+                say(self.host().want_sandbox(on))
+            }),
             // --- Updates of Cell itself ---
             "updates" => say(self.updates()),
             "look_for_update" => say(self.look_for_update()?),

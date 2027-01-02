@@ -5,7 +5,7 @@ import * as internet from "./internet.js";
 
 /** `all` gives the apps, and `told` runs when something changed that the side shows. */
 let now = null, notice = null, cell = null, all = () => [], told = () => {};
-export const load = async () => { const [s, c, , , kept] = await Promise.all([invoke("settings"), invoke("updates"), backups.load(), internet.load(), invoke("kept")]); now = { ...s, kept }; cell = c; };
+export const load = async () => { const [s, c, , , kept, sandbox] = await Promise.all([invoke("settings"), invoke("updates"), backups.load(), internet.load(), invoke("kept"), invoke("sandbox")]); now = { ...s, kept, sandbox }; cell = c; };
 
 /** What's known of a newer Cell, for whoever shows a note about one. */
 export const updates = () => cell;
@@ -28,6 +28,7 @@ async function again() {
 
 const tell = async (what) => { try { notice = null; await what(); } catch (e) { notice = String(e); } await again(); };
 const yesOrNo = (key, label, hint) => check(`set/${key}`, label, now.settings[key], (on) => change({ [key]: on }), { hint });
+const hold = (on) => tell(() => invoke("set_sandbox", { on }));
 const folder = (what, path, size, ...buttons) => h("div", { class: "ui-card place" },
   h("div", { class: "ui-grow" }, h("code", { class: "ui-mono", "data-folder": what }, path), h("small", {}, size)),
   h("div", { class: "ui-row" }, desktop && button("Show", () => tell(() => invoke("reveal", { what })), { "aria-label": `Show the ${what} folder` }), buttons));
@@ -77,6 +78,13 @@ function column() {
     part("Apps", null,
       desktop && field("Where apps open", where, "A window that you move goes on opening where you put it."),
       yesOrNo("resume", "Start the apps that were running when Cell opens")),
+    part("Sandbox", "A second wall around each app, beside the one that workerd has.",
+      check("set/sandbox", "Hold apps to what they need", s.sandbox, (on) => on ? hold(true) : ask({
+        title: "Switch the sandbox off?", say: "Code that breaks out of workerd could then reach all that you can on this computer. Do this only if an app doesn't work with it.", yes: "Switch off",
+        then: () => hold(false),
+      }).then(redraw), { hint: "An app that runs has it from its next start." }),
+      now.sandbox.state === "on" ? h("p", { id: "sandbox-says" }, now.sandbox.says) : h("div", { class: "ui-notice ui-is-wait", id: "sandbox-says" }, icon("warn"), h("span", { class: "ui-grow" }, now.sandbox.says)),
+      h("p", { class: "hint" }, "Native programs and jobs of an app aren't in it. They can do what you can, and Reach says which apps have some.")),
     part("Storage", "Every app's Durable Objects, as SQLite files.",
       folder("storage", now.storage, bytes(now.storageBytes),
         button("Move", () => folderForm({

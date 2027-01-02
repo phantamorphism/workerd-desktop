@@ -42,6 +42,7 @@ fn main() {
                 host.stop(a);
                 json!({ "status": host.status(a) })
             }
+            "sandbox" => json!(host.sandbox()),
             "status" => json!({ "status": host.status(a) }),
             "url" => match host.window_url(a, b) {
                 Ok(url) => json!({ "url": url }),

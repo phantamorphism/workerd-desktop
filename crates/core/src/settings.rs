@@ -22,6 +22,8 @@ pub struct Settings {
     pub save_logs: bool,
     /// Look once a day for new versions: of the apps that came from Git, and of Cell itself where it runs from a clone.
     pub updates: bool,
+    /// Have the system hold each app's workerd to what the app needs, where it can.
+    pub sandbox: bool,
     /// How big an app's log file gets before a new one takes its place.
     pub log_megabytes: u32,
     /// Whether the sidebar is only a strip of icons.
@@ -43,7 +45,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { place: Place::Inside, resume: true, save_logs: true, updates: true, log_megabytes: 10, folded: false, storage: None, logs: None, sources: Vec::new(), backup: Backup::default(), others: Map::new() }
+        Self { place: Place::Inside, resume: true, save_logs: true, updates: true, sandbox: true, log_megabytes: 10, folded: false, storage: None, logs: None, sources: Vec::new(), backup: Backup::default(), others: Map::new() }
     }
 }
 

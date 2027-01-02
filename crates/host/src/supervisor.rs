@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::engine;
-use crate::service::{Kept, Task};
+use crate::sandbox::{self, Room};
+use crate::service::{At, Kept, Task};
 
 const DRAIN: Duration = Duration::from_secs(3);
 pub(crate) const SERVICE_START: Duration = Duration::from_secs(10);
@@ -75,7 +76,17 @@ pub(crate) struct Spec {
     pub experimental: bool,
     /// What this run's containers are labelled with, for an app that can have some.
     pub containers: Option<String>,
+    /// What its workerd is held to, unless it isn't, and whether this system can judge each connection that it makes.
+    #[serde(default)]
+    pub room: Option<(Room, bool)>,
     pub env: BTreeMap<String, String>,
+}
+
+impl Spec {
+    /// The folders that its workerd keeps data in, by what it calls them.
+    fn kept(&self) -> BTreeMap<&'static str, PathBuf> {
+        [("objects", self.has_objects), ("buckets", self.has_buckets), ("queues", self.has_queues)].into_iter().filter(|(_, has)| *has).map(|(name, _)| (name, self.state.join(name))).collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -332,6 +343,26 @@ pub(crate) fn hold(pid: u32) -> bool {
     false
 }
 
+/// What the host said about an app's network, with the places that are known here.
+fn whole_room(spec: &Spec) -> Option<(Room, bool)> {
+    let (mut room, gate) = spec.room.clone()?;
+    room.read.extend(spec.config.parent().map(Path::to_owned));
+    room.read.extend((!spec.assets.is_empty()).then(|| spec.state.join("assets")));
+    room.write.extend(spec.kept().into_values());
+    room.sockets.extend(spec.services.keys().map(|name| socket_path(&spec.sockets, name)));
+    room.sockets.extend(spec.doors.values().cloned());
+    for task in spec.servers.values() {
+        match &task.at {
+            At::Socket(path) => room.sockets.push(path.clone()),
+            At::Port(port) => drop(room.ports.insert(*port)),
+        }
+    }
+    // Only an app that calls the host gets there.
+    room.host = room.host.filter(|_| spec.host.is_some());
+    room.port = spec.port;
+    Some((room, gate))
+}
+
 /// Runs one app until it's told to stop or workerd ends. An error is why it isn't running any more.
 fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result<(), String> {
     let _sockets = RemoveDir(spec.sockets.clone());
@@ -349,7 +380,20 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
         servers.push(Kept::start(task, |out| drop(forward(&spec.id, name, out, None)), tell).map_err(|why| say(&why))?);
     }
 
-    let mut cmd = Command::new(&spec.workerd);
+    let kept = spec.kept();
+    for dir in kept.values() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    // Their places are in the config, and it's the same wherever the app is.
+    let links = spec.state.join("assets");
+    let _ = fs::remove_dir_all(&links);
+    for (name, dir) in &spec.assets {
+        fs::create_dir_all(&links).and_then(|()| symlink(dir, links.join(name))).map_err(|e| format!("{}: {e}", links.display()))?;
+    }
+    let (mut cmd, held) = match whole_room(spec) {
+        None => (Command::new(&spec.workerd), None),
+        Some((room, gate)) => sandbox::hold(&spec.workerd, &room, gate).map(|(cmd, held)| (cmd, Some(held))).map_err(|e| format!("its sandbox can't be made: {e}"))?,
+    };
     cmd.arg("serve");
     // Without this, an error that a worker doesn't catch is known to nobody. `Errors` leaves out the rest.
     cmd.arg("--verbose");
@@ -358,16 +402,8 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
     }
     cmd.arg(&spec.config).arg("--control-fd").arg(CONTROL_FD.to_string());
     cmd.arg("--socket-addr").arg(format!("main=127.0.0.1:{}", spec.port));
-    for (name, _) in [("objects", spec.has_objects), ("buckets", spec.has_buckets), ("queues", spec.has_queues)].into_iter().filter(|(_, has)| *has) {
-        let dir = spec.state.join(name);
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for (name, dir) in &kept {
         cmd.arg("--directory-path").arg(format!("{name}={}", dir.display()));
-    }
-    // Their places are in the config, and it's the same wherever the app is.
-    let links = spec.state.join("assets");
-    let _ = fs::remove_dir_all(&links);
-    for (name, dir) in &spec.assets {
-        fs::create_dir_all(&links).and_then(|()| symlink(dir, links.join(name))).map_err(|e| format!("{}: {e}", links.display()))?;
     }
     if spec.experimental {
         cmd.arg("--experimental");
@@ -405,9 +441,10 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
     let pid = workerd.0.id();
     write_holder(&lock, Some(pid), &spec.sockets).map_err(|e| e.to_string())?;
     drop(lock);
+    let calls = if held.is_some_and(|h| h.answers_for_it()) { std::process::id() } else { pid };
     for (_, stdin) in &mut services {
         // A service answers this process and no other.
-        let _ = writeln!(stdin, "{pid}");
+        let _ = writeln!(stdin, "{calls}");
     }
     report(&Report::Started { id: spec.id.clone(), pid });
 

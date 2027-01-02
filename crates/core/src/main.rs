@@ -374,6 +374,10 @@ fn status() -> Answer<()> {
         Some(address) => println!("  In a browser: {address}"),
         None => println!("  In a browser: not now. `cell start` opens a port for one."),
     }
+    // The same goes for this.
+    if let Some(says) = core.ask::<Value>("sandbox", json!({})).ok().filter(|s| s["state"] != "on" || s["programs"] == false).and_then(|s| Some(plain(s["says"].as_str()?))) {
+        println!("  {says}");
+    }
     println!("  {}{}", many(hello.running.len(), "app"), if hello.running.is_empty() { " running" } else { " running:" });
     for (id, name) in hello.running {
         println!("    {name} ({id}){}", memory.get(&id).map_or(String::new(), |b| format!(", {} MB", b / 1024 / 1024)));

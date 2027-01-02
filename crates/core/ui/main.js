@@ -114,7 +114,7 @@ async function refreshTab() {
     if (tab === "services") doc.jobs = await invoke("jobs", { id: current });
     if (tab === "queues") doc.queues = await invoke("queues", { id: current });
     if (tab === "folders") doc.folders = await invoke("folders", { id: current });
-    if (tab === "reach") doc.found = await invoke("look", { dir: apps.find((a) => a.id === current).dir });
+    if (tab === "reach") [doc.found, doc.sandbox] = await Promise.all([invoke("look", { dir: apps.find((a) => a.id === current).dir }), invoke("sandbox")]);
     if (tab === "containers") doc.containers = await invoke("containers", { id: current });
     if (tab === "extensions") doc.comes = await invoke("look", { dir: apps.find((a) => a.id === current).dir }).catch(() => null);
     if (tab === "storage") doc.storage = await invoke("storage", { id: current });
@@ -613,7 +613,7 @@ const views = {
   folders: (app) => folders.draw(app, aboutFolders()),
 
   reach: (app, id) => {
-    const x = open.get(id).found, own = apps.find((a) => a.id === id), named = (i) => apps.find((a) => a.id === i)?.name ?? i;
+    const { found: x, sandbox } = open.get(id), own = apps.find((a) => a.id === id), named = (i) => apps.find((a) => a.id === i)?.name ?? i;
     if (!x) return h("p", {}, "Its app.json can't be read.");
     /** One thing that an app asks another, with a switch. `who` has it in its bindings. */
     const asking = (who, what, label, hint) => check(`reach/${who.id}/${what}`, label, !who.silent?.includes(what), (on) => act(who.id, async () => { await invoke("let_ask", { id: who.id, what, on }); await refresh(); render(); }), { hint });
@@ -621,6 +621,8 @@ const views = {
     const each = Object.entries(app.workers);
     return [
       h("section", { id: "can-reach" }, h("h3", {}, `What ${x.name} can reach`), market.reach(x, apps.find((a) => a.id === x.extends?.app))),
+      h("section", { id: "held" }, h("h3", {}, "If its code broke out"), sandbox.state === "on" ? h("p", {}, sandbox.says) : h("div", { class: "ui-notice ui-is-wait" }, icon("warn"), h("span", { class: "ui-grow" }, sandbox.says)),
+        (x.services.length > 0 || Object.keys(app.jobs ?? {}).length > 0) && h("p", { class: "hint" }, "Its native programs and jobs are outside of that.")),
       microphone.draw(own, (allow) => act(id, async () => { await invoke("set_microphone", { id, allow }); await refresh(); render(); })),
       (each.length > 1 || x.beside.length > 0) && h("section", {}, h("h3", {}, "Each of its workers"), h("dl", { class: "ui-facts" }, each.map(([name, w]) => [h("dt", {}, name), h("dd", {}, market.sites(w.network))]))),
       x.asks.length > 0 && h("section", {}, h("h3", {}, "Asks other apps"), x.asks.map((what) => { const [to, offer] = what.split("/"); return asking(own, what, `${named(to)}, for ${offer}`, apps.some((a) => a.id === to) ? (running(to) ? null : `${named(to)} isn't running`) : "That app isn't here"); })),

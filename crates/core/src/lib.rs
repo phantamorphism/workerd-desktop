@@ -214,7 +214,7 @@ impl Core {
         let (logs, events) = (Arc::new(Mutex::new(Logs::default())), Arc::new(Events::default()));
         let registry = Arc::new(Registry::load(data.join("apps.json"))?);
         let folders = Arc::new(Folders { registry: registry.clone(), store: store.clone(), data: data.clone() });
-        let host = new_host(&storage, &logs, &events, &folders)?;
+        let host = new_host(&storage, &logs, &events, &folders, store.get().sandbox)?;
         Backups::sweep(&storage);
         programs::tidy();
         let core = Self {
@@ -452,7 +452,7 @@ impl Core {
                     Err(e)
                 }
             });
-            *host = new_host(&self.store.storage(), &self.logs, &self.events, &self.folders).map_err(|e| format!("{e}. Open Cell again to go on."))?;
+            *host = new_host(&self.store.storage(), &self.logs, &self.events, &self.folders, self.store.get().sandbox).map_err(|e| format!("{e}. Open Cell again to go on."))?;
             moved
         });
         thread::scope(|scope| {
@@ -515,7 +515,7 @@ impl Core {
     }
 }
 
-fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>, folders: &Arc<Folders>) -> Answer<Arc<Host>> {
+fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>, folders: &Arc<Folders>, sandbox: bool) -> Answer<Arc<Host>> {
     let (to, files) = (events.clone(), logs.clone());
     let host = Host::new(Tools::from_env(), storage, move |event| match event {
         cell_host::Event::Status { id, status } => to.tell("status", (id, status)),
@@ -527,6 +527,7 @@ fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>, folde
         cell_host::Event::Containers { id } => to.tell("containers", id),
         cell_host::Event::Waiting => to.tell("waiting", ()),
     })?;
+    host.want_sandbox(sandbox);
     let to = events.clone();
     host.on_windows(move |app, call| to.ask(app, &call));
     let folders = folders.clone();

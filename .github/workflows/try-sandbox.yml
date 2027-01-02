@@ -1,0 +1,37 @@
+name: try the sandbox
+on:
+  push:
+    branches: [claude/storage-and-sandbox-7w3x8v]
+permissions:
+  contents: read
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel, ubuntu-24.04, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: node scripts/prepare.mjs && cargo build -p cell-host -p cell-core -p notes-vault --bins --examples
+      - run: cargo test -p cell-host --lib sandbox
+      - run: node test/sandbox.mjs
+        if: always()
+        timeout-minutes: 4
+        env: { CELL_TEST_ONLINE: 1 }
+      - name: the other tests
+        if: always()
+        timeout-minutes: 14
+        run: |
+          bad=0
+          for t in host services queues loader jobs busy classes saves brings folders reach hold; do
+            export TMPDIR=$(mktemp -d "${RUNNER_TEMP}/t.XXXX")
+            perl -e 'alarm 150; exec @ARGV' node test/$t.mjs > out.log 2>&1 || bad=1
+            echo "== $t: $(grep passed out.log | tail -1)"; grep FAIL out.log || true
+            grep -q passed out.log || tail -15 out.log
+          done
+          exit $bad

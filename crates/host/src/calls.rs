@@ -1,7 +1,7 @@
 //! What workers ask of the host. They reach it over one Unix socket, and the kernel says which
 //! workerd is calling, so an app can only ever speak for itself.
 
-use std::io::{self, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
@@ -62,6 +62,8 @@ pub(crate) enum Route {
 }
 
 pub(crate) trait Calls: Send + Sync + 'static {
+    /// The process that connects for the workerds that are held in a sandbox, and its word.
+    fn gate(&self) -> (u32, &str);
     fn route(self: &Arc<Self>, pid: u32, head: &Head) -> Route;
     /// Answers what a worker asks of its app's jobs. Files stream in and out.
     fn job(self: &Arc<Self>, pid: u32, head: &Head, from: BufReader<&Stream>) -> io::Result<()>;
@@ -73,8 +75,15 @@ pub(crate) trait Calls: Send + Sync + 'static {
 fn handle(s: &Stream, calls: &Arc<impl Calls>) -> io::Result<()> {
     s.patience(Some(Duration::from_secs(5)))?;
     let Stream::Unix(peer) = s else { return Ok(()) };
-    let pid = peer_pid(peer)?;
+    let mut pid = peer_pid(peer)?;
     let mut from = BufReader::new(s);
+    let (gate, word) = calls.gate();
+    if pid == gate {
+        // It says for whom, before that one can say anything.
+        let mut first = String::new();
+        from.by_ref().take(128).read_line(&mut first)?;
+        pid = crate::sandbox::introduced(&first, word).ok_or(io::ErrorKind::InvalidData)?;
+    }
     let head = Head::read(&mut from)?;
     let say = |status, body: &str| answer(s, status, &[], body.as_bytes());
     match calls.route(pid, &head) {

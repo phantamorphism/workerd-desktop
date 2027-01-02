@@ -27,6 +27,7 @@ pub mod package;
 pub mod packages;
 pub mod programs;
 mod reach;
+pub mod sandbox;
 pub mod secrets;
 mod service;
 mod sftp;
@@ -69,11 +70,15 @@ use jobs::Jobs;
 pub use jobs::{Run as JobRun, Shown as JobShown, State as JobState};
 pub use supervisor::touch;
 pub use swap::{Replaced, STAYS};
+pub use sandbox::Sandbox;
+use sandbox::Room;
 use service::{At, Task};
 use supervisor::{Order, Report, Spec};
 use waits::Wait;
 pub use waits::{KEPT, Ready, StopsFor, Waiting, Work};
 
+/// The environment's word on the sandbox: `off` starts apps without one.
+const SANDBOX: &str = "CELL_SANDBOX";
 const SUPERVISE: &str = "--cell-host-supervise";
 /// What starting an app says when someone told it to stop meanwhile.
 pub const STOPPED: &str = "it was stopped while starting";
@@ -102,6 +107,10 @@ pub fn init() {
     if keeper::is_keeper(role.as_deref()) {
         listen_to_signals();
         keeper::keep(args);
+        std::process::exit(0);
+    }
+    if sandbox::is_check(role.as_deref()) {
+        sandbox::check(args);
         std::process::exit(0);
     }
     if role.as_deref() == Some(OsStr::new(tend::TEND)) {
@@ -297,6 +306,12 @@ struct Inner {
     tools: Tools,
     state: PathBuf,
     socket: PathBuf,
+    /// The supervisor's process, and what only that one and this know.
+    supervisor: u32,
+    word: String,
+    /// Whether apps are to be held in a sandbox, and what came out when that was tried. Nothing yet while it is.
+    wants_sandbox: AtomicBool,
+    sandbox: (Mutex<Option<Sandbox>>, Condvar),
 }
 
 type WindowHandler = dyn Fn(&App, WindowCall) -> Result<Value, String> + Send + Sync;
@@ -903,7 +918,11 @@ impl Inner {
             settled.said.into_iter().for_each(|line| self.log(&id, "host", line));
             Ok(spec)
         });
-        let spec = spec.and_then(|spec| self.order(&Order::Start(Box::new(spec))));
+        let spec = spec.and_then(|spec| self.order(&Order::Start(Box::new(spec)))).and_then(|()| {
+            // Someone may have stopped it while it was being made, when the supervisor didn't know of it yet.
+            let stops = self.apps().get(&id).is_some_and(|a| a.status == Some(Status::Stopping));
+            if stops { self.order(&Order::Stop { id: id.clone() }) } else { Ok(()) }
+        });
         if let Err(reason) = spec {
             self.engine.leave(&id);
             self.log(&id, "host", reason.clone());
@@ -973,6 +992,7 @@ impl Inner {
         }
         vars.insert("HOST_TOKEN".into(), token.clone());
         self.apps().get_mut(&app.id).unwrap().token = token;
+        let gate_socket = gate.as_ref().map(|g| g.socket.clone());
         let port = choose_port(&state, app.port)?;
         let sockets = socket_dir()?;
         let (mut services, mut servers, mut keys) = <(BTreeMap<_, _>, BTreeMap<_, _>, Vec<_>)>::default();
@@ -990,6 +1010,21 @@ impl Inner {
             }
         }
         vars.extend(keys);
+        let sandbox = self.sandbox();
+        if let Sandbox::Unable { .. } = sandbox {
+            self.log(&app.id, "host", format!("it isn't held in a sandbox. {}", sandbox.says()));
+        }
+        let room = sandbox.holds().map(|gate| {
+            let mut room = Room::of(app);
+            room.host = Some((self.socket.clone(), self.word.clone()));
+            room.sockets.extend(gate_socket);
+            // The config of a published app can be links to this.
+            room.read.extend(from.programs.is_some().then(|| dir.join(package::BUILD)));
+            // What builds such a folder can throw it away and make it again, and the system goes by the folder itself and
+            // not by its name. So it's the one around that, if that is still the app's own.
+            room.read.extend(assets.values().map(|a| a.parent().filter(|around| from.programs.is_none() && around.starts_with(dir)).unwrap_or(a).to_owned()));
+            (room, gate)
+        });
         Ok(Spec {
             id: app.id.clone(),
             workerd: self.tools.workerd.clone(),
@@ -1008,8 +1043,18 @@ impl Inner {
             experimental: app.kept().iter().any(|(_, k)| !k.seen) || !assets.is_empty() || !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.loads_code() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
             assets,
             containers: gate.map(|g| g.session),
+            room,
             env: vars,
         })
+    }
+
+    /// How apps are held from their next start on. This waits until that's known.
+    fn sandbox(&self) -> Sandbox {
+        if !self.wants_sandbox.load(Ordering::SeqCst) {
+            return Sandbox::Off;
+        }
+        let found = self.sandbox.1.wait_while(self.sandbox.0.lock().unwrap(), |found| found.is_none()).unwrap();
+        found.clone().expect("it was waited for")
     }
 
     fn stop(&self, id: &str) {
@@ -1090,6 +1135,10 @@ impl Inner {
 }
 
 impl calls::Calls for Inner {
+    fn gate(&self) -> (u32, &str) {
+        (self.supervisor, &self.word)
+    }
+
     fn route(self: &Arc<Self>, pid: u32, head: &http::Head) -> Route {
         let Some(app) = self.caller(pid) else {
             return Route::Refuse(403, "this process isn't a running app".into());
@@ -1256,6 +1305,7 @@ impl Host {
             let _ = supervisor.wait();
             return Err(format!("another copy is already running with the data in {}", state.display()));
         }
+        let word = random_hex()?;
         // Only the one host with this data gets here.
         swap::recover(&state)?;
         let inner = Arc::new_cyclic(|this: &std::sync::Weak<Inner>| {
@@ -1291,12 +1341,23 @@ impl Host {
             tools,
             state: state.clone(),
             socket,
+            supervisor: supervisor.id(),
+            word,
+            wants_sandbox: AtomicBool::new(env::var_os(SANDBOX).is_none_or(|how| how != "off")),
+            sandbox: Default::default(),
             }
         });
         let watches = inner.clone();
         thread::spawn(move || watches.watch_clock());
         let engine = inner.engine.clone();
         thread::spawn(move || engine.clear_up_old());
+        // While the first app is being made, so that it's known by the time that it starts.
+        let tries = inner.clone();
+        thread::spawn(move || {
+            let found = sandbox::look(&tries.tools.workerd);
+            *tries.sandbox.0.lock().unwrap() = Some(found);
+            tries.sandbox.1.notify_all();
+        });
         calls::serve(listener, inner.clone());
         let (to, at) = (inner.clone(), state.clone());
         thread::spawn(move || {
@@ -1598,6 +1659,16 @@ impl Host {
     /// whoever has checked who is asking.
     pub fn gate(&self, id: &str) -> Option<(u16, String)> {
         self.inner.way_to(id)
+    }
+
+    /// How apps are held to what they need of this computer. The first call can take a moment.
+    pub fn sandbox(&self) -> Sandbox {
+        self.inner.sandbox()
+    }
+
+    /// Whether apps are to be held like that, from their next start on. The environment's word goes first.
+    pub fn want_sandbox(&self, on: bool) {
+        self.inner.wants_sandbox.store(on && env::var_os(SANDBOX).is_none_or(|how| how != "off"), Ordering::SeqCst);
     }
 
     /// What each Durable Object class of an app has, with this app.json: its own classes, and what's left of others.
