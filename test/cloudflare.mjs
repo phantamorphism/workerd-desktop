@@ -54,6 +54,8 @@ try {
   const clock = make("clock", "test/clock"), read = (f) => JSON.parse(readFileSync(join(clock.out, f)));
   check("schedules are Cron Triggers", read("dev-example-clock.jsonc").triggers.crons.join() === "* * * * *,0 0 1 1 *" && read("dev-example-clock-late.jsonc").triggers.crons.join() === "30 2 * * *" && clock.said.includes("Cron Triggers"));
   check("and pass a dry run", deploys(clock));
+  const songs = make("filled", "test/filled");
+  check("settings are variables with their defaults", JSON.stringify(read("dev-example-clock.jsonc").vars) === undefined && JSON.stringify(JSON.parse(readFileSync(join(songs.out, "dev-example-filled.jsonc"))).vars) === JSON.stringify({ LOUD: false, MOST: 20, SERVER: "https://demo.example.com" }) && songs.said.includes("TEAM of web isn't there until you add a variable: Your team's number."), songs.said);
   const reach = make("reach", "test/reach"), news = make("reach-news", "test/reach-news");
   check("it says what doesn't hold there", ["gets the secret KEY itself there", "has no HERE: http://localhost:8803", "Deploy dev.example.news first", "\"network\" in app.json doesn't hold"].every((s) => reach.said.includes(s)), reach.said);
   // Only what the other app offers to all is there, so a binding to anything else has nothing to lead to.

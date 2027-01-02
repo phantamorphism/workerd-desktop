@@ -1,0 +1,23 @@
+{
+  "id": "dev.example.filled",
+  "name": "Songs",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "web.js",
+      "bindings": {
+        "SERVER": { "setting": "server" },
+        "MOST": { "setting": "most" },
+        "LOUD": { "setting": "loud" },
+        "TEAM": { "setting": "team" }
+      }
+    }
+  },
+  "settings": {
+    "server": { "about": "The address of your music server", "default": "https://demo.example.com" },
+    "most": { "about": "How many songs to get at once", "default": 20 },
+    "loud": { "about": "Starts loud", "default": false },
+    "team": { "about": "Your team's number", "kind": "number" }
+  },
+  "windows": { "main": {} }
+}

@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { get, request } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -57,6 +57,24 @@ export const serve = async (env, ...apps) => {
 
 /** What `test` gives once it gives something, or nothing after so many tries. */
 export const until = async (test, tries = 150) => { for (let i = 0; i < tries; i++) { const it = await test(); if (it) return it; await sleep(100); } return null; };
+
+/** What an app says on its first page when it runs with no Cell, or why it doesn't run. */
+export async function byItself(env, dir) {
+  const p = spawn(core, ["run", dir], { env, stdio: ["ignore", "ignore", "pipe"] }), over = new Promise((done) => p.on("exit", done));
+  let said = "";
+  p.stderr.on("data", (d) => { said += d; });
+  // Its address has a name of its own, which only browsers know without asking.
+  const read = (url, headers) => new Promise((done, no) => get(url, { headers, lookup: (_, o, back) => (o.all ? back(null, [{ address: "127.0.0.1", family: 4 }]) : back(null, "127.0.0.1", 4)) }, (r) => {
+    let s = "";
+    r.on("data", (d) => { s += d; }).on("end", () => done({ s, cookie: r.headers["set-cookie"]?.[0].split(";")[0] }));
+  }).on("error", no));
+  const at = await until(() => p.exitCode !== null || addressIn(said));
+  if (at === true) return said;
+  const it = JSON.parse((await read(new URL("/", at), { cookie: (await read(at)).cookie })).s);
+  p.kill("SIGTERM");
+  await over;
+  return it;
+}
 
 /** A core with its own data, and what one does with it. */
 export function cell(name, more) {

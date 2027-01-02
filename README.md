@@ -21,6 +21,7 @@ cell update                           # new versions of the apps that came from 
 cell restart notes                    # runs its new code, and that of its extensions
 cell get notes                        # what an app needs here, such as its npm packages or a server
 cell secret notes AUTHOR              # sets a password or key that an app asks for
+cell set songs server http://studio.local:4533   # fills in a setting that isn't secret
 cell connect github                   # links your account there, for the apps that you let use it
 cell backup --to <folder>             # keeps copies of the apps' data there
 ```
@@ -242,13 +243,16 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
   `wrangler deploy --dry-run --outdir dist`, `"bundled": true` runs that as it is. `objects` lists the Durable Object classes a worker exports, and [what became of others](#when-a-class-gets-another-name). They can have
   [containers](#containers), and `assets` a [folder of files](#a-folder-of-files) that it serves.
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `key`, `job`, `bucket`, `folder`,
-  `queue`, `topic`, `secret`, `connection`, `app`, `local`, `assets`, `busy`, `loader`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add
+  `queue`, `topic`, `secret`, `setting`, `connection`, `app`, `local`, `assets`, `busy`, `loader`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add
   more. A worker can reach nothing it isn't bound to, apart from the public internet. `network` keeps it to a list of sites or
   turns that off. See [What an app may reach](#what-an-app-may-reach).
 - **Secrets:** app.json holds their names. The values are in the system's keychain. Set them in the app's settings, or
   from a terminal: `cell secret <app> <name>` asks for the value without showing it, or reads it from another program,
   as in `cell secret notes KEY < key.txt`. The value is never part of the command, where the shell and other programs
-  could see it. `<app>` can be a folder too, for an app that only runs by itself.
+  could see it. `<app>` can be a folder too, for an app that only runs by itself. One that isn't set isn't in `env` at all,
+  as on Cloudflare, so `env.KEY` is `undefined` then.
+- **`settings`:** what differs per computer and isn't secret, such as an address. See
+  [Settings that someone fills in](#settings-that-someone-fills-in).
 - **`services`:** programs that start with the app, such as a vault in Rust, or [containers](#a-container-beside-an-app). A program answers HTTP
   on a Unix socket: it prints `ready` once it listens, then reads one line from stdin, the only
   process id it should answer. See `examples/notes/vault`. It can also be
@@ -922,6 +926,36 @@ Under **Choose folder**, someone can also name another computer and a folder the
 - **One line for each computer,** for all apps. It ends after five minutes without use, when no app has a folder there any
   more, and with Cell.
 
+## Settings that someone fills in
+
+An address or a number can differ from one computer to the next, without being a secret. The app says what it is, and what
+it is without anyone's help:
+
+```json
+"bindings": { "SERVER": { "setting": "server" }, "MOST": { "setting": "most" }, "TEAM": { "setting": "team" } }
+```
+```json
+"settings": {
+  "server": { "about": "The address of your music server", "default": "https://demo.example.com" },
+  "most": { "about": "How many songs to get at once", "default": 20 },
+  "team": { "about": "Your team's number", "kind": "number" }
+}
+```
+
+Whoever uses the app fills them in, in its settings under **Settings**, or from a terminal: `cell set songs` lists them,
+`cell set songs most 50` fills one in, and `cell set songs most --default` takes that back. A change counts from the app's next start.
+
+- **`env` has the value itself,** as text, a number, or `true` or `false`. Which of them it is, the default says, or `kind`: `text`,
+  `number` or `switch`. One with no default that nobody filled in isn't in `env`.
+- **They're for this computer.** They're in `settings.json` in the app's folder of data, and not in `app.json`, in backups or in what
+  you publish. Anyone who can read your files can read them, so a password or key is a [secret](#an-app).
+- **When a new version wants another kind of value,** what was filled in no longer counts, and the default does.
+- **They open nothing.** A server in the house is still out of reach for a worker, whatever is filled in. For that there's
+  [`local`](#one-address-in-the-house), whose address can be changed on each computer too.
+- **On Cloudflare** each is a variable of the Worker with its default.
+- **An app that runs with `--standalone`, or that you publish,** reads the same `settings.json` in its own folder of data, and has no page to
+  fill it in yet.
+
 ## Pictures in a sandboxed frame
 
 An app that shows a page it doesn't trust puts it in a frame with `sandbox`. To a browser that frame is another
@@ -1175,8 +1209,7 @@ Without `APPLE_SIGNING_IDENTITY`, a Mac build is signed for your own Mac only. T
 you need a Developer ID certificate and
 [Tauri's signing settings](https://v2.tauri.app/distribute/sign/macos/).
 
-A published app can't ask for its secrets yet, so `env` holds `null` for those that aren't in the
-keychain.
+A published app can't ask for its secrets yet, so those that aren't in the keychain aren't in `env`.
 
 ## Deploy to Cloudflare
 
@@ -1204,6 +1237,7 @@ and with the same bundled code, and prints the commands to try and deploy them. 
 - **Code that comes while it runs** works the same there. It needs a paid Workers plan, and its limits are kept.
 - **Secrets** are Worker secrets with the same names in `env`. One that's only for some sites is an ordinary one there: the
   worker sees it. Nor does a list of sites hold. In place of [your accounts](#your-accounts) it's a token that you make for it.
+- **Settings** are variables with their defaults. Those without one are for you to add, and it says which.
 - **Another app** is a service binding. Deploy that app first, in the same account.
 - **An address in the house** isn't reached from there. The project says what to add: a service of Workers VPC, through a
   tunnel.

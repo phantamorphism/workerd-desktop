@@ -9,6 +9,7 @@
 //!   cell-core get <app or folder> [--yes] [--scripts]   the programs and packages that an app needs on this computer, and with the
 //!                                         last also what packages run when they're installed
 //!   cell-core secret <app> [name] [--delete]   the secrets an app asks for, or the value of one, from the terminal or stdin
+//!   cell-core set <app> [name] [value | --default]   what an app lets you fill in that isn't secret, or a value for one
 //!   cell-core restart <app>           the app and the extensions of it that run, with the code they have now
 //!   cell-core status | stop
 //!   ... --now                         with stop, restart, update and restore: an app that's in the middle of something isn't waited for
@@ -43,6 +44,7 @@ use cell_core::patience::during;
 use cell_core::programs::Heard;
 use cell_core::{Answer, Hello, already, data_folder, programs, serve};
 use cell_host::App;
+use cell_host::config::Sort;
 use cell_host::programs::Step;
 use cell_host::tend::Cancel;
 use serde::Deserialize;
@@ -358,6 +360,44 @@ fn restart(named: &str, now: bool) -> Answer<()> {
     println!("{name} runs with the code that's in its folder now{}.", if with.is_empty() { String::new() } else { format!(", and so do {}", with.join(", ")) });
     let failed: Vec<_> = done["failed"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     if failed.is_empty() { Ok(()) } else { Err(failed.join("\n")) }
+}
+
+/// What an app lets someone fill in, and what it has now.
+fn filled(app: &str) -> Answer<()> {
+    let core = running()?;
+    let (id, name) = find(&core, app)?;
+    let all: Vec<Value> = core.ask("filled", json!({ "id": id }))?;
+    if all.is_empty() {
+        println!("{name} has no settings of its own.");
+    }
+    for s in &all {
+        let show = |v: &Value| match v {
+            Value::Bool(on) => if *on { "on" } else { "off" }.to_owned(),
+            v => plain(v.as_str().map_or_else(|| v.to_string(), str::to_owned).as_str()),
+        };
+        let now = match (&s["filled"], &s["default"]) {
+            (Value::Null, Value::Null) => "not set".into(),
+            (Value::Null, own) => format!("{} (the app's own)", show(own)),
+            (v, _) => show(v),
+        };
+        println!("{}: {now}\n    {}", plain(s["name"].as_str().unwrap_or_default()), plain(s["about"].as_str().unwrap_or_default()));
+    }
+    Ok(())
+}
+
+fn fill_in(app: &str, setting: &str, text: Option<&str>) -> Answer<()> {
+    let core = running()?;
+    let (id, name) = find(&core, app)?;
+    let all: Vec<Value> = core.ask("filled", json!({ "id": id }))?;
+    let Some(one) = all.iter().find(|s| s["name"] == setting) else {
+        let has: Vec<_> = all.iter().filter_map(|s| s["name"].as_str()).collect();
+        return Err(format!("{name} has no setting {setting}. {}", if has.is_empty() { "It has none at all".into() } else { format!("It has: {}", has.join(", ")) }));
+    };
+    let value = text.map(|t| Sort::read(serde_json::from_value(one["kind"].clone()).map_err(|e| e.to_string())?, t)).transpose().map_err(|e| format!("{setting}: {e}"))?;
+    core.ask::<Value>("fill_in", json!({ "id": id, "name": setting, "value": value }))?;
+    println!("{}", if text.is_some() { format!("{setting} is filled in.") } else { format!("{setting} is the app's own again.") });
+    println!("It counts from the app's next start.");
+    Ok(())
 }
 
 fn status() -> Answer<()> {
@@ -819,6 +859,15 @@ fn main() -> ExitCode {
                 _ => Err("Give an app, or an app and a secret's name. The value isn't part of the command: it's asked for, or read from stdin.".into()),
             }
         }
+        ("set", _) => {
+            let usual = words.iter().position(|w| w == "--default").map(|i| words.remove(i)).is_some();
+            match &words[..] {
+                [app] if !usual => filled(app),
+                [app, name] if usual => fill_in(app, name, None),
+                [app, name, value] if !usual => fill_in(app, name, Some(value.as_str())),
+                _ => Err("Give an app, or an app, a setting's name and its value. `--default` in place of the value is the app's own again.".into()),
+            }
+        }
         ("restart", [_]) => restart(&words[0], now),
         ("status", []) => status(),
         ("stop", []) => stop(now),
@@ -849,7 +898,7 @@ fn main() -> ExitCode {
         }
         ("copies", [_]) => copies(&words[0]),
         ("restore", [_, _]) => restore(&words[0], &words[1], now),
-        _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, install <address>, update [app], get <app or folder>, secret <app> [name], restart <app>, status, stop, check, backup, copies <app>, restore <app> <copy>, or data <app> [class --delete]".into()),
+        _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, install <address>, update [app], get <app or folder>, secret <app> [name], set <app> [name] [value], restart <app>, status, stop, check, backup, copies <app>, restore <app> <copy>, or data <app> [class --delete]".into()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

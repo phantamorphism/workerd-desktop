@@ -6,6 +6,7 @@ import * as connections from "./connections.js";
 import * as containers from "./containers.js";
 import * as display from "./display.js";
 import { $, ask, bar, button, bytes, check, closeDialog, code, crumb, desktop, dialog, empty, facts, field, folderForm, glyph, h, icon, invoke, listen, oneOf, problem, title } from "./dom.js";
+import * as filled from "./filled.js";
 import * as folders from "./folders.js";
 import * as git from "./git.js";
 import * as internet from "./internet.js";
@@ -19,9 +20,9 @@ import * as waiting from "./waiting.js";
 
 /** The settings of one app. */
 market.knows(() => apps);
-const TABS = { workers: "Workers", windows: "Windows", display: "Display", services: "Programs", queues: "Queues", containers: "Containers", extensions: "Extensions", secrets: "Secrets", folders: "Folders", reach: "Reach", internet: "Internet", storage: "Storage", backups: "Backups", logs: "Logs", file: "app.json" };
+const TABS = { workers: "Workers", windows: "Windows", display: "Display", services: "Programs", queues: "Queues", containers: "Containers", extensions: "Extensions", secrets: "Secrets", filled: "Settings", folders: "Folders", reach: "Reach", internet: "Internet", storage: "Storage", backups: "Backups", logs: "Logs", file: "app.json" };
 /** Those that show only for an app that has to do with them. */
-const SOME = { containers: containers.has, folders: folders.has };
+const SOME = { containers: containers.has, filled: filled.has, folders: folders.has };
 /** What keeps an app that runs from having its containers, by its id. */
 let troubles = {};
 /** The containers that stay up by themselves, of every app. */
@@ -54,7 +55,7 @@ const dirty = (doc) => doc.raw !== null ? doc.raw !== doc.base : JSON.stringify(
 
 async function load(id) {
   const old = open.get(id);
-  const doc = { base: "", app: null, raw: null, clean: "", problem: null, notice: old?.notice ?? null, logs: old?.logs ?? [], secrets: {}, typed: old?.typed ?? {}, storage: [], schedules: [], queues: null, jobs: null, containers: null, folders: null, blank: new WeakSet() };
+  const doc = { base: "", app: null, raw: null, clean: "", problem: null, notice: old?.notice ?? null, logs: old?.logs ?? [], secrets: {}, typed: old?.typed ?? {}, storage: [], schedules: [], queues: null, jobs: null, containers: null, filled: null, folders: null, blank: new WeakSet() };
   open.set(id, doc);
   try {
     doc.base = await invoke("read", { id });
@@ -114,6 +115,7 @@ async function refreshTab() {
     if (tab === "workers") [doc.schedules, doc.storage] = await Promise.all([invoke("schedules", { id: current }), invoke("storage", { id: current })]);
     if (tab === "services") doc.jobs = await invoke("jobs", { id: current });
     if (tab === "queues") doc.queues = await invoke("queues", { id: current });
+    if (tab === "filled") doc.filled = await invoke("filled", { id: current });
     if (tab === "folders") doc.folders = await invoke("folders", { id: current });
     if (tab === "reach") doc.found = await invoke("look", { dir: apps.find((a) => a.id === current).dir });
     if (tab === "containers") doc.containers = await invoke("containers", { id: current });
@@ -273,6 +275,7 @@ const KINDS = {
   queue: { name: "Queue", says: "Sends messages to a queue from the Queues tab, for a worker to deal with later." },
   topic: { name: "Topic", says: "Tells everyone who follows a topic from the Queues tab that something happened." },
   secret: { name: "Secret", says: "A password or key. Type its name here, and its value under Secrets." },
+  setting: { name: "Setting", says: "What differs per computer and isn't secret, such as an address, from the Settings tab." },
   connection: { name: "Your account", says: "An account at GitHub or Cloudflare, once someone lets the app use theirs. The worker never sees the key." },
   assets: { name: "Its own files", says: "The folder of files that this worker serves, to read one of them." },
   windows: { name: "App windows", says: "Lets the worker open, close and retitle this app's windows." },
@@ -316,6 +319,7 @@ function bindingRow(app, worker, name, b) {
     key: () => pick(`${at}/to`, b.key, keyed, set, props),
     job: () => pick(`${at}/to`, b.job, Object.keys(app.jobs ?? {}), set, props),
     folder: () => pick(`${at}/to`, b.folder, Object.keys(app.folders ?? {}), set, props),
+    setting: () => pick(`${at}/to`, b.setting, Object.keys(app.settings ?? {}), set, props),
     queue: () => pick(`${at}/to`, b.queue, Object.keys(app.queues ?? {}), set, props),
     topic: () => pick(`${at}/to`, b.topic, Object.keys(app.topics ?? {}), set, props),
     assets: () => h("span", { class: "ui-soft" }, app.workers[worker].assets?.directory ?? "Fill in Folder of files above"),
@@ -344,7 +348,7 @@ function bindingRow(app, worker, name, b) {
     if (!new_) return { [k]: k === "bucket" && had ? had : first[k] };
     return { [new_.gives === "bucket" ? "bucket" : "added"]: { from: k, name: had || "files" } };
   };
-  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", key: keyed[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", folder: Object.keys(app.folders ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, connection: "github", app: openOffers()[0] ?? "", local: "", assets: true, windows: true, busy: true, loader: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", key: keyed[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", folder: Object.keys(app.folders ?? {})[0] ?? "", setting: Object.keys(app.settings ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, connection: "github", app: openOffers()[0] ?? "", local: "", assets: true, windows: true, busy: true, loader: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (cfg.renameKey(a.workers[worker].bindings, name, v)) open.get(current).blank.delete(b); else el.value = name; }, { mono: true, "aria-label": `Name of binding ${name}` }),
     choose(`${at}/kind`, kind, kinds, (k) => edit((a) => { a.workers[worker].bindings[name] = chosen(k); }), { label: `Kind of ${name}` }),
@@ -612,6 +616,8 @@ const views = {
       h("p", { class: "hint" }, `Values are kept in ${hello.secretsFile ? "a file that only Cell's user can read" : "this computer's keychain"}, not in app.json. A running app gets a new value when it restarts.`),
     ];
   },
+
+  filled: (app, id) => filled.draw(app, { id, now: open.get(id).filled, runs: running(id), act, input, pick, edit, remove: removeButton, again: async () => { await refreshTab(); render(); } }),
 
   folders: (app) => folders.draw(app, aboutFolders()),
 

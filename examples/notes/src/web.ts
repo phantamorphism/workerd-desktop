@@ -5,7 +5,8 @@ interface Env {
   NOTES: DurableObjectNamespace<Notes>;
   VAULT: Fetcher;
   UNBOUND: Fetcher;
-  AUTHOR: string | null;
+  /** A secret that nobody set isn't there. */
+  AUTHOR?: string;
 }
 
 export class Notes extends DurableObject<Env> {
@@ -52,7 +53,7 @@ export default {
       const { text } = await req.json<{ text?: unknown }>();
       if (typeof text !== "string" || !text.trim()) return new Response("text is required", { status: 400 });
       console.log(`saving a note of ${text.length} characters`);
-      return Response.json(await notes.add(text, await sign(env, text), env.AUTHOR));
+      return Response.json(await notes.add(text, await sign(env, text), env.AUTHOR ?? null));
     }
     // The other worker has no VAULT binding. This asks it to try to reach the vault anyway.
     if (pathname === "/api/unbound" && req.method === "POST") {

@@ -90,7 +90,7 @@ try {
 
   console.log("# A secret for one site");
   const seen = await app("/keyed?env");
-  check("the worker sees something else in its place", /^key_KEY_[0-9a-f]{16}$/.test(seen.KEY) && seen.UNSET === null, JSON.stringify(seen));
+  check("the worker sees something else in its place", /^key_KEY_[0-9a-f]{16}$/.test(seen.KEY) && !("UNSET" in seen), JSON.stringify(seen));
   r = await send("keyed", { url: "http://localhost:8801/", auth: "Bearer KEY" });
   check("its site gets it in a header", last().auth === `Bearer ${SECRET}`, last().auth);
   await send("keyed", { url: "http://localhost:8801/", basic: "me:KEY" });

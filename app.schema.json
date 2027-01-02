@@ -181,6 +181,13 @@
         "$ref": "#/$defs/Service"
       }
     },
+    "settings": {
+      "description": "What can differ from one computer to the next and isn't secret, such as the address of a server or how much to do at\nonce. Whoever uses the app fills these in, and until then each has its default.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ToFill"
+      }
+    },
     "topics": {
       "description": "Lists of events, for any number of queues to follow.",
       "type": "object",
@@ -447,6 +454,19 @@
           "additionalProperties": false,
           "required": [
             "secret"
+          ]
+        },
+        {
+          "description": "One of this app's `settings`: text, a number, or `true` or `false`.",
+          "type": "object",
+          "properties": {
+            "setting": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "setting"
           ]
         },
         {
@@ -1167,6 +1187,14 @@
         "worker"
       ]
     },
+    "Sort": {
+      "type": "string",
+      "enum": [
+        "text",
+        "number",
+        "switch"
+      ]
+    },
     "Source": {
       "anyOf": [
         {
@@ -1321,6 +1349,34 @@
         "windows",
         "windows-arm64",
         "windows-x64"
+      ]
+    },
+    "ToFill": {
+      "description": "A setting that someone fills in for the app, on the computer that Cell runs on.",
+      "type": "object",
+      "properties": {
+        "about": {
+          "description": "What it is, in a few words, such as \"The address of your music server\". Whoever fills it in reads this.",
+          "type": "string"
+        },
+        "default": {
+          "description": "What the worker gets while nobody filled it in. Without one, the name isn't in `env` until then."
+        },
+        "kind": {
+          "description": "Text, a number, or a switch that's on or off. Only needed without a default, and text if left out.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sort"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "about"
       ]
     },
     "Topic": {
