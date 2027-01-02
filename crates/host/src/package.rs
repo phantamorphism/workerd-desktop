@@ -163,6 +163,15 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
     if let Some(icon) = icon.as_ref().filter(|i| !i.is_file()) {
         return Err(format!("{FILE}, icon: there is no file {}", icon.display()));
     }
+    // Its notifications and its icon in the tray show these, so they're in the app as well.
+    for (name, from) in [("icon.png", icon.clone()), ("tray.png", app.tray.as_ref().and_then(|t| t.icon.as_ref()).map(|i| dir.join(i)))] {
+        let Some(from) = from.filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))) else { continue };
+        fs::copy(&from, out.join(name)).map_err(|e| format!("{}: {e}", from.display()))?;
+        match &mut app.tray {
+            Some(tray) if name == "tray.png" => tray.icon = Some(name.into()),
+            _ => app.icon = Some(name.into()),
+        }
+    }
     let text = serde_json::to_string_pretty(&app).map_err(|e| e.to_string())?;
     fs::write(out.join(FILE), text).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(Package { version: app.version.unwrap_or_else(|| "0.1.0".into()), id: app.id, name: app.name, icon, programs })

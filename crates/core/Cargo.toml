@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 cell-backup.workspace = true
 cell-host.workspace = true
+cell-notify.workspace = true
 cell-palette.workspace = true
 libc.workspace = true
 serde.workspace = true

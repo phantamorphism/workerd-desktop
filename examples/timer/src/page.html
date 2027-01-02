@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Timer</title>
+<link rel="stylesheet" href="palette.css">
+<style>
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; gap: var(--ui-space-5); padding: var(--ui-space-5); box-sizing: border-box }
+  #now { text-align: center }
+  #left { font-size: 72px; line-height: 1.1; font-variant-numeric: tabular-nums; margin: var(--ui-space-4) 0 }
+  #now .ui-row, form { justify-content: center }
+  input { width: 5rem }
+  #list { flex: 1; overflow: auto }
+  header { justify-content: space-between }
+  td:last-child { text-align: right }
+</style>
+<body class="ui">
+  <section id="now">
+    <div id="left" role="timer" aria-label="Time left">0:00</div>
+    <div class="ui-row" id="starts">
+      <button class="ui-button ui-main" data-start="25">25 minutes</button>
+      <button class="ui-button" data-start="5">5 minutes</button>
+      <form class="ui-row" id="other"><input class="ui-input" id="minutes" type="number" min="1" max="600" required aria-label="Minutes" placeholder="Other"><button class="ui-button">Start</button></form>
+    </div>
+    <div class="ui-row" id="runs" hidden><button class="ui-button" id="stop">Stop</button></div>
+  </section>
+  <header class="ui-row"><h2 class="ui-title">Done</h2><button class="ui-button ui-plain" id="save">Save list</button></header>
+  <div id="list"><table class="ui-table"><tbody id="done"></tbody></table><p class="ui-soft" id="none">Nothing yet. You get a notification when a timer ends, also with this window closed.</p></div>
+  <script type="module">
+    const $ = (id) => document.getElementById(id);
+    let state = { now: null, done: [] }, drawn = null;
+    const post = (path, body) => fetch(path, { method: "POST", body });
+    const load = async () => { state = await (await fetch("/state")).json(); draw(); };
+    function draw() {
+      const left = state.now ? Math.max(0, Math.ceil((state.now.ends - Date.now()) / 1000)) : 0;
+      $("left").textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+      $("starts").hidden = !!state.now;
+      $("runs").hidden = !state.now;
+      const done = JSON.stringify(state.done);
+      if (done === drawn) return;
+      drawn = done;
+      $("none").hidden = state.done.length > 0;
+      $("save").disabled = !state.done.length;
+      $("done").replaceChildren(...state.done.map((d) => {
+        const tr = document.createElement("tr");
+        for (const text of [new Date(d.at).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }), `${d.minutes} min`]) tr.append(Object.assign(document.createElement("td"), { textContent: text }));
+        return tr;
+      }));
+    }
+    const start = async (minutes) => { await post("/start", String(minutes)); await load(); };
+    for (const b of document.querySelectorAll("[data-start]")) b.onclick = () => start(b.dataset.start);
+    $("other").onsubmit = (e) => { e.preventDefault(); start($("minutes").value); $("minutes").value = ""; };
+    $("stop").onclick = async () => { await post("/stop"); await load(); };
+    $("save").onclick = async () => {
+      const { download } = await (await post("/save")).json();
+      if (download) Object.assign(document.createElement("a"), { href: download, download: "Timers.csv" }).click();
+    };
+    // Menus and notifications change it too.
+    setInterval(load, 1000);
+    load();
+  </script>
+</body>
+</html>

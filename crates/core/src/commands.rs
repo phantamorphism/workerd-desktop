@@ -12,7 +12,7 @@ use std::time::Duration;
 use cell_backup::Why;
 use cell_host::config::FILE;
 use cell_host::programs::Step;
-use cell_host::{App, Now, Place, Status, StopsFor, Tools, secrets};
+use cell_host::{App, Now, Place, Press, Status, StopsFor, Tools, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -139,6 +139,8 @@ impl Core {
             // --- What an app may reach ---
             "let_ask" => with!(args, |id: String, what: String, on: bool| say(self.let_ask(&id, &what, on)?)),
             "move_address" => with!(args, |id: String, from: String, to: Option<String>| say(self.move_address(&id, &from, to.as_deref())?)),
+            // Whether it may show notifications, or an icon in the tray.
+            "allow" => with!(args, |id: String, what: String, on: bool| say(self.allow(&id, &what, on)?)),
             "microphone" => with!(args, |id: String| say(registry.find(&id)?.microphone)),
             // With no `allow`, it asks again.
             "set_microphone" => with!(args, |id: String, allow: Option<bool>| {
@@ -328,6 +330,9 @@ impl Core {
                 Some(place) => drop(e.places.insert(name.clone(), place)),
                 None => drop(e.places.remove(&name)),
             })?)),
+            // What the apps have in menus and in the tray, and what someone pressed there or in a notification.
+            "menus" => say(self.menus()),
+            "press" => with!(args, |id: String, press: Press| say(self.host().press(&id, press)?)),
             "window_url" => with!(args, |id: String, path: String| say(self.host().window_url(&id, &path)?)),
             "state_dir" => with!(args, |id: String| say(self.host().state_dir(&id))),
             "answer" => with!(args, |n: u64, answer: Answer<Value>| { self.events.answered(n, answer); say(()) }),

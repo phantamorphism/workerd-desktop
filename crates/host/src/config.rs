@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::connections;
 use crate::cron::Cron;
+use crate::native::{self, Menu, Tray};
 pub use crate::reach::{Address, Kept, Network, Secret};
 use crate::packages;
 use crate::sites::Site;
@@ -93,6 +94,13 @@ pub struct App {
     /// below it. No other site's frame shows there. In a browser every site's does, as on any page.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<String>,
+    /// The app's own menus. They're in the menu bar while one of its windows is in front. The worker that answers the
+    /// windows hears what someone chooses, in `pressed()`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub menu: Vec<Menu>,
+    /// An icon in the menu bar of a Mac, or in the tray, from when the app starts until it stops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray: Option<Tray>,
     /// The points where extensions can add something to this app.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepts: Vec<String>,
@@ -617,6 +625,13 @@ pub enum Binding {
     Loader(bool),
     /// What this app is in the middle of, for Cell to wait for before it stops the app: always `true`.
     Busy(bool),
+    /// Notifications on this computer: always `true`.
+    Notifications(bool),
+    /// The system's dialogs to open and save files: always `true`. The worker gets the files that someone picks there, and
+    /// no others.
+    Dialogs(bool),
+    /// This app's own menus and its icon in the menu bar or tray, to change while it runs: always `true`.
+    Menus(bool),
     /// A plain value. Text arrives as a string, anything else as parsed JSON.
     Value(Value),
 }
@@ -1055,6 +1070,25 @@ impl App {
         self.bound().any(|b| matches!(b, Binding::Busy(_)))
     }
 
+    /// Whether it can show notifications.
+    pub fn notifies(&self) -> bool {
+        self.bound().any(|b| matches!(b, Binding::Notifications(_)))
+    }
+
+    /// Whether it can ask for files with the system's dialogs.
+    pub fn asks_for_files(&self) -> bool {
+        self.bound().any(|b| matches!(b, Binding::Dialogs(_)))
+    }
+
+    pub fn changes_menus(&self) -> bool {
+        self.bound().any(|b| matches!(b, Binding::Menus(_)))
+    }
+
+    /// Whether someone can press something of it that isn't on a page, which its entry worker then hears of.
+    pub fn hears_presses(&self) -> bool {
+        self.notifies() || self.changes_menus() || !self.menu.is_empty() || self.tray.is_some()
+    }
+
     /// Whether a worker gets Node's modules.
     pub(crate) fn has_node(&self, w: &Worker) -> bool {
         let says = |flag: &str| w.compatibility_flags.iter().any(|f| f == flag);
@@ -1140,7 +1174,7 @@ impl App {
 
     /// Whether any worker, or what Cell adds to the app, calls the host.
     pub fn calls_host(&self) -> bool {
-        !self.jobs.is_empty() || !self.folders.is_empty() || !self.follows().is_empty() || self.shares().next().is_some() || self.uses_windows() || !self.points().is_empty() || !self.uses().is_empty() || !self.added().is_empty() || !self.asks().is_empty() || !self.connections().is_empty()
+        !self.jobs.is_empty() || !self.folders.is_empty() || !self.follows().is_empty() || self.shares().next().is_some() || self.uses_windows() || self.notifies() || self.asks_for_files() || self.changes_menus() || !self.points().is_empty() || !self.uses().is_empty() || !self.added().is_empty() || !self.asks().is_empty() || !self.connections().is_empty()
     }
 
     /// The workers that other apps can reach, through the host.
@@ -1508,6 +1542,13 @@ impl App {
         if let Some(e) = self.frames.iter().find_map(|s| Site::parse(s).err()) {
             return err("frames".into(), e);
         }
+        native::check_menus(&self.menu)?;
+        if let Some(t) = &self.tray {
+            native::check_tray(t)?;
+        }
+        if self.hears_presses() && self.workers[self.entry()].main.is_empty() {
+            return err(format!("workers.{}.main", self.entry()), "this worker hears what someone presses in a menu or a notification, so it needs a script".into());
+        }
         for (name, w) in &self.windows {
             let at = format!("windows.{name}");
             if !is_name(name) {
@@ -1687,7 +1728,7 @@ impl App {
                 Binding::Offered(t) if !is_name(t) => return err(at, "name what the other app offers".into()),
                 Binding::Assets(false) => return err(at, "use true, or take the binding out".into()),
                 Binding::Assets(_) if w.assets.is_none() => return err(at, "this worker has no \"assets\"".into()),
-                Binding::Windows(false) | Binding::Loader(false) | Binding::Busy(false) => return err(at, "use true, or take the binding out".into()),
+                Binding::Windows(false) | Binding::Loader(false) | Binding::Busy(false) | Binding::Notifications(false) | Binding::Dialogs(false) | Binding::Menus(false) => return err(at, "use true, or take the binding out".into()),
                 Binding::Secret(s) if !is_identifier(s.name()) => {
                     return err(at, "use letters, digits and _ in a secret's name".into());
                 }

@@ -85,6 +85,9 @@ export function reach(x, app, choice = false) {
     x.follows.length > 0 && ["Follows", `${list(x.follows.map((f) => { const [id, topic] = f.split("/"); return `${topic} from ${nameOf(id)}`; }))}. It gets every event there`],
     // What its workers fetch is all that Cell can hold to it. A page loads what it likes, as in any browser.
     ["Sites", x.windows && (Array.isArray(x.network) || x.network === "none") ? `${sites(x.network)}. That holds for its workers, and its pages can load from any site, as in a browser` : sites(x.network)],
+    (x.notifies || x.tray) && ["Shows you", `${and([x.notifies && "Notifications", x.tray && `${x.notifies ? "an" : "An"} icon in the menu bar or tray`].filter(Boolean))}. You can turn that off in its settings`],
+    x.menus && ["Menus", "Its own, beside Cell's, while it's in front"],
+    x.dialogs && ["Files", "Only those that you pick when it asks. It doesn't learn where they are"],
     x.asks.length > 0 && ["Asks", asked(x)],
     x.addresses.length > 0 && ["Reaches", list(x.addresses.map((a) => `${a}, ${placeOf(a)}`))],
     x.connects.length > 0 && ["Your account", `It asks to use yours at ${and(x.connects.map(service))}, to act there as you. It can't until you let it, and its code never sees the key`],

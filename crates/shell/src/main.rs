@@ -3,15 +3,17 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use cell_desktop::Windows;
+use cell_desktop::{Bar, Presses, Windows};
 use cell_host::config::FILE;
-use cell_host::{App, Event, Host, Status, StopsFor, Tools, Waiting};
+use cell_host::native::{Ask, Native, Note};
+use cell_host::{App, Event, Host, Press, Status, StopsFor, Tools, Waiting};
+use cell_notify::{Notice, Notifier};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
@@ -21,6 +23,68 @@ const PAGE: cell_palette::Files = &[("index.html", include_bytes!("../ui/index.h
 static HOST: OnceLock<Arc<Host>> = OnceLock::new();
 /// The app, once it runs, and its windows.
 static SHOWS: OnceLock<(Arc<App>, Arc<Windows>)> = OnceLock::new();
+/// Its menus and its icon.
+static BAR: OnceLock<Arc<Bar>> = OnceLock::new();
+
+/// What someone chooses in its menus or its icon's.
+struct Chosen(AppHandle);
+
+impl Presses for Chosen {
+    fn press(&self, id: &str, press: Press) {
+        if let Some(Err(e)) = HOST.get().map(|h| h.press(id, press)) {
+            eprintln!("{e}");
+        }
+    }
+    fn open(&self, _: &str) {
+        if let Some((app, windows)) = SHOWS.get()
+            && let Err(e) = windows.open_all(app)
+        {
+            eprintln!("{e}");
+        }
+    }
+    fn quits(&self) -> bool {
+        true
+    }
+    fn quit(&self) {
+        if end(&self.0) {
+            self.0.exit(0);
+        }
+    }
+}
+
+/// Notifications and file dialogs for this one app.
+struct Shows {
+    notifier: Notifier,
+    windows: Arc<Windows>,
+}
+
+impl Native for Shows {
+    fn show(&self, app: &App, icon: Option<&Path>, note: &Note) -> Result<(), String> {
+        let buttons = note.buttons.iter().map(|b| (b.id.clone(), b.label.clone())).collect();
+        self.notifier.show(Notice { key: note.id.clone(), app: app.name.clone(), icon: icon.map(Path::to_owned), title: note.title.clone(), body: note.body.clone(), buttons, silent: note.silent })
+    }
+    fn remove(&self, _: &App, id: &str) {
+        self.notifier.remove(id);
+    }
+    // Its windows are here, so the one for it has opened.
+    fn come(&self, _: &App, _: Option<&str>, _: &Note) {}
+    fn has_dialogs(&self) -> bool {
+        true
+    }
+    fn ask(&self, app: &App, ask: &Ask) -> Result<Option<Vec<PathBuf>>, String> {
+        let picked = self.windows.ask(&app.id, &app.name, ask)?;
+        let own = HOST.get().and_then(|h| h.state_dir(&app.id).canonicalize().ok());
+        let is_own = |f: &PathBuf| own.as_ref().is_some_and(|own| f.parent().and_then(|p| p.canonicalize().ok()).is_some_and(|p| p.starts_with(own)));
+        if picked.iter().any(is_own) { Err("that's among the app's own data".into()) } else { Ok(Some(picked)) }
+    }
+}
+
+/// Shows its menus and its icon as they are now.
+fn show_menus() {
+    if let (Some(host), Some(bar)) = (HOST.get(), BAR.get()) {
+        bar.show(host.menus());
+    }
+}
 
 fn start(handle: &AppHandle) -> Result<(), String> {
     let resources = handle.path().resource_dir().map_err(|e| e.to_string())?;
@@ -58,11 +122,23 @@ fn start(handle: &AppHandle) -> Result<(), String> {
                 let _ = windows.open_all(&app);
                 let _ = problem.close();
             }
+            show_menus();
         }
+        Event::Menus { .. } => show_menus(),
         Event::Status { .. } | Event::Schedules { .. } | Event::Containers { .. } | Event::Waiting => {}
     })?;
     let host = Arc::new(host);
     let windows = windows.get_or_init(|| Windows::of_host(handle, &host));
+    let pressed = {
+        let id = app.id.clone();
+        move |note: String, button| {
+            if let Some(Err(e)) = HOST.get().map(|h| h.press(&id, Press::Notification { id: note, button, data: Default::default() })) {
+                eprintln!("{e}");
+            }
+        }
+    };
+    host.on_native(Shows { notifier: Notifier::new(data.join("notifications"), pressed), windows: windows.clone() });
+    let _ = BAR.set(Bar::new(handle, windows, Chosen(handle.clone())));
     // A published app has a name of its own on a Mac, and macOS asks about it and keeps the answer.
     if cfg!(target_os = "macos") && published.is_some() {
         windows.leave_microphone_to_the_system(&app.id);
@@ -73,8 +149,9 @@ fn start(handle: &AppHandle) -> Result<(), String> {
     };
     let _ = HOST.set(host);
     let _ = SHOWS.set((Arc::new(app.clone()), windows.clone()));
-    if !app.windows.values().any(|w| w.open) {
-        return Err("app.json, windows: none of them opens with the app".into());
+    show_menus();
+    if !app.windows.values().any(|w| w.open) && app.tray.is_none() {
+        return Err("app.json, windows: none of them opens with the app, and it has no \"tray\" either".into());
     }
     windows.open_all(&app)
 }
@@ -146,6 +223,7 @@ fn offer(handle: &AppHandle, host: &Arc<Host>, w: &Waiting) {
 
 fn main() {
     cell_host::init();
+    cell_notify::init();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -166,8 +244,16 @@ fn main() {
         .build(tauri::generate_context!(assets = cell_desktop::Page(&[PAGE, cell_palette::FILES])))
         .expect("start Tauri")
         .run(|handle, event| match event {
-            // The last window has closed.
+            // The last window has closed. With its icon in the tray the app goes on, and can be quit there.
+            RunEvent::ExitRequested { code: None, api, .. } if BAR.get().is_some_and(|b| b.has_icon()) => api.prevent_exit(),
             RunEvent::ExitRequested { code: None, api, .. } if !end(handle) => api.prevent_exit(),
+            // With none of its windows open, its icon in the Dock brings them back.
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { has_visible_windows: false, .. } => {
+                if let Some((app, windows)) = SHOWS.get() {
+                    thread::spawn(move || windows.open_all(app));
+                }
+            }
             RunEvent::Exit => {
                 if let Some(host) = HOST.get() {
                     host.close();

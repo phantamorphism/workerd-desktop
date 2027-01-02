@@ -121,6 +121,13 @@
         "$ref": "#/$defs/Kind"
       }
     },
+    "menu": {
+      "description": "The app's own menus. They're in the menu bar while one of its windows is in front. The worker that answers the\nwindows hears what someone chooses, in `pressed()`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Menu"
+      }
+    },
     "name": {
       "type": "string"
     },
@@ -187,6 +194,17 @@
       "additionalProperties": {
         "$ref": "#/$defs/Topic"
       }
+    },
+    "tray": {
+      "description": "An icon in the menu bar of a Mac, or in the tray, from when the app starts until it stops.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Tray"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "version": {
       "description": "For a published app, like 1.2.0.",
@@ -567,6 +585,45 @@
           ]
         },
         {
+          "description": "Notifications on this computer: always `true`.",
+          "type": "object",
+          "properties": {
+            "notifications": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "notifications"
+          ]
+        },
+        {
+          "description": "The system's dialogs to open and save files: always `true`. The worker gets the files that someone picks there, and\nno others.",
+          "type": "object",
+          "properties": {
+            "dialogs": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "dialogs"
+          ]
+        },
+        {
+          "description": "This app's own menus and its icon in the menu bar or tray, to change while it runs: always `true`.",
+          "type": "object",
+          "properties": {
+            "menus": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "menus"
+          ]
+        },
+        {
           "description": "A plain value. Text arrives as a string, anything else as parsed JSON.",
           "type": "object",
           "properties": {
@@ -589,6 +646,42 @@
           "description": "One that an extension keeps, which other apps can use too.",
           "$ref": "#/$defs/Added"
         }
+      ]
+    },
+    "Choice": {
+      "description": "Something in a menu that someone can choose.",
+      "type": "object",
+      "properties": {
+        "checked": {
+          "description": "Gives it a tick, or the room for one. The app changes that itself when someone chooses it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Whether it can be chosen now.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "What `pressed()` gets when someone chooses it.",
+          "type": "string"
+        },
+        "key": {
+          "description": "The keys that do the same, like `CmdOrCtrl+Shift+E`. They work while one of the app's windows is in front.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label"
       ]
     },
     "Container": {
@@ -726,6 +819,19 @@
         "dockerfile"
       ]
     },
+    "Item": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Line"
+        },
+        {
+          "$ref": "#/$defs/Choice"
+        },
+        {
+          "$ref": "#/$defs/Menu"
+        }
+      ]
+    },
     "Job": {
       "description": "A native program that runs once for each call, in a folder of its own.",
       "type": "object",
@@ -847,6 +953,33 @@
         "name",
         "about",
         "gives"
+      ]
+    },
+    "Line": {
+      "type": "string",
+      "enum": [
+        "-"
+      ]
+    },
+    "Menu": {
+      "description": "One of the menus in the menu bar, or a menu in another one.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Item"
+          }
+        },
+        "label": {
+          "description": "A menu with the name of one that's there already, such as File or View, adds to that one.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "items"
       ]
     },
     "Missed": {
@@ -1335,6 +1468,33 @@
         "shared": {
           "description": "Lets other apps follow it.",
           "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Tray": {
+      "description": "An icon in the menu bar of a Mac, or in the tray elsewhere, for as long as the app runs. Pressing it shows a menu. Cell\nputs a way to open the app on top of that.",
+      "type": "object",
+      "properties": {
+        "icon": {
+          "description": "A PNG in the app's folder. Without one, it's the app's own icon. One that's only black and see-through takes the\ncolour of a Mac's menu bar.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Item"
+          }
+        },
+        "title": {
+          "description": "A few words or a number beside the icon, where the system has room for that.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false

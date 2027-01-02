@@ -17,6 +17,7 @@ mod logs;
 mod market;
 mod markets;
 mod moved;
+mod native;
 mod needs;
 mod outside;
 pub mod patience;
@@ -54,6 +55,7 @@ use backup::Backups;
 use clones::Clones;
 use connections::Connections;
 use markets::Markets;
+use native::Desktop;
 pub use events::Event;
 use events::Events;
 use folders::Folders;
@@ -177,6 +179,7 @@ pub struct Core {
     registry: Arc<Registry>,
     connections: Arc<Connections>,
     folders: Arc<Folders>,
+    desktop: Arc<Desktop>,
     clones: Clones,
     markets: Markets,
     store: Arc<Store>,
@@ -221,7 +224,8 @@ impl Core {
         let connections = Arc::new(Connections::load(&data));
         connections::help_git(&connections);
         let folders = Arc::new(Folders { registry: registry.clone(), store: store.clone(), data: data.clone() });
-        let host = new_host(&storage, &logs, &events, &folders, &connections)?;
+        let desktop = Desktop::new(&data, &registry, &folders, &events);
+        let host = new_host(&storage, &logs, &events, &folders, &connections, &desktop)?;
         Backups::sweep(&storage);
         programs::tidy();
         let core = Self {
@@ -241,7 +245,7 @@ impl Core {
             closed: false.into(),
             updates: Updates::of(&data),
             program: std::env::current_exe().ok(),
-            data, name, folders, store, logs, events, access, login, end,
+            data, name, folders, desktop, store, logs, events, access, login, end,
         };
         core.follow();
         Ok(Arc::new(core))
@@ -463,7 +467,7 @@ impl Core {
                     Err(e)
                 }
             });
-            *host = new_host(&self.store.storage(), &self.logs, &self.events, &self.folders, &self.connections).map_err(|e| format!("{e}. Open Cell again to go on."))?;
+            *host = new_host(&self.store.storage(), &self.logs, &self.events, &self.folders, &self.connections, &self.desktop).map_err(|e| format!("{e}. Open Cell again to go on."))?;
             moved
         });
         thread::scope(|scope| {
@@ -526,7 +530,7 @@ impl Core {
     }
 }
 
-fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>, folders: &Arc<Folders>, connections: &Arc<Connections>) -> Answer<Arc<Host>> {
+fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>, folders: &Arc<Folders>, connections: &Arc<Connections>, desktop: &Arc<Desktop>) -> Answer<Arc<Host>> {
     let (to, files) = (events.clone(), logs.clone());
     let host = Host::new(Tools::from_env(), storage, move |event| match event {
         cell_host::Event::Status { id, status } => to.tell("status", (id, status)),
@@ -536,6 +540,7 @@ fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>, folde
         }
         cell_host::Event::Schedules { id } => to.tell("schedules", id),
         cell_host::Event::Containers { id } => to.tell("containers", id),
+        cell_host::Event::Menus { id } => to.tell("menus", id),
         cell_host::Event::Waiting => to.tell("waiting", ()),
     })?;
     let to = events.clone();
@@ -544,5 +549,7 @@ fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>, folde
     host.on_connections(move |app, service| connections.give(&registry, app, service));
     let folders = folders.clone();
     host.on_folders(move |id, name| folders.chosen(id, name));
-    Ok(Arc::new(host))
+    let host = Arc::new(host);
+    desktop.serve(&host);
+    Ok(host)
 }

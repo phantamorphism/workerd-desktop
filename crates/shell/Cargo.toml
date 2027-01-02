@@ -10,6 +10,7 @@ tauri-build.workspace = true
 [dependencies]
 cell-desktop.workspace = true
 cell-host.workspace = true
+cell-notify.workspace = true
 cell-palette.workspace = true
 tauri-plugin-dialog = "2"
 tauri.workspace = true

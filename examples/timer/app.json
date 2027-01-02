@@ -1,0 +1,43 @@
+{
+  "$schema": "../../app.schema.json",
+  "id": "dev.example.timer",
+  "name": "Timer",
+  "description": "Counts down while you work, and tells you when it's time, also with its window closed.",
+  "icon": "icon.png",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": {
+      "main": "src/web.ts",
+      "objects": { "Timer": {} },
+      "bindings": {
+        "TIMERS": { "object": "Timer" },
+        "NOTIFICATIONS": { "notifications": true },
+        "DIALOGS": { "dialogs": true },
+        "MENUS": { "menus": true }
+      },
+      "network": "none"
+    }
+  },
+  "menu": [
+    {
+      "label": "Timer",
+      "items": [
+        { "id": "25", "label": "Start 25 minutes", "key": "CmdOrCtrl+Shift+1" },
+        { "id": "5", "label": "Start 5 minutes", "key": "CmdOrCtrl+Shift+2" },
+        { "id": "stop", "label": "Stop", "enabled": false },
+        "-",
+        { "id": "save", "label": "Save the list", "key": "CmdOrCtrl+Shift+S" }
+      ]
+    }
+  ],
+  "tray": {
+    "icon": "tray.png",
+    "items": [
+      { "id": "25", "label": "Start 25 minutes" },
+      { "id": "5", "label": "Start 5 minutes" }
+    ]
+  },
+  "windows": {
+    "main": { "title": "Timer", "width": 460, "height": 560 }
+  }
+}

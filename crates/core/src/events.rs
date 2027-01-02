@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cell_host::{App, WindowCall};
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,12 @@ pub struct Events(Mutex<Inside>);
 impl Events {
     pub fn tell(&self, event: &str, payload: impl Serialize) {
         self.send(event, json!(payload), |_| true);
+    }
+
+    /// The same for pages in a browser alone. Gives back whether there is one.
+    pub fn tell_pages(&self, event: &str, payload: impl Serialize) -> bool {
+        self.send(event, json!(payload), |w| !w.window);
+        self.0.lock().unwrap().watchers.iter().any(|w| !w.window)
     }
 
     fn send(&self, event: &str, payload: Value, to: impl Fn(&Watcher) -> bool) {
@@ -91,21 +97,34 @@ impl Events {
     /// Has the desktop window carry out what a worker asks of its app's windows. Without one, the answer is
     /// that there are none.
     pub fn ask(&self, app: &App, call: &WindowCall) -> Answer<Value> {
+        Ok(self.of_window("window-call", vec![json!(app), json!(call)], Some(PATIENCE))?.unwrap_or_else(|| call.without_windows()))
+    }
+
+    /// Asks the desktop window for something, and waits for its answer: this long, or for as long as the window is there.
+    /// Nothing without one, or when it closes meanwhile. `what` gets a number in front, to answer with.
+    pub fn of_window(&self, event: &str, mut what: Vec<Value>, patience: Option<Duration>) -> Answer<Option<Value>> {
         let (tx, rx) = mpsc::channel();
-        let n = {
+        let (n, window) = {
             let mut inside = self.0.lock().unwrap();
-            if !inside.watchers.iter().any(|w| w.window) {
-                return Ok(call.without_windows());
-            }
+            let Some(window) = inside.watchers.iter().find(|w| w.window).map(|w| w.id) else { return Ok(None) };
             inside.asks += 1;
             let n = inside.asks;
             inside.asked.insert(n, tx);
-            n
+            (n, window)
         };
-        self.send("window-call", json!([n, app, call]), |w| w.window);
-        let answer = rx.recv_timeout(PATIENCE);
+        what.insert(0, json!(n));
+        self.send(event, json!(what), |w| w.window);
+        let since = Instant::now();
+        let answer = loop {
+            match rx.recv_timeout(Duration::from_secs(1).min(patience.unwrap_or(Duration::MAX))) {
+                Ok(answer) => break answer.map(Some),
+                Err(_) if patience.is_some_and(|p| since.elapsed() >= p) => break Err("the window didn't answer".into()),
+                Err(_) if !self.0.lock().unwrap().watchers.iter().any(|w| w.id == window) => break Ok(None),
+                Err(_) => {}
+            }
+        };
         self.0.lock().unwrap().asked.remove(&n);
-        answer.unwrap_or_else(|_| Err("the window didn't answer".into()))
+        answer
     }
 
     /// What the window did about a call.

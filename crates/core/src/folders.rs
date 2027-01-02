@@ -103,6 +103,19 @@ impl Folders {
         if home().is_ok_and(|home| holds(folder, &real(home))) {
             return Some("It has your whole home folder in it. Choose a folder in there instead".into());
         }
+        self.place(|place| holds(folder, place) || holds(place, folder)).map(|what| format!("{what} would be in an app's reach. Choose another folder"))
+    }
+
+    /// The same for one file, which someone picked in a dialog or wants to save there.
+    pub fn refuses_file(&self, file: &Path) -> Option<String> {
+        let (folder, name) = (file.parent()?.canonicalize().ok()?, file.file_name()?);
+        let real = file.canonicalize().unwrap_or_else(|_| folder.join(name));
+        self.place(|place| *place == real || real.ancestors().skip(1).any(|a| a == place)).map(|_| format!("{} is one of Cell's own files, or of those that it keeps for apps. No app can have that", name.to_string_lossy()))
+    }
+
+    /// Which of the places that are Cell's own this is so for, in words.
+    fn place(&self, is: impl Fn(&Path) -> bool) -> Option<&'static str> {
+        let real = |p: PathBuf| p.canonicalize().unwrap_or(p);
         let backups = match self.store.get().backup.to {
             Some(To::Folder(dir)) => Some((dir, "Backups of all apps")),
             _ => None,
@@ -113,8 +126,8 @@ impl Folders {
             .chain(backups)
             .chain(secrets)
             .map(|(place, what)| (real(place), what))
-            .find(|(place, _)| holds(folder, place) || holds(place, folder))
-            .map(|(_, what)| format!("{what} would be in an app's reach. Choose another folder"))
+            .find(|(place, _)| is(place))
+            .map(|(_, what)| what)
     }
 
     /// The apps that run from in there, and Cell. An app that can change those can run programs here.

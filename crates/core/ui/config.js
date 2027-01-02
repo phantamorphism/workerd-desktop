@@ -210,7 +210,7 @@ export function tidy(app) {
   for (const [name, o] of Object.entries(app.offers ?? {})) if (typeof o === "object" && !o.shared) app.offers[name] = o.worker;
   if (app.extends) drop(app.extends, "adds", empty);
   for (const a of app.extends?.adds ?? []) drop(a, "info", (v) => v == null || v === "");
-  for (const k of ["services", "windows", "jobs", "queues", "topics", "folders", "port", "public", "frames", "accepts", "offers", "brings"]) drop(app, k, empty);
+  for (const k of ["services", "windows", "jobs", "queues", "topics", "folders", "menu", "port", "public", "frames", "accepts", "offers", "brings"]) drop(app, k, empty);
   drop(app, "access", (v) => v === "windows");
   return app;
 }

@@ -331,6 +331,16 @@ has the key in the worker, in the log or at another site; a yes and a no count a
 beside it; another account needs each yes again; and unlinking leaves no key behind. Tested on Linux, with servers that stand
 in for both services. Signing in on GitHub's own page is ready, and waits for an OAuth app of Cell's there.
 
+## 35. Notifications, file dialogs, menus and the tray
+
+An app tells someone something, asks for a file, and has menus and an icon of its own. One `pressed()` hears what someone
+presses in any of them.
+
+**Works when** a notification shows with no window open, and pressing it opens the app; an app gets only the file that
+someone picked, and never where it is; a menu's keys reach the app that's in front and no other; an icon brings back a window
+that was closed; what an app shows can be switched off; and the same code runs in a browser, by itself and on Cloudflare,
+where it can tell what there isn't. Done on Linux, and tried on a Mac up to its question about notifications.
+
 ## Next
 
 - **Folders for an app that runs by itself,** and for a published one.
@@ -338,7 +348,7 @@ in for both services. Signing in on GitHub's own page is ready, and waits for an
 
 ## Later
 
-- Window events to workers, menus, tray, file dialogs and notifications
+- Window events to workers, such as one that moves or closes
 - A published app that asks for its secrets, and says so when it's already open
 - Updates for published apps, signing and notarizing
 - A hardened sandbox for apps you don't trust
