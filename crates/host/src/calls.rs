@@ -97,6 +97,7 @@ fn handle(s: &Stream, calls: &Arc<impl Calls>) -> io::Result<()> {
             drops: &[],
             upgrades: false,
             guards: None,
+            adds: None,
         }),
     }
 }

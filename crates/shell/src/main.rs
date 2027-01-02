@@ -63,6 +63,10 @@ fn start(handle: &AppHandle) -> Result<(), String> {
     })?;
     let host = Arc::new(host);
     let windows = windows.get_or_init(|| Windows::of_host(handle, &host));
+    // A published app has a name of its own on a Mac, and macOS asks about it and keeps the answer.
+    if cfg!(target_os = "macos") && published.is_some() {
+        windows.leave_microphone_to_the_system(&app.id);
+    }
     match published {
         Some(_) => host.start_published(&dir, &programs)?,
         None => host.start(&dir)?,

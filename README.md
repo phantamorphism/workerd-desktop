@@ -388,6 +388,26 @@ program sees its own address as the host, since many answer to nothing else. Som
 the address under **Reach**, and an update leaves that alone. In a container, `localhost` is the container. Cell's own page is
 refused.
 
+### The microphone
+
+A page asks for it as in any browser, with `navigator.mediaDevices.getUserMedia({ audio: true })` or speech recognition, and
+`app.json` says nothing about it. The first time, Cell asks by the app's name, and the page hears back once someone has answered.
+
+- **The answer is for that app alone,** and it's kept. An extension is an app of its own, so it asks for itself. Under **Reach** it can
+  be changed: to ask again, to allow or not. The app's pages then load again, which ends what was listening.
+- **Only the app's own pages get it.** A page of another site in a frame doesn't, whatever the app says in `allow`. On Linux nobody can
+  tell which of them asks, so an app with [`frames`](#links-and-frames-of-other-sites) gets none there.
+- **An app that's out of sight waits** with its question until someone goes to it. In a window of its own, it's asked there.
+- **The camera is refused,** and nobody is asked.
+- **macOS asks too,** once for all of Cell and once more for speech recognition. System Settings, under Privacy & Security, has those
+  answers. Speech recognition is Safari's own, so there is none on Linux.
+- **An app that runs by itself** asks each time it runs. One that's [published](#publish-one-app) for a Mac leaves it to macOS, which knows
+  it by its name and keeps the answer.
+- **In a browser** Cell can't tell that an app wants to listen, so there the microphone is off until someone allows it under **Reach**.
+  The browser then asks as well, once for all apps that show in Cell's page. The same goes for an app that's
+  [on the internet](#on-the-internet), where it's the microphone of whoever opens it. In a tab, Safari and Firefox go by their own
+  question alone.
+
 ## A folder of files
 
 A page with scripts, styles, pictures and fonts of its own goes in a folder, as with

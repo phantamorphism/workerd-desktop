@@ -304,6 +304,14 @@ data, waits for an app that's busy, leaves the app as it was if the new code has
 are one restart; and an app that writes into its own folder doesn't start itself again and again.
 Tested on Linux, with npm 10 and 12.
 
+## 32. The microphone
+
+An app's page asks for the microphone as in any browser, and Cell asks whoever sits there, by the app's name.
+
+**Works when** an app that nobody allowed hears nothing, and neither does another app, an extension or another site's page in a
+frame; the answer is kept and can be changed beside what else the app reaches, which ends what was listening; the camera stays shut;
+and in a browser it's off until someone allows it there. Tested on Linux, in Chrome and, with make-believe devices, on a Mac.
+
 ## Next
 
 - **Folders for an app that runs by itself,** and for a published one.
