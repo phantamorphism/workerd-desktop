@@ -32,3 +32,8 @@ Agent.outboundByHost = {
 export class Online extends Base { enableInternet = true; }
 export class Mounts extends Base { enableInternet = false; }
 export class Near extends Base { enableInternet = true; }
+/** Its worker reaches this computer, and it doesn't. */
+export class Beside extends Base {
+  enableInternet = true;
+  async worker(url) { return (await fetch(url)).text(); }
+}

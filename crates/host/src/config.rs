@@ -533,6 +533,10 @@ pub struct Container {
     /// can get out of its container with that, to all that Docker can reach on this computer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fuse: bool,
+    /// What each can reach once the code says `enableInternet`: the public internet, or with `all` this computer and its
+    /// local network too. Its worker's own `network` opens nothing for it.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub network: Network,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1607,6 +1611,9 @@ impl App {
             if c.grace.is_some_and(|s| s > 24 * 60 * 60) {
                 return err(format!("{at}.grace"), "give a number of seconds, at most a day".into());
             }
+            if let Network::None | Network::Sites(_) = c.network {
+                return err(format!("{at}.network"), "use \"public\" or \"all\". For one that reaches nothing, the code starts it with enableInternet: false".into());
+            }
             if let Network::None | Network::Sites(_) = w.network {
                 let which = if w.network == Network::None { "\"network\": \"none\"" } else { "a list of sites in \"network\"" };
                 return err(at, format!("{which} doesn't hold for a container, so a worker can't have both"));
@@ -1849,6 +1856,7 @@ mod tests {
             (r#"{"folders":{"photos":{"about":" "}}}"#, "app.json, folders.photos.about: say what"),
             (r#"{"folders":{"photos":{"about":"x","path":"/Users/me"}}}"#, "app.json, folders.photos.path: unknown field"),
             (r#"{"services":{"db":{}}}"#, "app.json, services.db.command: name the program to start, or give it a container"),
+            (r#"{"workers":{"web":{"objects":{"Box":{"container":{"image":{"dockerfile":"Dockerfile"},"network":"none"}}}}}}"#, "app.json, workers.web.objects.Box.container.network: use \"public\" or \"all\""),
             (r#"{"services":{"db":{"command":["x"],"container":{"image":"a:1"}}}}"#, "app.json, services.db: it's a program or a container"),
             (r#"{"services":{"db":{"env":{"A":"b"},"container":{"image":"a:1"}}}}"#, "app.json, services.db.env: what a container gets"),
             (r#"{"services":{"db":{"container":{"image":"postgres"}}}}"#, "app.json, services.db.container.image: give an image with its tag or digest"),

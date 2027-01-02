@@ -11,6 +11,7 @@ export default {
       if (what === "told") return Response.json(await agent.told());
       if (what === "foreign") { await agent.foreign(); return Response.json({}); }
       const given = await req.text();
+      if (what === "worker") return Response.json(await agent.worker(JSON.parse(given).url));
       return Response.json(await agent.ask(what, given ? JSON.parse(given) : undefined, port && +port));
     } catch (e) { return Response.json({ failed: String(e) }); }
   },

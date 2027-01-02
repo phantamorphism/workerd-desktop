@@ -615,8 +615,9 @@ const answer = await this.ctx.container.getTcpPort(8080).fetch("http://box/");
 - **If Docker isn't running,** the app starts all the same and says so, in its window, its settings and `cell status`. It
   goes on by itself once Docker is there.
 - **What a container can reach:** never this computer, what runs on it, its network, or another container. With
-  `enableInternet: false` that's everything there is, and otherwise the internet, over TCP. Only a worker with
-  `"network": "all"` has containers that reach your own network. Nobody else can call one, and only its object can.
+  `enableInternet: false` that's everything there is, and otherwise the internet, over TCP. `"network": "all"`
+  on the container itself opens this computer and your network to it, and Cell says so before the app is installed. The same on
+  its worker opens nothing for the container. Nobody else can call one, and only its object can.
 - **What it sends over the web can go through the worker,** HTTPS too, which lets the worker answer, change or refuse it:
   `interceptOutboundHttp()`, `interceptOutboundHttps()`, or `outbound` in the library. That also works for names that
   don't exist anywhere.

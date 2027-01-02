@@ -67,11 +67,14 @@ try {
   const reached = async (kind) => {
     const tried = [...addresses.map((host) => [host, web.address().port]), [near, 8080]].map(async ([host, port]) => [`tcp ${host}`, await say(kind, "a", "tcp", { host, port, say: "GET / HTTP/1.0\r\n\r\n" })]);
     tried.push(...addresses.map(async (host) => [`udp ${host}`, await say(kind, "a", "udp", { host, port: udp.address().port })]));
+    tried.push(...[...addresses, "127.0.0.1", "localhost"].map(async (host) => { const url = `http://${host}:${web.address().port}/`, r = await say(kind, "a", "get", { url }); return [`web ${host}`, { got: r.text?.includes("REACHED") }]; }));
     return (await Promise.all(tried)).filter(([, a]) => a.got).map(([what]) => what);
   };
   check("with no internet it doesn't reach this computer or another container", (await reached("Agent")).length === 0, await reached("Agent"));
   check("nor with internet", (await reached("Online")).length === 0, await reached("Online"));
-  check("unless its worker may", (await reached("Near")).includes("tcp host.docker.internal") && (await reached("Near")).includes("udp host.docker.internal"), await reached("Near"));
+  const here = `http://127.0.0.1:${web.address().port}/`, apart = await reached("Beside");
+  check("nor one whose worker does", apart.length === 0 && (await say("Beside", "a", "worker", { url: here })) === "REACHED", apart.join());
+  check("unless app.json says so for the container", (await reached("Near")).includes("tcp host.docker.internal") && (await reached("Near")).includes("udp host.docker.internal"), await reached("Near"));
   const beside = docker("ps", ...ours, "--format", "{{.Names}}").find((n) => n.includes(".Online-") && n.endsWith("-proxy")), { Args } = JSON.parse(docker("inspect", beside).join(""))[0];
   const back1 = await say("Online", "a", "tcp", { host: "host.docker.internal", port: +Args[Args.indexOf("--http-egress-port") + 1], say: `CONNECT 127.0.0.1:${web.address().port} HTTP/1.1\r\nhost: x\r\n\r\n` });
   check("it can't go round by asking workerd itself", !back1.got, JSON.stringify(back1));
