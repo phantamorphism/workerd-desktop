@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "cell-backup"
-version = "0.1.27"
+version = "0.1.29"
 dependencies = [
  "hmac 0.13.0",
  "libc",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "cell-core"
-version = "0.1.27"
+version = "0.1.29"
 dependencies = [
  "cell-backup",
  "cell-host",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "cell-desktop"
-version = "0.1.27"
+version = "0.1.29"
 dependencies = [
  "block2",
  "cairo-rs",
@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "cell-host"
-version = "0.1.27"
+version = "0.1.29"
 dependencies = [
  "keyring",
  "libc",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "cell-palette"
-version = "0.1.27"
+version = "0.1.29"
 
 [[package]]
 name = "cesu8"
@@ -2140,7 +2140,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "manager"
-version = "0.1.27"
+version = "0.1.29"
 dependencies = [
  "cell-core",
  "cell-desktop",
@@ -2289,7 +2289,7 @@ dependencies = [
 
 [[package]]
 name = "notes-vault"
-version = "0.1.27"
+version = "0.1.29"
 dependencies = [
  "libc",
 ]
@@ -3603,7 +3603,7 @@ dependencies = [
 
 [[package]]
 name = "shell"
-version = "0.1.27"
+version = "0.1.29"
 dependencies = [
  "cell-desktop",
  "cell-host",
