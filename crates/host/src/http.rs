@@ -251,6 +251,8 @@ pub struct Forward<'a> {
     pub upgrades: bool,
     /// How the cookies begin that are the host's own, so that the app can't set one.
     pub guards: Option<&'a str>,
+    /// A header of the host's own with each answer. It comes last, so that it holds over the app's.
+    pub adds: Option<(&'a str, &'a str)>,
 }
 
 /// Passes one request on, and whatever comes back. Bodies stream both ways. What comes after the request goes
@@ -315,6 +317,9 @@ pub fn forward(head: &Head, mut from: BufReader<&Stream>, to: &Forward) -> io::R
         });
         let (mut back, mut first, mut line) = (BufReader::new(server), Vec::new(), Vec::new());
         while matches!(back.read_until(b'\n', &mut line), Ok(1..)) {
+            if line == b"\r\n" && let Some((name, value)) = to.adds {
+                first.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+            }
             if !to.guards.is_some_and(|ours| sets(&line, ours)) {
                 first.extend_from_slice(&line);
             }
@@ -448,7 +453,7 @@ mod tests {
             let s = Stream::Unix(ours);
             let mut from = BufReader::new(&s);
             let head = Head::read(&mut from).unwrap();
-            forward(&head, from, &Forward { port, path: "/", says: &[], drops: &[], upgrades: true, guards: None }).unwrap();
+            forward(&head, from, &Forward { port, path: "/", says: &[], drops: &[], upgrades: true, guards: None, adds: None }).unwrap();
             assert!(answers.join().unwrap().starts_with("HTTP/1.1 "));
         }
         let heard = hears.join().unwrap();

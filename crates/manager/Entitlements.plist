@@ -4,4 +4,6 @@
   <!-- V8 in workerd needs a JIT once the binary is signed with the hardened runtime. -->
   <key>com.apple.security.cs.allow-jit</key><true/>
   <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
+  <!-- So that an app can have the microphone, if someone lets it. -->
+  <key>com.apple.security.device.audio-input</key><true/>
 </dict></plist>
