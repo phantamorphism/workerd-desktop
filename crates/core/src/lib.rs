@@ -36,6 +36,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
+use cell_host::config::Address;
 use cell_host::{App, Host, Ready, Status, StopsFor, Tools};
 use serde::{Deserialize, Serialize};
 
@@ -254,6 +255,7 @@ impl Core {
 
     fn run(&self, entry: &Entry) -> Answer<()> {
         let host = self.host();
+        self.keeps_off(entry)?;
         if let Some(before) = entry.git.as_ref().and_then(|g| g.before.as_ref()).filter(|_| !self.is_up(&entry.id)) {
             self.try_out(entry, before)?;
             return self.registry.set_on(&entry.id, true);
@@ -264,6 +266,41 @@ impl Core {
             return Err(format!("app.json, id: it was {} when the app was added, and names its data", entry.id));
         }
         self.registry.set_on(&id, true)
+    }
+
+    /// Whoever reaches Cell's own page controls every app, so no address may lead there.
+    fn keeps_off(&self, entry: &Entry) -> Answer<()> {
+        let (Some(at), Ok(mut app)) = (*self.listens.lock().unwrap(), App::load(&entry.dir)) else { return Ok(()) };
+        app.move_addresses(&entry.moved);
+        let own = |text: &&&str| Address::parse(text).is_ok_and(|a| a.port == at.port() && (a.is_this_computer() || a.host == at.ip().to_string()));
+        match app.addresses().iter().find(own) {
+            Some(text) => Err(format!("{text} is Cell's own page, which no app may reach")),
+            None => Ok(()),
+        }
+    }
+
+    /// Has an app use another address in the house than its app.json names, from its next start. With none, that one again.
+    fn move_address(&self, id: &str, from: &str, to: Option<&str>) -> Answer<()> {
+        let mut entry = self.registry.find(id)?;
+        match to.filter(|to| *to != from) {
+            Some(to) => {
+                Address::parse(to)?;
+                entry.moved.insert(from.to_owned(), to.to_owned());
+            }
+            None => drop(entry.moved.remove(from)),
+        }
+        self.keeps_off(&entry)?;
+        self.registry.edit(id, |e| e.moved = entry.moved.clone())
+    }
+
+    /// Lets an app ask another for something that it has a binding to, or not any more. That counts at once.
+    fn let_ask(&self, id: &str, what: &str, on: bool) -> Answer<()> {
+        self.registry.edit(id, |e| {
+            let _ = if on { e.silent.remove(what) } else { e.silent.insert(what.to_owned()) };
+        })?;
+        self.host().silence(id, self.registry.find(id)?.silent);
+        self.events.tell("apps", ());
+        Ok(())
     }
 
     /// Runs each of these on its own, so that a slow one doesn't keep the others waiting.

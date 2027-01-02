@@ -22,7 +22,7 @@ try {
   check("an address that leads nowhere says so, and can be put right", await p.sees("There's no such repository") && await p.run(() => document.querySelector("dialog input").value.endsWith("nowhere.git")));
   await p.picture("git-address");
   await p.fill("dialog input", one.bare); await p.click("Continue");
-  check("a look shows what the app is and can reach", await p.sees("Install Jotter?") && await p.sees("Keeps what you jot down.") && await p.sees("1.0.0 ·") && await p.sees("The public internet"));
+  check("a look shows what the app is and can reach", await p.sees("Install Jotter?") && await p.sees("Keeps what you jot down.") && await p.sees("1.0.0 ·") && await p.sees("Any site on the internet"));
   await p.picture("git-install");
   await p.click("css:dialog .ui-main");
   check("installing runs it", await closed() && await p.sees("1 running", 15000) && await p.inside(() => p.sees("This is 1.0.0")));

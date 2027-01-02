@@ -65,7 +65,7 @@ export function renameWorker(app, from, to) {
     if (b.worker === from) b.worker = to;
     if (b.object?.startsWith(`${from}.`)) b.object = to + b.object.slice(from.length);
   }
-  for (const [name, worker] of Object.entries(app.offers ?? {})) if (worker === from) app.offers[name] = to;
+  for (const [name, worker] of Object.entries(app.offers ?? {})) if (offered(worker) === from) app.offers[name] = typeof worker === "string" ? to : { ...worker, worker: to };
   for (const a of app.extends?.adds ?? []) if (a.worker === from) a.worker = to;
   for (const q of Object.values(app.queues ?? {})) if (q.consumer === from) q.consumer = to;
   return true;
@@ -115,10 +115,14 @@ export function renamePoint(app, from, to) {
   return true;
 }
 
+/** The worker behind an offer, and the name of a secret, which can both be written in two ways. */
+export const offered = (o) => (typeof o === "string" ? o : o.worker);
+export const secretName = (s) => (typeof s === "string" ? s : s.name);
+
 /** Secret names, each with the workers that ask for it. */
 export function secrets(app) {
   const all = {};
-  for (const { worker, b } of bindings(app)) if (b.secret !== undefined) (all[b.secret] ??= new Set()).add(worker);
+  for (const { worker, b } of bindings(app)) if (b.secret !== undefined) (all[secretName(b.secret)] ??= new Set()).add(worker);
   return Object.entries(all).sort(([a], [b]) => a.localeCompare(b)).map(([name, by]) => ({ name, by: [...by] }));
 }
 
@@ -151,6 +155,7 @@ export function tidy(app) {
     }
     drop(w.assets, "notFoundHandling", (v) => v === "none");
     drop(w, "network", (v) => v === "public");
+    for (const b of Object.values(w.bindings ?? {})) if (b.secret?.for && !b.secret.for.length && !b.secret.seen) b.secret = b.secret.name;
     for (const s of w.schedules ?? []) drop(s, "missed", (v) => v === "run");
   }
   for (const w of Object.values(app.windows ?? {})) {
@@ -174,6 +179,7 @@ export function tidy(app) {
     drop(t, "keepDays", empty);
     drop(t, "shared", (v) => !v);
   }
+  for (const [name, o] of Object.entries(app.offers ?? {})) if (typeof o === "object" && !o.shared) app.offers[name] = o.worker;
   if (app.extends) drop(app.extends, "adds", empty);
   for (const a of app.extends?.adds ?? []) drop(a, "info", (v) => v == null || v === "");
   for (const k of ["services", "windows", "jobs", "queues", "topics", "port", "public", "frames", "accepts", "offers", "brings"]) drop(app, k, empty);

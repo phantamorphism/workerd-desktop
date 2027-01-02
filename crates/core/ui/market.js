@@ -31,7 +31,27 @@ export async function load(show = "all") {
 export const called = (a) => a.info?.name ?? a.info?.title ?? a.worker;
 const list = (l) => l.join(", ");
 
-const nameOf = (id) => all().find((y) => y.id === id)?.name ?? id;
+/** The apps that are here, for what one says about another. */
+let installed = () => [];
+export const knows = (apps) => { installed = apps; };
+const find = (id) => installed().find((a) => a.id === id) ?? all().find((y) => y.id === id);
+const nameOf = (id) => find(id)?.name ?? id;
+const and = (l) => (l.length > 1 ? `${l.slice(0, -1).join(", ")} and ${l.at(-1)}` : l[0]);
+/** Where an address in the house is. */
+export const placeOf = (address) => (/^https?:\/\/(localhost|127\.|\[::1\]|[^/:]*\.localhost)/.test(address) ? "on this computer" : "on your home network");
+/** What a worker's `network` lets it reach. */
+export const sites = (network) => (Array.isArray(network) ? `Only ${and(network)}` : { public: "Any site on the internet", all: "Any site, this computer and your home network", none: "None" }[network ?? "public"]);
+/** Who gets a secret that isn't simply the app's. */
+export const keyOf = (k, loose = []) => (k.seen ? `${k.name}: its code can read it, and is kept to ${and(k.for)}${loose.includes(k.name) ? ". Another part of the app can reach more, and could be handed it" : ""}` : `${k.name}: only ${and(k.for)} gets it, and the app's own code never sees it`);
+/** What one app asks others, by the app. Where that one reaches more, this one can too, by asking. */
+function asked(x) {
+  const width = (n) => (Array.isArray(n) ? 1 : { none: 0, public: 2, all: 3 }[n ?? "public"]), by = {};
+  for (const a of x.asks) (by[a.split("/")[0]] ??= []).push(a.split("/")[1]);
+  return h("span", {}, Object.entries(by).map(([id, what]) => {
+    const other = find(id), wider = other && (width(other.network) > width(x.network) || (width(other.network) === 1 && other.network.some((s) => !x.network.includes(s))));
+    return h("span", { class: "line" }, `${nameOf(id)}, for ${and(what)}${other ? "" : ". That app isn't here"}${wider ? `. It can reach more than this app: ${sites(other.network).toLowerCase()}` : ""}`);
+  }));
+}
 /** How it gets the programs and the data that it needs here. A command can do anything, so that stands apart. */
 export function needed(x) {
   const steps = x.needs.map((n) => n.step).filter(Boolean), from = shelves.find((s) => s.items.includes(x));
@@ -58,12 +78,16 @@ export function reach(x, app) {
     ...Object.entries(adds).map(([p, l]) => [`Adds ${p}`, list(l) + refused(p)]),
     x.extends && ["Can call", x.uses.length ? `${list(x.uses)} from ${app?.name ?? x.extends.app}` : "Nothing in the app"],
     x.follows.length > 0 && ["Follows", `${list(x.follows.map((f) => { const [id, topic] = f.split("/"); return `${topic} from ${nameOf(id)}`; }))}. It gets every event there`],
-    ["Network", { public: "The public internet", all: "The internet and your local network", none: "None" }[x.network]],
+    // What its workers fetch is all that Cell can hold to it. A page loads what it likes, as in any browser.
+    ["Sites", x.windows && (Array.isArray(x.network) || x.network === "none") ? `${sites(x.network)}. That holds for its workers, and its pages can load from any site, as in a browser` : sites(x.network)],
+    x.asks.length > 0 && ["Asks", asked(x)],
+    x.addresses.length > 0 && ["Reaches", list(x.addresses.map((a) => `${a}, ${placeOf(a)}`))],
     x.loads && ["Loads code", "It can run code that isn't in its repository, such as a plugin that it gets later. You aren't asked each time. That code can reach no more than the app can."],
     x.frames.length > 0 && ["Shows", `Pages of ${list(x.frames)}, in frames in its windows`],
     x.open && ["Open to", "Anything on this computer can call it"],
     x.public.length > 0 && ["Open to all", `${list(x.public)}. Whoever reaches its address can ask for what's there, with no need to be one of its windows. The app decides what they get.`],
-    x.secrets.length > 0 && ["Asks for", `Secrets: ${list(x.secrets)}`],
+    x.openOffers.length > 0 && ["Answers", `Any app here that asks for ${list(x.openOffers)}`],
+    x.secrets.length > 0 && ["Secrets", h("span", {}, x.secrets.map((name) => x.keys.find((k) => k.name === name) ?? { name }).map((k) => h("span", { class: "line" }, k.for ? keyOf(k, x.loose) : `${k.name}: its code can read it, and send it wherever it reaches`)))],
     ...x.beside.map((b) => ["Runs in Docker", `${b}.`]),
     x.classes && ["Containers", `Runs Linux containers on this computer, with Docker. ${x.fuse ? "They can mount folders (FUSE). A program that wants to can get out of one with that, and then reach your files and your network." : "They can't get to your files."}`, { class: x.fuse ? "ui-bad" : null }],
     x.services.length > 0 && ["Runs", `${list(x.services)}. A native program can do anything that you can on this computer.`, { class: "ui-bad" }]), needed(x)];

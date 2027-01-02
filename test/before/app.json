@@ -1,0 +1,25 @@
+{
+  "id": "dev.example.before",
+  "name": "Before",
+  "compatibilityDate": "2026-12-01",
+  "entry": "web",
+  "workers": {
+    "web": {
+      "main": "web.js",
+      "objects": { "Count": {} },
+      "bindings": {
+        "COUNT": { "object": "Count" },
+        "KEY": { "secret": "KEY" },
+        "PUBLIC": { "worker": "public" },
+        "ALL": { "worker": "all" },
+        "NONE": { "worker": "none" }
+      }
+    },
+    "public": { "main": "sends.js", "network": "public" },
+    "all": { "main": "sends.js", "network": "all" },
+    "none": { "main": "sends.js", "network": "none" }
+  },
+  "offers": { "count": "web" },
+  "windows": { "main": {} },
+  "access": "local"
+}
