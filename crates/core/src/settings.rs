@@ -20,7 +20,7 @@ pub struct Settings {
     /// Start the apps that ran when the manager last closed.
     pub resume: bool,
     pub save_logs: bool,
-    /// Look once a day for new versions of the apps that came from Git.
+    /// Look once a day for new versions: of the apps that came from Git, and of Cell itself where it runs from a clone.
     pub updates: bool,
     /// How big an app's log file gets before a new one takes its place.
     pub log_megabytes: u32,

@@ -494,7 +494,7 @@ fn stop(now: bool) -> Answer<()> {
         return Ok(());
     };
     let hello: Hello = core.ask("hello", json!({}))?;
-    during(&core, now, false, || core.ask::<Value>("quit", json!({ "now": now })))?;
+    during(&core, now, false, || core.quit(&data, now))?;
     println!("Cell has stopped{}.", if hello.running.is_empty() { String::new() } else { format!(", and {} with it", many(hello.running.len(), "app")) });
     Ok(())
 }
@@ -770,6 +770,8 @@ fn main() -> ExitCode {
         ("restart", [_]) => restart(&words[0], now),
         ("status", []) => status(),
         ("stop", []) => stop(now),
+        // What an update leaves the last steps to.
+        ("switch", [new]) => data_folder().and_then(|data| cell_core::update::switch(&data, new)),
         ("tunnel", [] | [_] | [_, _]) => tunnel(word(0), word(1)),
         ("share", []) => running().and_then(|core| shared(&core)),
         ("share", [_] | [_, _]) => share(&words[0], word(1)),

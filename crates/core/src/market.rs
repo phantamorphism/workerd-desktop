@@ -13,6 +13,7 @@ use crate::apps::{Entry, Found, folder, look};
 use crate::git::{Address, cloned_from, same_place};
 use crate::markets::{Link, Markets};
 use crate::settings::Store;
+use crate::update::repo_of;
 
 /// Where apps come from. Another kind of source is another variant, and an arm in `Source::list`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,11 +95,8 @@ fn list_folder(dir: &Path) -> Answer<Listing> {
 
 /// The examples, where Cell runs from a copy of its repo.
 fn examples() -> Option<Source> {
-    let program = std::env::current_exe().ok()?.canonicalize().ok()?;
-    // <repo>/target/<profile>/cell-core
-    let repo = program.ancestors().nth(3)?;
-    let dir = repo.join("examples");
-    (repo.join("crates/core").is_dir() && dir.is_dir()).then_some(Source::Folder(dir))
+    let dir = repo_of(&std::env::current_exe().ok()?)?.join("examples");
+    dir.is_dir().then_some(Source::Folder(dir))
 }
 
 /// One source, with what it has.
