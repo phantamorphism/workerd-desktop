@@ -8,11 +8,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cell_host::{App, Event, Host, Status, StopsFor, Tools, secrets};
+use cell_host::native::{Ask, Native, Note};
+use cell_host::{App, Event, Host, Press, Status, StopsFor, Tools, secrets};
+use cell_notify::{Notice, Notifier};
 use serde_json::json;
 
 use crate::client::{FOUND, Found};
@@ -276,6 +279,47 @@ fn watch(core: &Arc<Core>, sockets: Option<&Path>) {
     }
 }
 
+/// Shows notifications for one app that runs by itself. Its page is in a browser, so there's nothing else of the desktop.
+struct Speaks {
+    notifier: Notifier,
+    /// Where a browser finds it, once it runs.
+    at: Arc<OnceLock<(Weak<Host>, String)>>,
+}
+
+impl Speaks {
+    fn new(host: &Arc<Host>, id: &str, data: &Path) -> Self {
+        let (host, id) = (Arc::downgrade(host), id.to_owned());
+        let pressed = move |key: String, button: Option<String>| {
+            if let Some(Err(e)) = host.upgrade().map(|h| h.press(&id, Press::Notification { id: key, button, data: json!(null) })) {
+                eprintln!("{e}");
+            }
+        };
+        Self { notifier: Notifier::new(data.join("notifications"), pressed), at: Arc::default() }
+    }
+}
+
+impl Native for Speaks {
+    fn show(&self, app: &App, icon: Option<&Path>, note: &Note) -> Answer<()> {
+        let buttons = note.buttons.iter().map(|b| (b.id.clone(), b.label.clone())).collect();
+        self.notifier.show(Notice { key: note.id.clone(), app: app.name.clone(), icon: icon.map(Path::to_owned), title: note.title.clone(), body: note.body.clone(), buttons, silent: note.silent })
+    }
+    fn remove(&self, _: &App, id: &str) {
+        self.notifier.remove(id);
+    }
+    fn come(&self, app: &App, window: Option<&str>, note: &Note) {
+        let path = note.path.as_deref().or_else(|| app.windows.get(window?).map(|w| w.path.as_str())).unwrap_or("/");
+        let Some((host, at)) = self.at.get() else { return };
+        let Some(Ok((_, path))) = host.upgrade().map(|h| h.way_in(&app.id, path)) else { return };
+        let _ = Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(format!("{at}{path}")).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+    fn has_dialogs(&self) -> bool {
+        false
+    }
+    fn ask(&self, _: &App, _: &Ask) -> Answer<Option<Vec<PathBuf>>> {
+        Ok(None)
+    }
+}
+
 struct Alone {
     host: Arc<Host>,
     access: Access,
@@ -307,8 +351,11 @@ pub fn run(dir: &Path) -> Answer<()> {
         Event::Log { line, .. } if line.source == "worker" => drop(writeln!(std::io::stdout(), "{}", line.text)),
         Event::Log { line, .. } => eprintln!("{}: {}", line.source, line.text),
         Event::Status { status: Status::Failed { reason, again: None }, .. } => drop(failed.send(Err(reason))),
-        Event::Status { .. } | Event::Schedules { .. } | Event::Containers { .. } | Event::Waiting => {}
+        Event::Status { .. } | Event::Schedules { .. } | Event::Containers { .. } | Event::Menus { .. } | Event::Waiting => {}
     })?);
+    let speaks = Speaks::new(&host, &app.id, &data);
+    let at = speaks.at.clone();
+    host.on_native(speaks);
     let (waits, hurries, id) = (host.clone(), host.clone(), app.id.clone());
     on_signal(
         move || told(|| waits.waiting(), AGAIN, || {
@@ -332,6 +379,7 @@ pub fn run(dir: &Path) -> Answer<()> {
             let which = if windows.len() > 1 { format!(", {name}") } else { String::new() };
             eprintln!("{}{which}: http://{}:{port}{}", app.name, access.name(&app.id), host.way_in(&app.id, path)?.1);
         }
+        let _ = at.set((Arc::downgrade(&host), format!("http://{}:{port}", access.name(&app.id))));
         serve_port(listener, Arc::new(Alone { host: host.clone(), access }));
         ended.recv().unwrap_or(Ok(()))
     })();

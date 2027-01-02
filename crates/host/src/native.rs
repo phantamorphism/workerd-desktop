@@ -400,6 +400,17 @@ impl Desk {
         notes.remove(at)
     }
 
+    /// The same for one that someone pressed, with a button that it has.
+    pub fn pressed(&self, app: &str, id: &str, button: Option<&str>) -> Result<Note, String> {
+        let mut all = self.0.lock().unwrap();
+        let notes = all.get_mut(app).map(|a| &mut a.notes);
+        let (notes, at) = notes.and_then(|notes| { let at = notes.iter().position(|n| n.id == id)?; Some((notes, at)) }).ok_or("that notification is over")?;
+        if button.is_some_and(|b| !notes[at].buttons.iter().any(|known| known.id == b)) {
+            return Err("the notification has no such button".into());
+        }
+        notes.remove(at).ok_or_else(|| "that notification is over".into())
+    }
+
     /// Notes that a dialog shows. There's one at a time.
     pub fn ask(&self, app: &str) -> Result<Asking<'_>, String> {
         let mut all = self.0.lock().unwrap();

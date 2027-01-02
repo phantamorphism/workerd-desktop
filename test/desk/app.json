@@ -1,0 +1,27 @@
+{
+  "id": "dev.example.desk",
+  "name": "Desk",
+  "compatibilityDate": "2026-12-01",
+  "icon": "icon.png",
+  "menu": [
+    { "label": "File", "items": [{ "id": "new", "label": "New note", "key": "CmdOrCtrl+Shift+N" }, "-", { "id": "off", "label": "Not now", "enabled": false }] },
+    { "label": "Note", "items": [{ "id": "pin", "label": "Pin", "checked": false }, { "label": "More", "items": [{ "id": "deep", "label": "Deep" }] }] }
+  ],
+  "tray": { "items": [{ "id": "quick", "label": "Quick note" }] },
+  "entry": "web",
+  "workers": {
+    "web": {
+      "main": "web.js",
+      "objects": { "Heard": {} },
+      "bindings": {
+        "HEARD": { "object": "Heard" },
+        "NOTES": { "notifications": true },
+        "FILES": { "dialogs": true },
+        "MENUS": { "menus": true },
+        "OTHER": { "worker": "other" }
+      }
+    },
+    "other": { "main": "other.js" }
+  },
+  "windows": { "main": { "path": "/" }, "side": { "path": "/side", "open": false } }
+}

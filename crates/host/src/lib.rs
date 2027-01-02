@@ -676,10 +676,7 @@ impl Inner {
         let (mut press, mut brings) = (press, None);
         match &mut press {
             Press::Notification { id: note, button, data } => {
-                let note = self.desk.take(id, note).ok_or("that notification is over")?;
-                if button.as_ref().is_some_and(|b| !note.buttons.iter().any(|known| known.id == *b)) {
-                    return Err("the notification has no such button".into());
-                }
+                let note = self.desk.pressed(id, note, button.as_deref())?;
                 // It may also show somewhere else.
                 if let Some(native) = self.native.get() {
                     native.remove(&app, &note.id);

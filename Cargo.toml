@@ -19,7 +19,7 @@ cell-core = { path = "crates/core" }
 cell-host = { path = "crates/host" }
 cell-notify = { path = "crates/notify" }
 cell-palette = { path = "crates/palette" }
-tauri = { version = "2.13", features = ["unstable"] }
+tauri = { version = "2.13", features = ["image-png", "tray-icon", "unstable"] }
 tauri-build = "2.8"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls", "platform-verifier"] }
 time = { version = "0.3", features = ["formatting"] }

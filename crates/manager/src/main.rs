@@ -15,10 +15,11 @@ use std::time::Duration;
 
 use cell_core::client::Client;
 use cell_core::{Event, Hello, data_folder, patience};
-use cell_desktop::{Apps, Home, Margins, Opened, Place, Windows};
+use cell_desktop::{Apps, Bar, Home, Margins, Opened, Place, Presses, Windows};
 #[cfg(target_os = "macos")]
 use cell_host::KEPT;
-use cell_host::{App, Status, Waiting, WindowCall};
+use cell_host::native::{Ask, Menus};
+use cell_host::{App, Press, Status, Waiting, WindowCall};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -98,6 +99,46 @@ impl Home for Inside {
     }
     fn returned(&self, id: &str, name: &str) {
         let _ = self.core.ask::<Value>("set_place", json!({ "id": id, "name": name, "place": null }));
+    }
+}
+
+/// What someone chooses in an app's menus or its icon's.
+struct Chosen {
+    handle: AppHandle,
+    windows: Arc<Windows>,
+    core: Core,
+}
+
+impl Presses for Chosen {
+    fn press(&self, id: &str, press: Press) {
+        if let Err(e) = self.core.ask::<Value>("press", json!({ "id": id, "press": press })) {
+            eprintln!("{id}: {e}");
+        }
+    }
+    fn open(&self, id: &str) {
+        come_to_front(&self.handle);
+        if let Err(e) = self.core.ask::<App>("app", json!({ "id": id })).and_then(|app| self.windows.open_all(&app)) {
+            eprintln!("{id}: {e}");
+        }
+    }
+}
+
+/// Shows what the apps have in menus and in the tray now. A program that's out of sight and has no icon left there ends.
+fn show_menus(handle: &AppHandle, core: &Core) {
+    match core.ask::<Menus>("menus", json!({})) {
+        Ok(menus) => handle.state::<Arc<Bar>>().show(menus),
+        Err(e) => return eprintln!("{e}"),
+    }
+    if !cfg!(target_os = "macos") {
+        let handle = handle.clone();
+        // After the icons, which change on the main thread too.
+        let _ = handle.clone().run_on_main_thread(move || {
+            let hidden = handle.get_window(MAIN).is_some_and(|main| !main.is_visible().unwrap_or(true));
+            if hidden && !handle.state::<Arc<Bar>>().has_icon() && !handle.webviews().keys().any(|label| handle.get_webview(label).is_some_and(|w| w.window().is_visible().unwrap_or(false))) {
+                handle.state::<Leaves>().0.store(true, Ordering::SeqCst);
+                handle.exit(0);
+            }
+        });
     }
 }
 
@@ -243,6 +284,7 @@ fn happened(handle: &AppHandle, windows: &Arc<Windows>, core: &Core, event: &str
                 Status::Starting => {}
                 _ => windows.close_all(&id),
             }
+            show_menus(handle, core);
             tell(handle, "status", (id, status));
         }
         // An app that someone named in a terminal, or nothing but the wish to see this window.
@@ -266,6 +308,13 @@ fn happened(handle: &AppHandle, windows: &Arc<Windows>, core: &Core, event: &str
                 core.ask::<Value>("answer", json!({ "n": n, "answer": windows.answer(&app, call) }))
             });
         }
+        // An app wants someone to pick a file. That takes as long as they like.
+        "dialog" => {
+            let (n, id, name, ask): (u64, String, String, Ask) = serde_json::from_value(payload)?;
+            let (windows, core) = (windows.clone(), core.clone());
+            thread::spawn(move || core.ask::<Value>("answer", json!({ "n": n, "answer": windows.ask(&id, &name, &ask) })));
+        }
+        "menus" => show_menus(handle, core),
         // One of them may go by another name.
         "apps" => {
             for id in core.running().keys() {
@@ -273,6 +322,7 @@ fn happened(handle: &AppHandle, windows: &Arc<Windows>, core: &Core, event: &str
                     windows.rename(id, &app.name);
                 }
             }
+            show_menus(handle, core);
             tell(handle, event, payload);
         }
         // Someone chose Quit, and something isn't done yet. The page says what, and this window may be out of sight.
@@ -297,6 +347,7 @@ fn follow(handle: &AppHandle, windows: &Arc<Windows>, core: &Core, events: impl 
     for id in core.running().keys() {
         open_missing(windows, core, id);
     }
+    show_menus(handle, core);
     for Event { n, event, payload } in events {
         if let Err(e) = happened(handle, windows, core, &event, payload) {
             eprintln!("{event}: {e}");
@@ -401,6 +452,7 @@ fn open(app: &AppHandle, client: Client) -> Setup<()> {
     let windows = Windows::new(&handle, Box::new(core.clone()), Some(Box::new(Inside { handle: handle.clone(), core: core.clone() })));
     app.manage(core.clone());
     app.manage(windows.clone());
+    app.manage(Bar::new(&handle, &windows, Chosen { handle: handle.clone(), windows: windows.clone(), core: core.clone() }));
     app.manage(Leaves(false.into()));
     app.manage(Quits(false.into()));
     #[cfg(target_os = "macos")]
@@ -427,6 +479,7 @@ fn open(app: &AppHandle, client: Client) -> Setup<()> {
             }
         }
         WindowEvent::Destroyed => closing.exit(0),
+        WindowEvent::Focused(true) => fits.front(),
         WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => fits.refit(),
         _ => {}
     });
@@ -450,13 +503,13 @@ fn explain(handle: &AppHandle, problem: &str) {
 }
 
 /// Someone closes the window. Apps that run go on. On a Mac so does this program, out of sight, with its
-/// icon in the Dock to open it again or to quit. Elsewhere it ends. Gives back whether the window may go.
+/// icon in the Dock to open it again or to quit. Elsewhere it ends, unless an app has its icon in the tray. Gives back whether the window may go.
 fn close(handle: &AppHandle) -> bool {
     let running = handle.state::<Core>().running();
     if running.is_empty() {
         return true;
     }
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") || handle.state::<Arc<Bar>>().has_icon() {
         let _ = handle.get_window(MAIN).map(|main| main.hide());
         return false;
     }

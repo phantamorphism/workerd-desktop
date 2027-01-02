@@ -731,6 +731,7 @@ fn restore(app: &str, check: &str, now: bool) -> Answer<()> {
 
 fn main() -> ExitCode {
     cell_host::init();
+    cell_notify::init();
     let mut args = std::env::args_os().skip(1);
     let command = args.next().unwrap_or_default();
     let mut args: Vec<_> = args.collect();

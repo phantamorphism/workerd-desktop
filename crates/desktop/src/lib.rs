@@ -4,6 +4,8 @@
 //! hosts many apps, its [`Home`]. It can move between the two while it's open, and its page goes on
 //! as it was.
 
+mod files;
+mod menus;
 #[cfg(target_os = "macos")]
 pub mod quit;
 
@@ -12,13 +14,14 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use cell_host::config::{App, Window, is_name, is_path};
 pub use cell_host::Place;
 use cell_host::sites::Site;
 use cell_host::{Host, WindowCall};
+pub use menus::{Bar, Presses};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
@@ -178,6 +181,9 @@ pub struct Windows {
     /// The sites whose frames each app can show, as its app.json has them now.
     frames: Arc<Mutex<BTreeMap<String, Vec<Site>>>>,
     count: AtomicU64,
+    downloads: files::Downloads,
+    /// Hears that another app may be in front now.
+    front: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 fn text(e: impl std::fmt::Display) -> String {
@@ -203,6 +209,8 @@ impl Windows {
             state: Mutex::new(State { views: BTreeMap::new(), shown: None, margins }),
             frames: Arc::default(),
             count: AtomicU64::new(0),
+            downloads: files::Downloads::default(),
+            front: OnceLock::new(),
         })
     }
 
@@ -235,7 +243,48 @@ impl Windows {
         self.frames.lock().unwrap().insert(app.id.clone(), sites);
     }
 
+    /// Calls this whenever another app may have come to the front. Only the first one counts.
+    pub(crate) fn on_front(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.front.set(Box::new(f));
+    }
+
+    /// Call this when the home's window comes to the front.
+    pub fn front(&self) {
+        if let Some(f) = self.front.get() {
+            f();
+        }
+    }
+
+    /// Each window, by its label, and the app whose menus it has. On a Mac that's only the one in front, and none when
+    /// another program is.
+    pub(crate) fn bars(&self) -> Vec<(String, Option<String>)> {
+        let (own, shown) = {
+            let state = self.state();
+            let own: Vec<_> = state.views.values().filter_map(|v| Some((v.own.clone()?, Some(v.id.clone())))).collect();
+            (own, state.shown.as_ref().and_then(|l| state.views.get(l)).map(|v| v.id.clone()))
+        };
+        let all = own.into_iter().chain(self.home.as_ref().map(|h| (h.window().to_owned(), shown)));
+        if cfg!(target_os = "macos") {
+            return all.filter(|(w, _)| self.handle.get_window(w).is_some_and(|w| w.is_focused().unwrap_or(false))).map(|(_, app)| (String::new(), app)).take(1).collect();
+        }
+        all.collect()
+    }
+
+    /// The app's window that's in front, or the one that shows inside.
+    pub(crate) fn front_of(&self, id: &str) -> Option<String> {
+        let views: Vec<_> = self.state().views.iter().filter(|(_, v)| v.id == id).map(|(l, v)| (l.clone(), v.clone())).collect();
+        let shown = self.state().shown.clone();
+        views.iter().find(|(l, v)| self.has_focus(l, v)).or_else(|| views.iter().find(|(l, _)| shown.as_ref() == Some(l))).or(views.first()).map(|(_, v)| v.name.clone())
+    }
+
+    /// The window that a dialog of this app's belongs to.
+    pub(crate) fn over(&self, id: &str) -> Option<tauri::Window> {
+        let view = self.front_of(id).and_then(|name| self.view(&label(id, &name)));
+        view.and_then(|v| self.handle.get_window(&v.own?)).or_else(|| self.home_window().ok())
+    }
+
     fn changed(&self, id: &str) {
+        self.front();
         if let Some(home) = &self.home {
             home.changed(id);
         }
@@ -277,6 +326,7 @@ impl Windows {
         };
         let (page, from, last) = (origin.clone(), view.id.clone(), Mutex::new(None::<Instant>));
         let (own, app, other) = (origin.clone(), view.id.clone(), listed.clone());
+        let (downloads, whose) = (Arc::downgrade(self), view.id.clone());
         let builder = WebviewBuilder::new(&label, WebviewUrl::External(url))
             // The page has no Tauri commands, and it can't leave its own app. This is asked for frames too, and doesn't
             // say for which, so a page that went to a site whose frames it can show is brought back below.
@@ -301,6 +351,8 @@ impl Windows {
                 }
                 NewWindowResponse::Deny
             })
+            // Without this, a page's link to download does nothing on a Mac.
+            .on_download(move |_, event| downloads.upgrade().is_some_and(|w| w.download(&whose, event)))
             // Like a tab in the background, and never suspended: it may hold a connection.
             .background_throttling(BackgroundThrottlingPolicy::Throttle);
         // Every app has its own cookies and storage. They all live on 127.0.0.1, and cookies don't
@@ -344,6 +396,7 @@ impl Windows {
                     }
                 }
             }
+            WindowEvent::Focused(true) => windows.front(),
             WindowEvent::Destroyed => {
                 let gone = {
                     let mut state = windows.state();
@@ -403,6 +456,9 @@ impl Windows {
                 std::mem::replace(&mut state.shown, shown.clone()) != shown
             };
             windows.arrange()?;
+            if left {
+                windows.front();
+            }
             let inside = shown.filter(|l| windows.view(l).is_some_and(|v| v.own.is_none()));
             match inside {
                 Some(label) if focus => windows.webview(&label)?.set_focus().map_err(text),
@@ -493,6 +549,8 @@ impl Windows {
             Some(own) => self.handle.get_window(own).ok_or("the window has closed")?,
             None => self.home_window()?,
         };
+        // It can be out of sight, and then a Mac wouldn't bring it to the front.
+        let _ = window.show();
         let _ = window.unminimize();
         window.set_focus().map_err(text)?;
         if view.own.is_none()

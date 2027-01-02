@@ -9,6 +9,7 @@ cell-host.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
+tauri-plugin-dialog = "2"
 
 # The versions that Tauri uses.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -19,5 +20,6 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKPreferences", "WKSnapshotConfiguration", "WKWebView", "WKWebViewConfiguration"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
 cairo-rs = { version = "0.22", features = ["png"] }
 webkit2gtk = "3.1"

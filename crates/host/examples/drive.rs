@@ -3,11 +3,48 @@
 
 use std::collections::HashMap;
 use std::io::{Write, stdin, stdout};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use cell_host::{Chosen, Host, Tools};
-use serde_json::json;
+use cell_host::native::{Ask, Native, Note};
+use cell_host::{App, Chosen, Host, Tools};
+use serde_json::{Value, json};
+
+/// A desktop that only notes what it's asked, and picks what the script told it to.
+#[derive(Default)]
+struct Desk {
+    heard: Vec<Value>,
+    deaf: bool,
+    /// Nothing when there are no dialogs here.
+    picks: Option<Vec<PathBuf>>,
+}
+
+struct Notes(Arc<Mutex<Desk>>);
+
+impl Native for Notes {
+    fn show(&self, app: &App, icon: Option<&Path>, note: &Note) -> Result<(), String> {
+        let mut desk = self.0.lock().unwrap();
+        if desk.deaf {
+            return Err("nobody is there".into());
+        }
+        desk.heard.push(json!({ "show": note, "app": app.id, "icon": icon }));
+        Ok(())
+    }
+    fn remove(&self, app: &App, id: &str) {
+        self.0.lock().unwrap().heard.push(json!({ "remove": id, "app": app.id }));
+    }
+    fn come(&self, app: &App, window: Option<&str>, _: &Note) {
+        self.0.lock().unwrap().heard.push(json!({ "come": window, "app": app.id }));
+    }
+    fn has_dialogs(&self) -> bool {
+        self.0.lock().unwrap().picks.is_some()
+    }
+    fn ask(&self, app: &App, ask: &Ask) -> Result<Option<Vec<PathBuf>>, String> {
+        self.0.lock().unwrap().heard.push(json!({ "ask": ask, "app": app.id }));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        Ok(self.0.lock().unwrap().picks.clone())
+    }
+}
 
 fn main() {
     cell_host::init();
@@ -23,6 +60,8 @@ fn main() {
     let chosen = Arc::new(Mutex::new(HashMap::<(String, String), Chosen>::new()));
     let now = chosen.clone();
     host.on_folders(move |id, name| now.lock().unwrap().get(&(id.to_owned(), name.to_owned())).cloned());
+    let desk = Arc::new(Mutex::new(Desk::default()));
+    host.on_native(Notes(desk.clone()));
     println!("{}", json!({ "ok": true }));
     let mut held = None;
     for line in stdin().lines().map_while(Result::ok) {
@@ -91,6 +130,18 @@ fn main() {
                 };
                 json!({})
             }
+            // What the desktop was asked for since the last time.
+            "heard" => json!(std::mem::take(&mut desk.lock().unwrap().heard)),
+            "deaf" => {
+                desk.lock().unwrap().deaf = a == "on";
+                json!({})
+            }
+            "picks" => {
+                desk.lock().unwrap().picks = serde_json::from_str(a).unwrap_or(None);
+                json!({})
+            }
+            "press" => json!({ "error": serde_json::from_str(b).map_err(|e| e.to_string()).and_then(|press| host.press(a, press)).err() }),
+            "menus" => json!(host.menus()),
             "memory" => json!(host.memory()),
             _ => json!({ "error": "unknown command" }),
         };

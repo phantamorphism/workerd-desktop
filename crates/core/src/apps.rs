@@ -35,6 +35,9 @@ pub struct Entry {
     /// What someone switched off of what it asks of other apps, as in its bindings: `<app>/<offer>`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub silent: BTreeSet<String>,
+    /// What someone doesn't let it show: `notifications`, or its icon in the `tray`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub off: BTreeSet<String>,
     /// Addresses in the house that someone gave it in place of those in its app.json.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub moved: BTreeMap<String, String>,
@@ -155,7 +158,7 @@ impl Registry {
                     format!("{} has the same id, {}. Two apps with one id would share their data.", same.dir.display(), app.id)
                 });
             }
-            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), picked: BTreeMap::new(), silent: BTreeSet::new(), moved: BTreeMap::new(), display: Display::default(), git, others: Map::new() });
+            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), picked: BTreeMap::new(), silent: BTreeSet::new(), off: BTreeSet::new(), moved: BTreeMap::new(), display: Display::default(), git, others: Map::new() });
             Ok(app.id)
         })
     }
@@ -192,6 +195,11 @@ pub struct Links {
     topics: Vec<String>,
     follows: Vec<String>,
     folders: Vec<Asked>,
+    /// What it uses of the desktop: notifications, dialogs for files, menus, and an icon in the menu bar or tray.
+    notifies: bool,
+    dialogs: bool,
+    menus: bool,
+    tray: bool,
     /// What it offers to other apps, and what it asks of them, as `<app>/<offer>`.
     open_offers: Vec<String>,
     asks: Vec<String>,
@@ -247,7 +255,7 @@ impl Links {
         let open_offers = app.open_offers().map(str::to_owned).collect();
         let addresses = app.addresses().into_iter().map(str::to_owned).collect();
         let network = Network::widest(app.workers.values().map(|w| &w.network).chain(app.standing().into_iter().map(|(_, s)| &s.network)));
-        Self { containers: app.has_containers(), classes: !app.containers().is_empty(), network, asks, open_offers, addresses, topics, follows, folders, uses, kinds, shares, icon: app.icon.is_some(), frames: app.frames, outside: app.outside, accepts: app.accepts, extends: app.extends }
+        Self { notifies: app.notifies(), dialogs: app.asks_for_files(), menus: app.changes_menus() || !app.menu.is_empty(), tray: app.tray.is_some(), containers: app.has_containers(), classes: !app.containers().is_empty(), network, asks, open_offers, addresses, topics, follows, folders, uses, kinds, shares, icon: app.icon.is_some(), frames: app.frames, outside: app.outside, accepts: app.accepts, extends: app.extends }
     }
 }
 

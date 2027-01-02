@@ -345,6 +345,12 @@ fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<Strin
             _ => {}
         }
     }
+    let uses: [(fn(&App) -> bool, &str); 3] = [
+        (App::notifies, "It shows notifications. You can turn them off in its settings"),
+        (App::asks_for_files, "It can ask you for files. It gets only those that you pick"),
+        (|app| app.tray.is_some(), "It has an icon in the menu bar or tray while it runs. You can turn that off in its settings"),
+    ];
+    all.extend(uses.iter().filter(|(does, _)| does(new) && !old_app.is_some_and(does)).map(|(_, what)| (*what).to_owned()));
     // Who gets a secret that it had already counts too.
     for (_, k) in new.kept() {
         let was: Vec<_> = old_app.iter().flat_map(|o| o.kept()).filter(|(_, o)| o.name == k.name).map(|(_, o)| o).collect();
