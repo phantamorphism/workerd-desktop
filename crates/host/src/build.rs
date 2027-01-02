@@ -193,6 +193,7 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path, within: Option<&
     fs::write(out.join(".added.js"), include_str!("../../../packages/sdk/added.js")).map_err(io)?;
     fs::write(out.join(".queues.js"), include_str!("../../../packages/sdk/queues.desktop.js")).map_err(io)?;
     fs::write(out.join(".jobs.js"), include_str!("../../../packages/sdk/jobs.desktop.js")).map_err(io)?;
+    fs::write(out.join(".whole.js"), include_str!("../../../packages/sdk/whole.desktop.js")).map_err(io)?;
     let file = out.join(CONFIG);
     fs::write(&file, config(app, dir, gate)?).map_err(io)?;
     Ok(file)
@@ -549,7 +550,7 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
     }
     s += "  ],\n  sockets = [(name = \"main\", http = (), service = \"gate\")],\n";
     if !app.jobs.is_empty() {
-        s += "  extensions = [(modules = [(name = \"cell:jobs\", internal = true, esModule = embed \".jobs.js\")])],\n";
+        s += "  extensions = [(modules = [(name = \"cell:jobs\", internal = true, esModule = embed \".jobs.js\"), (name = \"cell:whole\", internal = true, esModule = embed \".whole.js\")])],\n";
     }
     s += ");\n";
     Ok(s)

@@ -1,5 +1,7 @@
 // What a binding to a job is on the desktop. It runs in the worker that has the binding, and only the host is behind
 // it. The calls are those of a Cloudflare Workflow, with files.
+import { send } from "cell:whole";
+
 const at = (...parts) => `http://host/jobs/${parts.map(encodeURIComponent).join("/")}`;
 
 async function asked(response) {
@@ -35,7 +37,7 @@ class Job {
     const query = new URLSearchParams({ args: JSON.stringify(args.map(String)), ...(id !== undefined && { id }) });
     const run = new Run(this.#host, this.#name, await asked(this.#host.fetch(`${at(this.#name, "create")}?${query}`, { method: "POST", body: JSON.stringify(params ?? null) })));
     try {
-      for (const [name, body] of Object.entries(files)) await asked(this.#host.fetch(at(this.#name, run.id, "files", name), { method: "PUT", body }));
+      for (const [name, body] of Object.entries(files)) await asked(send(this.#host, at(this.#name, run.id, "files", name), body));
     } catch (e) {
       // Without all of its files there's nothing to run.
       await run.terminate().then(() => run.delete()).catch(() => {});
