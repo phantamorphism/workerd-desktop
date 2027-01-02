@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::build;
-use crate::config::{Access, App, Binding, Bucket, Container, FILE, Image, Network, Worker};
+use crate::config::{Access, App, Binding, Bucket, Container, FILE, Image, Network, State, Worker};
 
 #[derive(Debug, Serialize)]
 pub struct Project {
@@ -71,14 +71,31 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
         if !w.main.is_empty() {
             build::worker(&app, dir, name, &out.join(format!("{script_name}.js")), esbuild, None)?;
         }
-        for class in w.objects.keys() {
+        for (class, _) in w.classes() {
             let key = app.storage_key(name, class);
             if key != format!("{name}.{class}") {
-                notes.push(format!("{name}.{class} was called {key} before. If that is deployed already, add the rename to \"exports\" first, or it starts empty."));
+                notes.push(format!("{name}.{class} was called {key} before. If that is deployed already, it starts empty there. Where only the class has another name, say so with \"state\": \"renamed\" in place of storageKey."));
             }
+        }
+        for (class, _) in w.former().filter(|(_, o)| o.state == State::Deleted) {
+            notes.push(format!("Deploying {script_name}.jsonc deletes all that the class {class} has stored there, right away and for good."));
         }
         let mut made = config(&app, name, w, &script_name, &script, &host);
         containers(w, dir, &script_name, &mut made.config)?;
+        // A class from another Worker comes in two steps: this one says that it expects it, and then the other lets go.
+        let comes: Vec<_> = app.workers.iter().flat_map(|(from, w)| w.former().filter(|(class, o)| o.transferred_to.as_ref() == Some(name) && app.object(name, class).is_some()).map(move |(class, _)| (from, class))).collect();
+        if !comes.is_empty() {
+            let mut first = made.config.clone();
+            for (from, class) in &comes {
+                first["exports"][class] = json!({ "type": "durable-object", "state": "expecting-transfer", "storage": "sqlite", "transfer_from": script(from) });
+                if let Some(all) = first["durable_objects"]["bindings"].as_array_mut() {
+                    all.retain(|b| b["class_name"] != **class || b["script_name"].is_string());
+                }
+                made.needs.insert(script(from));
+            }
+            fs::write(out.join(format!("{script_name}.transfer.jsonc")), format!("{first:#}\n")).map_err(io)?;
+            notes.push(format!("{} moved to {name}. If that's deployed already in the other Worker, run `npx wrangler deploy -c {script_name}.transfer.jsonc` once before the others. It says that {script_name} expects the data.", comes.iter().map(|(from, class)| format!("{from}.{class}")).collect::<Vec<_>>().join(" and ")));
+        }
         add(script_name.clone(), made)?;
     }
     for (worker, class, c) in app.containers() {
@@ -296,7 +313,21 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
     }
     set("compatibility_flags", json!(w.compatibility_flags), w.compatibility_flags.is_empty());
     set("durable_objects", json!({ "bindings": objects }), objects.is_empty());
-    let exports: BTreeMap<_, _> = w.objects.keys().map(|c| (c, json!({ "type": "durable-object", "storage": "sqlite" }))).collect();
+    // The same words as in app.json.
+    let exports: BTreeMap<_, _> = w.objects.iter().map(|(class, o)| {
+        let mut e = json!({ "type": "durable-object" });
+        match o.state {
+            State::Created => e["storage"] = "sqlite".into(),
+            state => e["state"] = json!(state),
+        }
+        if let Some(to) = &o.renamed_to {
+            e["renamed_to"] = to.as_str().into();
+        }
+        if let Some(to) = &o.transferred_to {
+            e["transferred_to"] = script(to).into();
+        }
+        (class, e)
+    }).collect();
     set("exports", json!(exports), exports.is_empty());
     let consumers: Vec<_> = app.queues.iter().filter(|(_, q)| q.consumer.as_deref() == Some(name)).map(|(queue, q)| {
         let mut c = json!({ "queue": queue_name(app, queue) });
@@ -332,7 +363,7 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
 fn containers(w: &Worker, dir: &Path, script_name: &str, config: &mut Value) -> Result<(), String> {
     let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut all = Vec::new();
-    for (class, c) in w.objects.iter().filter_map(|(n, o)| Some((n, o.container.as_ref()?))) {
+    for (class, c) in w.classes().filter_map(|(n, o)| Some((n, o.container.as_ref()?))) {
         let name = format!("{script_name}-{}", class.to_ascii_lowercase());
         let file = |i: &Image| dir.join(&i.dockerfile).to_string_lossy().into_owned();
         let context = |i: &Image| i.context.as_ref().map(|c| dir.join(c).to_string_lossy().into_owned());

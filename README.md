@@ -237,7 +237,7 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
 - **`workers`:** scripts in JavaScript or TypeScript, bundled with esbuild, so [npm packages](#npm-packages) and
   `import page from "./page.html"` work. Packages get Node's modules, as `events` or as `node:events`, with the flag
   `nodejs_compat` or a `compatibilityDate` from 2026-08-04 on. If another tool has made one file of it already, such as
-  `wrangler deploy --dry-run --outdir dist`, `"bundled": true` runs that as it is. `objects` lists the Durable Object classes a worker exports, which can have
+  `wrangler deploy --dry-run --outdir dist`, `"bundled": true` runs that as it is. `objects` lists the Durable Object classes a worker exports, and [what became of others](#when-a-class-gets-another-name). They can have
   [containers](#containers), and `assets` a [folder of files](#a-folder-of-files) that it serves.
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `key`, `job`, `bucket`, `folder`,
   `queue`, `topic`, `secret`, `app`, `local`, `assets`, `busy`, `loader`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add
@@ -302,6 +302,38 @@ pages load again. Anything else in the folder doesn't count, and a save that cha
 - **To turn it off,** see **Start again when its code is saved** in the app's settings, under **Workers**.
 
 This is for apps in the manager, also without a window. One that runs by itself, and one from Git, start again when you say so.
+
+## When a class gets another name
+
+What a Durable Object stores is filed under its worker and class. So a new version that renames, moves or drops a class says so
+in `objects`, in the words that [Cloudflare has for it](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/),
+and the same lines do it in both places:
+
+```json
+"objects": {
+  "Space": {},
+  "Room": { "state": "renamed", "renamedTo": "Space" },
+  "Log": { "state": "transferred", "transferredTo": "api" },
+  "Draft": { "state": "deleted" }
+}
+```
+
+- **`renamed`:** `Space` has all that `Room` stored, and the objects' ids stay as they were. Name the class that has it today: after
+  another rename to `Hall`, both `Room` and `Space` are renamed to that.
+- **`transferred`:** the class is in the worker `api` now, by the same name.
+- **`deleted`:** nobody needs what it stored. **Cell doesn't delete that by itself.** An update from Git shows how much it is and asks.
+  For an app from a folder, and a published one, it stays until someone deletes it under **Storage**, or with
+  `cell data <app> <class> --delete`.
+- **Keep these lines** for as long as someone may have a version from before. Where the app has run with them once, it goes on
+  without them too.
+- **Going back to an older version** finds the data under the old name again. With [backups](#backups) on, Cell makes one before
+  such a change, and a backup from before it fits the new version.
+- **Without such a line** a class with a new name starts empty. What the old one stored stays, the app's log says so, and the
+  line can still be added. If both have stored something by then, the app doesn't start until someone deletes what one of them has.
+- **What's in an object** is the app's own to change, when it starts or first reads something old. An update from Git that fails
+  there brings back the old version with its data: see [docs/git.md](docs/git.md#what-an-update-does).
+- **A worker with another name** can't say any of this, since it's another Worker on Cloudflare. Set `storageKey` of each of its classes to
+  the old `<worker>.<Class>`.
 
 ## What an app may reach
 
@@ -717,6 +749,7 @@ cell backup --to s3://my-backups/cell --region eu-west-1
 cell backup notes                      # one app, now
 cell copies notes                      # its backups, each with a short name
 cell restore notes 5efe7e8b            # puts its data back to how it was then
+cell data notes                        # what the app stores now
 ```
 
 - **Every hour,** if something changed. `--every 6` makes that six hours, and a place that can't be reached is tried
@@ -1135,6 +1168,8 @@ and with the same bundled code, and prints the commands to try and deploy them. 
 - **Anyone with the address can open it.** On the desktop only the app's own windows can. Put sign-in
   in front, for example with Cloudflare Access.
 - **Data** isn't copied between the two.
+- **Classes that were renamed, moved or deleted** are so there as well, with the same lines. There, a deploy deletes what a deleted
+  class stored at once, and nobody asks. A class that moves to another Worker needs one more deploy first, which the commands say.
 
 ## Release
 

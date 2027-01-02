@@ -36,6 +36,8 @@ Apps in the manager go on when its window closes.
                                r2://<account>/<bucket>, or off
   cell copies <app>            lists an app's backups
   cell restore <app> <backup>  puts its data back to how it was then
+  cell data <app>              says what an app stores, also of classes that it doesn't have any more
+  cell data <app> <class> --delete    deletes what one of them stored, for good
 
 On the internet, for whoever has a pass:
 
@@ -59,10 +61,10 @@ With no window, for a container or a machine without a screen:
   --name <name>       what to call it, when there are several
   --now               with stop, restart, update and restore: doesn't wait for an app that says
                       it's in the middle of something
-  --yes               with install, update and get, or an app that runs with no window: go ahead
+  --yes               with install, update, get and data, or an app that runs with no window: go ahead
                       without asking
+  --delete            with secret and data: deletes it
   --scripts           with get: also runs the install scripts that npm packages come with
-  --delete            with secret: deletes it
   --region <name>     with backup: where an S3 bucket is, such as eu-west-1
   --endpoint <url>    with backup: the address of another server that speaks S3
   --every <hours>     with backup: how long from one to the next. The usual is 1
@@ -180,20 +182,21 @@ if (["share", "unshare", "pass", "end-pass", "tunnel"].includes(positionals[0]))
 }
 
 // A folder with one of these names still opens as ./start
-const command = ["start", "status", "stop", "restart", "install", "update", "get", "secret", "backup", "copies", "restore"].includes(positionals[0]) ? positionals.shift() : null;
-const [least, most, wrong] = { status: [0, 0, "cell status takes no app."], stop: [0, 0, "cell stop takes no app."], restart: [1, 1, "Name the app, for example: cell restart notes"], install: [1, 1, "Give the address of a Git repository, for example: cell install https://github.com/someone/app"], get: [1, 1, "Name the app or its folder, for example: cell get notes"], secret: [1, 2, "Name the app, or the app and the secret: cell secret notes API_KEY. The value isn't part of the command, where the shell would keep it: Cell asks for it."], copies: [1, 1, "Name the app, for example: cell copies notes"], restore: [2, 2, "Name the app and the backup. `cell copies <app>` lists them."] }[command] ?? [0, 1, "Name one app at a time."];
+const command = ["start", "status", "stop", "restart", "install", "update", "get", "secret", "backup", "copies", "restore", "data"].includes(positionals[0]) ? positionals.shift() : null;
+const [least, most, wrong] = { status: [0, 0, "cell status takes no app."], stop: [0, 0, "cell stop takes no app."], restart: [1, 1, "Name the app, for example: cell restart notes"], install: [1, 1, "Give the address of a Git repository, for example: cell install https://github.com/someone/app"], get: [1, 1, "Name the app or its folder, for example: cell get notes"], secret: [1, 2, "Name the app, or the app and the secret: cell secret notes API_KEY. The value isn't part of the command, where the shell would keep it: Cell asks for it."], copies: [1, 1, "Name the app, for example: cell copies notes"], restore: [2, 2, "Name the app and the backup. `cell copies <app>` lists them."], data: [1, 2, "Name the app, for example: cell data notes"] }[command] ?? [0, 1, "Name one app at a time."];
 if (positionals.length < least || positionals.length > most) stop(wrong);
 const about = ["to", "endpoint", "region", "every", "days"].filter((o) => values[o] !== undefined), git = ["install", "update"].includes(command);
 if (about.length && command !== "backup") stop(`--${about[0]} goes with cell backup.`);
-if (values.yes && !git && !["get", "start"].includes(command) && !(values.headless && positionals.length)) stop("--yes is for cell install, update, get and start, and for an app with --headless.");
+if (values.yes && !git && !["get", "start", "data"].includes(command) && !(values.headless && positionals.length)) stop("--yes is for cell install, update, get, start and data, and for an app with --headless.");
 if (values.now && !["stop", "restart", "update", "restore"].includes(command)) stop("--now is for cell stop, restart, update and restore.");
 if (values.scripts && command !== "get") stop("--scripts is for cell get.");
-if (values.delete && (command !== "secret" || positionals.length !== 2)) stop("--delete is for one secret: cell secret <app> <name> --delete");
+if (values.delete && (!["secret", "data"].includes(command) || positionals.length !== 2)) stop("--delete is for one secret, or what one class stored: cell secret <app> <name> --delete");
+if (command === "data" && positionals.length === 2 && !values.delete) stop("With a class, this only deletes what it stored: cell data <app> <class> --delete");
 if (command && (values.standalone || values.headless)) stop(`cell ${command} is for the manager's apps. An app that runs by itself ends with its own window or command.`);
 if (values.standalone && !positionals.length) stop("Name the app to run, for example: cell examples/notes --standalone");
 
 // These name an app in Cell's list, by its id or its name, or an address.
-const named = git || ["get", "restart", "secret", "backup", "copies", "restore"].includes(command);
+const named = git || ["get", "restart", "secret", "backup", "copies", "restore", "data"].includes(command);
 const app = [...(values.now ? ["--now"] : []), ...(named ? [...positionals, ...about.flatMap((o) => [`--${o}`, values[o]]), ...(values.delete ? ["--delete"] : [])] : positionals.map(appFolder)), ...(values.yes ? ["--yes"] : []), ...(values.scripts ? ["--scripts"] : [])];
 const screen = process.platform === "darwin" || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 const headless = values.headless || !screen;

@@ -185,6 +185,9 @@ impl Core {
             Ok(app) => app,
             Err(e) => return goes_on(e),
         };
+        if let Err(e) = host.check_classes(&app) {
+            return stays(Why::Build, format!("What was saved last doesn't fit what {} stored, so it goes on as it was. {e}", entry.name));
+        }
         if let Some(need) = packages::look(&app, &entry.dir) {
             return match need.found {
                 Found::Get(Step::Packages { names, .. }) => stays(Why::Packages, format!("What was saved last needs other npm packages than are here: {}. {} goes on as it was.", names.join(", "), entry.name)),

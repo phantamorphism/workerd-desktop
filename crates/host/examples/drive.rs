@@ -33,6 +33,11 @@ fn main() {
                 Ok(id) => json!({ "id": id, "status": host.status(&id) }),
                 Err(e) => json!({ "error": e }),
             },
+            // What `app-tool package` made.
+            "published" => match host.start_published(Path::new(a), Path::new(a)) {
+                Ok(id) => json!({ "id": id, "status": host.status(&id) }),
+                Err(e) => json!({ "error": e }),
+            },
             "stop" => {
                 host.stop(a);
                 json!({ "status": host.status(a) })
