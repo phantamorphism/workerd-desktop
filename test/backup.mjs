@@ -115,7 +115,8 @@ try {
   const due = JSON.parse(readFileSync(went)).good;
   await one.start();
   const auto = await until(async () => { const c = await one.copies(K); return c.length > n && c[0]; });
-  check("when it's time, it makes one by itself", auto?.why === "time" && JSON.parse(readFileSync(went)).good > due, JSON.stringify(auto));
+  // What went well is noted once the copy is there.
+  check("when it's time, it makes one by itself", auto?.why === "time" && await until(() => JSON.parse(readFileSync(went)).good > due), JSON.stringify(auto));
 
   // Another Cell, as on a new computer.
   await two.start(kept);
