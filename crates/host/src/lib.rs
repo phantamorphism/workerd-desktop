@@ -19,6 +19,7 @@ pub mod config;
 pub mod connections;
 mod cron;
 mod engine;
+mod folders;
 pub mod http;
 mod jobs;
 pub mod keeper;
@@ -60,6 +61,7 @@ pub use clock::{Ran, Shown as Schedule};
 pub use config::App;
 use engine::Engine;
 pub use engine::{Box as ContainerShown, Built, Image as ImageShown, Kept, Shown as Containers};
+pub use folders::Chosen;
 use jobs::Jobs;
 pub use jobs::{Run as JobRun, Shown as JobShown, State as JobState};
 pub use supervisor::touch;
@@ -266,6 +268,7 @@ struct Inner {
     on_event: Box<dyn Fn(Event) + Send + Sync>,
     windows: OnceLock<Box<WindowHandler>>,
     connections: OnceLock<Box<ConnectionHandler>>,
+    folders: OnceLock<Box<FolderHandler>>,
     clock: Clock,
     jobs: Arc<Jobs>,
     engine: Arc<Engine>,
@@ -280,6 +283,7 @@ struct Inner {
 type WindowHandler = dyn Fn(&App, WindowCall) -> Result<Value, String> + Send + Sync;
 /// Gives an app, by its id, the key of an account at a service, or says why it doesn't get that.
 type ConnectionHandler = dyn Fn(&str, &str) -> Result<String, String> + Send + Sync;
+type FolderHandler = dyn Fn(&str, &str) -> Option<Chosen> + Send + Sync;
 
 /// An app that's held still. Nothing of its data changes until this goes, whether it runs or not.
 pub struct Held {
@@ -1144,6 +1148,7 @@ impl calls::Calls for Inner {
                 self.pass_on(name, &build::topic_call(topic), &format!("/?{query}"), &app.id)
             }
             ("jobs", Some(_)) if app.jobs.contains_key(name) => Route::Job,
+            ("folders", Some(_)) if app.folders.contains_key(name) => Route::Folder,
             ("published", None) => {
                 self.published(&app.id, Some(name));
                 Route::Json(Value::Null)
@@ -1197,6 +1202,15 @@ impl calls::Calls for Inner {
         }
     }
 
+    fn folder(&self, pid: u32, head: &http::Head, from: BufReader<&http::Stream>) -> std::io::Result<()> {
+        let app = self.caller(pid);
+        let name = head.target.split('/').nth(2).unwrap_or("");
+        match app.as_ref().and_then(|app| Some((&app.id, app.folders.get(name)?))) {
+            Some((id, asks)) => folders::Call { name, asks, chosen: &|| self.folders.get().and_then(|f| f(id, name)) }.answer(head, from),
+            None => http::answer(*from.get_ref(), 403, &[], b"this process isn't a running app"),
+        }
+    }
+
     fn window(&self, pid: u32, call: WindowCall) -> Result<Value, String> {
         let app = self.caller(pid).ok_or("this process isn't a running app")?;
         match self.windows.get() {
@@ -1244,6 +1258,7 @@ impl Host {
             on_event: Box::new(on_event),
             windows: OnceLock::new(),
             connections: OnceLock::new(),
+            folders: OnceLock::new(),
             clock: Clock::default(),
             jobs: Jobs::new(
                 move |app, queue, what| tells.upgrade().ok_or_else(gone)?.send(app, queue, &what),
@@ -1291,6 +1306,12 @@ impl Host {
     /// the first call counts.
     pub fn on_connections(&self, handler: impl Fn(&str, &str) -> Result<String, String> + Send + Sync + 'static) {
         let _ = self.inner.connections.set(Box::new(handler));
+    }
+
+    /// Says which folder someone chose for an app, by the app's id and the folder's name in `app.json`. It's asked at
+    /// every call, so what it says counts at once. Without it nothing is chosen. Only the first call counts.
+    pub fn on_folders(&self, handler: impl Fn(&str, &str) -> Option<Chosen> + Send + Sync + 'static) {
+        let _ = self.inner.folders.set(Box::new(handler));
     }
 
     /// The app as it was when it last started.

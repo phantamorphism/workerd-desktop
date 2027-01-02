@@ -202,6 +202,7 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path, within: Option<&
     fs::write(out.join(".added.js"), include_str!("../../../packages/sdk/added.js")).map_err(io)?;
     fs::write(out.join(".queues.js"), include_str!("../../../packages/sdk/queues.desktop.js")).map_err(io)?;
     fs::write(out.join(".jobs.js"), include_str!("../../../packages/sdk/jobs.desktop.js")).map_err(io)?;
+    fs::write(out.join(".folders.js"), include_str!("../../../packages/sdk/folders.desktop.js")).map_err(io)?;
     fs::write(out.join(".whole.js"), include_str!("../../../packages/sdk/whole.desktop.js")).map_err(io)?;
     let file = out.join(CONFIG);
     fs::write(&file, config(app, dir, gate)?).map_err(io)?;
@@ -286,6 +287,11 @@ pub(crate) fn copy_assets(app: &App, dir: &Path, to: impl Fn(&str) -> PathBuf) -
     Ok(())
 }
 
+/// A binding that one of Cell's own modules makes out of the host and a name. It runs in the worker that has it.
+fn wrapped(module: &str, name: &str) -> String {
+    format!("wrapped = (moduleName = {}, innerBindings = [(name = \"host\", service = \"host\"), (name = \"name\", text = {})])", quote(module), quote(name))
+}
+
 fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
     let value = match b {
         Binding::Object(target) => {
@@ -301,10 +307,8 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
             };
             format!("r2Bucket = {}", with_props(&r2, &json!({ "bucket": name })))
         }
-        Binding::Job(name) => format!(
-            "wrapped = (moduleName = \"cell:jobs\", innerBindings = [(name = \"host\", service = \"host\"), (name = \"name\", text = {})])",
-            quote(name),
-        ),
+        Binding::Job(name) => wrapped("cell:jobs", name),
+        Binding::Folder(name) => wrapped("cell:folders", name),
         Binding::Queue(name) => format!("queue = {}", with_props("host/queues", &json!({ "queue": name }))),
         Binding::Topic(name) => format!("queue = {}", with_props("host/queues", &json!({ "topic": name }))),
         Binding::Added(a) => format!("service = {}", quote(&format!("host/added/{}", at(a)))),
@@ -566,8 +570,13 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
         s += "    (name = \"objects\", disk = (writable = true)),\n";
     }
     s += "  ],\n  sockets = [(name = \"main\", http = (), service = \"gate\")],\n";
-    if !app.jobs.is_empty() {
-        s += "  extensions = [(modules = [(name = \"cell:jobs\", internal = true, esModule = embed \".jobs.js\"), (name = \"cell:whole\", internal = true, esModule = embed \".whole.js\")])],\n";
+    let modules: Vec<_> = [("cell:jobs", ".jobs.js", !app.jobs.is_empty()), ("cell:folders", ".folders.js", !app.folders.is_empty()), ("cell:whole", ".whole.js", !app.jobs.is_empty() || !app.folders.is_empty())]
+        .into_iter()
+        .filter(|(.., used)| *used)
+        .map(|(name, file, _)| format!("(name = {}, internal = true, esModule = embed {})", quote(name), quote(file)))
+        .collect();
+    if !modules.is_empty() {
+        writeln!(s, "  extensions = [(modules = {})],", list(modules)).unwrap();
     }
     s += ");\n";
     Ok(s)

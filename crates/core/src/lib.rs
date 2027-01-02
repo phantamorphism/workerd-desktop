@@ -10,6 +10,7 @@ mod commands;
 mod connections;
 mod display;
 mod events;
+mod folders;
 mod git;
 mod login;
 mod logs;
@@ -54,6 +55,7 @@ use connections::Connections;
 use markets::Markets;
 pub use events::Event;
 use events::Events;
+use folders::Folders;
 use login::Login;
 use logs::Logs;
 use outside::Outside;
@@ -172,9 +174,10 @@ pub struct Core {
     build: String,
     registry: Arc<Registry>,
     connections: Arc<Connections>,
+    folders: Arc<Folders>,
     clones: Clones,
     markets: Markets,
-    store: Store,
+    store: Arc<Store>,
     logs: Arc<Mutex<Logs>>,
     /// The host that runs the apps. Another one takes its place when the storage moves.
     hosting: RwLock<Arc<Host>>,
@@ -204,14 +207,16 @@ impl Core {
         }
         fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
         let access = Access::load(&data, name.as_deref())?;
-        let store = Store::load(data.join("settings.json"), data.join("apps"), logs_folder)?;
+        let store = Arc::new(Store::load(data.join("settings.json"), data.join("apps"), logs_folder)?);
         let storage = kept_in(&store)?;
         let login = Login::of(&data)?;
         login.refresh();
         let (logs, events) = (Arc::new(Mutex::new(Logs::default())), Arc::new(Events::default()));
-        let (registry, connections) = (Arc::new(Registry::load(data.join("apps.json"))?), Arc::new(Connections::load(&data)));
+        let registry = Arc::new(Registry::load(data.join("apps.json"))?);
+        let connections = Arc::new(Connections::load(&data));
         connections::help_git(&connections);
-        let host = new_host(&storage, &logs, &events, &registry, &connections)?;
+        let folders = Arc::new(Folders { registry: registry.clone(), store: store.clone(), data: data.clone() });
+        let host = new_host(&storage, &logs, &events, &folders, &connections)?;
         Backups::sweep(&storage);
         programs::tidy();
         let core = Self {
@@ -229,7 +234,7 @@ impl Core {
             closed: false.into(),
             updates: Updates::of(&data),
             program: std::env::current_exe().ok(),
-            data, name, store, logs, events, access, login, end,
+            data, name, folders, store, logs, events, access, login, end,
         };
         core.follow();
         Ok(Arc::new(core))
@@ -263,6 +268,7 @@ impl Core {
         self.keeps_off(entry)?;
         if let Some(before) = entry.git.as_ref().and_then(|g| g.before.as_ref()).filter(|_| !self.is_up(&entry.id)) {
             self.try_out(entry, before)?;
+            self.tidy_folders(&entry.id)?;
             return self.registry.set_on(&entry.id, true);
         }
         let id = host.start_as(&self.start_of(entry))?;
@@ -270,6 +276,7 @@ impl Core {
             host.stop(&id);
             return Err(format!("app.json, id: it was {} when the app was added, and names its data", entry.id));
         }
+        self.tidy_folders(&id)?;
         self.registry.set_on(&id, true)
     }
 
@@ -430,7 +437,7 @@ impl Core {
                     Err(e)
                 }
             });
-            *host = new_host(&self.store.storage(), &self.logs, &self.events, &self.registry, &self.connections).map_err(|e| format!("{e}. Open Cell again to go on."))?;
+            *host = new_host(&self.store.storage(), &self.logs, &self.events, &self.folders, &self.connections).map_err(|e| format!("{e}. Open Cell again to go on."))?;
             moved
         });
         thread::scope(|scope| {
@@ -493,7 +500,7 @@ impl Core {
     }
 }
 
-fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>, registry: &Arc<Registry>, connections: &Arc<Connections>) -> Answer<Arc<Host>> {
+fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>, folders: &Arc<Folders>, connections: &Arc<Connections>) -> Answer<Arc<Host>> {
     let (to, files) = (events.clone(), logs.clone());
     let host = Host::new(Tools::from_env(), storage, move |event| match event {
         cell_host::Event::Status { id, status } => to.tell("status", (id, status)),
@@ -507,7 +514,9 @@ fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>, regis
     })?;
     let to = events.clone();
     host.on_windows(move |app, call| to.ask(app, &call));
-    let (registry, connections) = (registry.clone(), connections.clone());
+    let (registry, connections) = (folders.registry.clone(), connections.clone());
     host.on_connections(move |app, service| connections.give(&registry, app, service));
+    let folders = folders.clone();
+    host.on_folders(move |id, name| folders.chosen(id, name));
     Ok(Arc::new(host))
 }

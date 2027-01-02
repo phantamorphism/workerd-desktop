@@ -32,7 +32,7 @@ macro_rules! page {
     ($($name:literal),+) => { &[$(($name, include_bytes!(concat!("../ui/", $name)))),+] };
 }
 const PAGE: Files = page!(
-    "index.html", "style.css", "main.js", "art.js", "backups.js", "choose.js", "config.js", "connections.js", "containers.js", "desktop.js", "display.js", "dom.js", "git.js", "internet.js", "jobs.js", "market.js", "queues.js", "settings.js", "view.js", "waiting.js", "web.js"
+    "index.html", "style.css", "main.js", "art.js", "backups.js", "choose.js", "config.js", "connections.js", "containers.js", "desktop.js", "display.js", "dom.js", "folders.js", "git.js", "internet.js", "jobs.js", "market.js", "queues.js", "settings.js", "view.js", "waiting.js", "web.js"
 );
 
 /// Cell's page, and the library that it's made with. The desktop window shows the same files.
