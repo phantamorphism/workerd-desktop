@@ -177,8 +177,8 @@ impl Sandbox {
     /// What that means, for whoever uses this computer.
     pub fn says(&self) -> String {
         match self {
-            Self::On { programs: true, house: true } => "This computer holds each app to its own data and to what its settings show under Reach, also if code breaks out of workerd.".into(),
-            Self::On { programs: true, .. } => "This computer keeps each app from your files and your other programs, also if code breaks out of workerd. It can't tell your home network from the internet, so such code could get to both.".into(),
+            Self::On { programs: true, house: true } => "This computer keeps each app from your files, from your other programs and, unless Reach shows it, from your home network, also if code breaks out of workerd. A list of sites holds only inside workerd.".into(),
+            Self::On { programs: true, .. } => "This computer keeps each app from your files and your other programs, also if code breaks out of workerd. It can't tell your home network from the internet, so such code could get to both, and a list of sites holds only inside workerd.".into(),
             Self::On { .. } => "This computer keeps each app from your files, also if code breaks out of workerd. It can't hold what such code connects to, and that could be another program here.".into(),
             Self::Unable { why } => format!("This computer can't hold apps in a sandbox, so only workerd keeps their code in, and it isn't made for code that you don't trust. {}.", why.trim_end_matches('.')),
             Self::Off => "The sandbox is switched off, so only workerd keeps an app's code in, and it isn't made for code that you don't trust.".into(),

@@ -26,6 +26,8 @@ It still has what the app itself has: its data, its secrets, and whatever it ask
 - **Native programs and jobs of an app.** They can do what you can, and **Reach** says which apps have some.
 - **Containers.** They have walls of their own, in Docker. An app that has some can connect to every port on this computer,
   since it meets its containers at ports that nobody knows before, and can answer at every port.
+- **A single address in the house** (`local`) opens that port on all of the house, since a name can lead to another address each time.
+  One on this computer opens that port here.
 - **The app's pages.** They run in the browser or the webview, which has its own sandbox.
 - **An app's own folder,** if it's on this computer and has `assets`. What builds those files often throws their folder away and
   makes it again, so workerd may read the folder around it.
