@@ -130,6 +130,14 @@ try {
   const told = async (call, ...args) => (await fetch(`${f.origin}/FILES/${call}`, { method: "POST", body: JSON.stringify(args) })).json();
   check("and a worker can tell, as it can here before one is chosen", (await told("info")) === null && /no folder is chosen/.test((await told("list")).threw) && /no folder is chosen/.test((await told("delete", "x")).threw));
 
+  const desk = make("desk", "test/desk");
+  check("it says what of the desktop isn't there", ["Notifications don't show there", "no file dialogs", "no menus and no icon"].every((s) => desk.said.includes(s)), desk.said);
+  const k = await dev(desk, 8921, "dev-example-desk.jsonc");
+  stops.push(k.stop);
+  const asks = async (path, ...args) => (await fetch(`${k.origin}/${path}`, { method: "POST", body: JSON.stringify(args) })).json();
+  const answers = [await asks("NOTES/show", { title: "x" }), await asks("NOTES/remove", "x"), await asks("FILES/available"), await asks("FILES/open", {}), await asks("FILES/save", {}), await asks("MENUS/setMenu", []), await asks("MENUS/setTray", null)];
+  check("and a worker can tell, with the same calls", JSON.stringify(answers) === "[false,false,false,[],null,false,false]", JSON.stringify(answers));
+
   const n = await dev(notes, 8831, "dev-example-notes.jsonc");
   stops.push(n.stop);
   const post = (path, body) => fetch(n.origin + path, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json());

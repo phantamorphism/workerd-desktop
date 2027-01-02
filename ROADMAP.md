@@ -293,6 +293,16 @@ Cell in is refused and the person hears what to do; one that goes away is out of
 and no `ssh` is left when no app has a folder there, or after Cell ends, however it ends. Tested with a real server on
 the same computer.
 
+## 31. Notifications, file dialogs, menus and the tray
+
+An app tells someone something, asks for a file, and has menus and an icon of its own. One `pressed()` hears what someone
+presses in any of them.
+
+**Works when** a notification shows with no window open, and pressing it opens the app; an app gets only the file that
+someone picked, and never where it is; a menu's keys reach the app that's in front and no other; an icon brings back a window
+that was closed; what an app shows can be switched off; and the same code runs in a browser, by itself and on Cloudflare,
+where it can tell what there isn't. Done on Linux.
+
 ## Next
 
 - **Folders for an app that runs by itself,** and for a published one.
@@ -301,7 +311,7 @@ the same computer.
 ## Later
 
 - npm packages in workers (bundling), and reload on save
-- Window events to workers, menus, tray, file dialogs and notifications
+- Window events to workers, such as one that moves or closes
 - A published app that asks for its secrets, and says so when it's already open
 - Updates, storage migrations, signing and notarizing
 - A hardened sandbox for apps you don't trust

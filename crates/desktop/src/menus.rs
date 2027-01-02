@@ -83,9 +83,11 @@ fn make(handle: &AppHandle, prefix: &str, item: &Item) -> tauri::Result<Box<dyn 
         }
         Item::Choice(Choice { id, label, key, checked, enabled }) => {
             let id = format!("{prefix}/{id}");
+            // The keys belong to a window's menus. An icon's work from anywhere, and with other programs in front.
+            let key = key.as_ref().filter(|_| prefix.starts_with("m/"));
             match checked {
-                Some(checked) => Box::new(CheckMenuItem::with_id(handle, id, label, *enabled, *checked, key.as_ref())?),
-                None => Box::new(MenuItem::with_id(handle, id, label, *enabled, key.as_ref())?),
+                Some(checked) => Box::new(CheckMenuItem::with_id(handle, id, label, *enabled, *checked, key)?),
+                None => Box::new(MenuItem::with_id(handle, id, label, *enabled, key)?),
             }
         }
     })

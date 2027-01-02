@@ -848,6 +848,104 @@ await env.WINDOWS.list();                                             // [{ name
 Cloudflare the same calls answer `false`, so an app with a fallback runs in both places. `examples/chat`
 opens each room in its own window this way, and goes to the room in the same page when it can't.
 
+## Notifications, file dialogs, menus and the tray
+
+An app can use these parts of the desktop. To hear what someone presses there, the worker that answers its windows has
+`pressed()` beside `fetch()`:
+
+```ts
+import type { PressHandler } from "@phantamorphism/cell"; // packages/sdk
+
+export default {
+  async fetch(req, env) { /* ... */ },
+  async pressed(press, env) {
+    if (press.on === "notification") { /* press.id, press.button, press.data */ }
+    if (press.on === "menu") { /* press.id, and press.window: the one that was in front */ }
+    if (press.on === "tray") { /* press.id */ }
+  },
+} satisfies ExportedHandler<Env> & PressHandler<Env>;
+```
+
+What goes wrong in there is in the app's log. `examples/timer` uses all four.
+
+### Notifications
+
+A binding `{ "notifications": true }`:
+
+```ts
+const seen = await env.NOTIFICATIONS.show({
+  id: "tea", title: "Tea is ready", body: "Four minutes",
+  buttons: [{ id: "more", label: "One more minute" }], // three at most
+  window: "main", path: "/timers/7", data: { timer: 7 },
+});
+await env.NOTIFICATIONS.remove("tea");
+```
+
+- **They show with no window open.** Pressing one opens Cell if it has to, brings that window to the front and then calls
+  `pressed()`. `path` is where the window starts if it wasn't open. Pressing a button only calls `pressed()`.
+- **`show()` answers `false` if nobody could see it,** and the log says why. Keep what matters in the app as well.
+- **The same `id` takes the place** of the one before. An app can show 20 in a minute, `data` has 2000 bytes at most, and
+  a press is heard of for as long as the app runs.
+- **On a Mac** the system asks once whether Cell may show them, at the first one. They come from Cell, and say which app
+  they're of.
+
+### File dialogs
+
+A binding `{ "dialogs": true }` shows the system's own dialogs, with the app's name on them:
+
+```ts
+const [picture] = await env.DIALOGS.open({ title: "Choose a picture", types: [{ name: "Pictures", extensions: ["png", "jpg"] }] });
+if (picture) await env.PHOTOS.put(picture.name, (await picture.read()).body);
+
+const file = await env.DIALOGS.save({ name: "List.csv" });
+await file?.write("a,b\n"); // and again later, with no new dialog
+```
+
+- **The app gets only what someone picked.** It knows the file's name and not where it is, and has it until the app
+  stops. `env.DIALOGS.get(file)` gives it back in another request.
+- **One from `open()` can only be read.** To write in files that were there, ask for [a folder](#a-folder-of-someones-own).
+- **Cell's own files** are refused, whoever picks them.
+- **Pages have their own way,** which also works in a browser and on Cloudflare: `<input type="file">`, and a link with
+  `download`. In a window, such a link asks where to save the file.
+
+### Menus and the tray
+
+Both are in `app.json`, and need no binding as long as they stay the same:
+
+```json
+"menu": [
+  { "label": "File", "items": [
+    { "id": "new", "label": "New note", "key": "CmdOrCtrl+Shift+N" },
+    "-",
+    { "label": "Export", "items": [{ "id": "pdf", "label": "As PDF" }] }
+  ] }
+],
+"tray": { "icon": "tray.png", "items": [{ "id": "quick", "label": "Quick note" }] }
+```
+
+- **Menus** are in a Mac's menu bar while the app is in front, beside Cell's own. One that's called File, Edit or View adds
+  to the one that's there. Elsewhere they're at the top of the window. Their keys work there too.
+- **The icon** shows from when the app starts until it stops, while Cell is open. Its menu has a way to open the app on top.
+  A PNG in black alone takes the colour of a Mac's menu bar. On Linux, it needs `libayatana-appindicator3`, and with an icon
+  there, Cell stays when its window closes.
+- **To change them** while the app runs, such as a tick or a few words beside the icon, add a binding `{ "menus": true }` and
+  call `env.MENUS.setMenu([...])` and `env.MENUS.setTray({...})` with all of it anew. With `null`, the menus are as in
+  `app.json` again, and the icon goes. Only an app with a `tray` in `app.json` can have one.
+
+### Who sees what, and where
+
+Whoever adds the app sees first that it shows notifications or an icon, asks for files or has menus. Under **Reach** in its
+settings, they can switch off the first two.
+
+| | In Cell's window | Cell with no window | Cell in a browser | By itself, `--standalone` | `--standalone --headless` | On Cloudflare |
+|---|---|---|---|---|---|---|
+| Notifications | Yes | Yes | The system's. Where there is none, on the page | Yes | Yes | `show()` is `false` |
+| File dialogs | Yes | None picked | None picked | Yes | None picked | None picked |
+| Menus | Yes | No | In the app's bar | Yes | No | No |
+| Tray | Yes | No | Its menu, in the app's bar | Yes, also with its windows closed | No | No |
+
+`env.DIALOGS.available()` says whether a dialog can show. Without one, `open()` gives an empty list and `save()` gives `null`.
+
 ## Extensions
 
 An extension is another app that adds something to this one. It's installed while the app runs, has

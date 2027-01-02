@@ -26,9 +26,14 @@ try {
   await ask("MENUS", "setMenu", null); await sleep(500);
   osa('tell application "System Events" to keystroke "n" using {command down, shift down}');
   check("its keys work", await hears((h) => h.on === "menu" && h.id === "new"), text(await heard()));
-  console.log("tray:", se("get description of every menu bar item of menu bar 2"), se("click menu bar item 1 of menu bar 2")); await sleep(500);
-  console.log("tray menu:", se("get name of every menu item of menu 1 of menu bar item 1 of menu bar 2"));
-  console.log(se(`click menu item "Quick note" of menu 1 of menu bar item 1 of menu bar 2`));
+  const icon = async (downs) => {
+    const [x, y] = se("get position of menu bar item 1 of menu bar 2").split(", ").map(Number), [w, hh] = se("get size of menu bar item 1 of menu bar 2").split(", ").map(Number);
+    osa(`tell application "System Events" to click at {${Math.round(x + w / 2)}, ${Math.round(y + hh / 2)}}`); await sleep(900);
+    console.log("icon at", x, y, w, hh, "menus:", se("get name of every menu of menu bar item 1 of menu bar 2"), osa('tell application "System Events" to get name of every menu item of menu 1 of menu bar item 1 of menu bar 2 of process "Cell"'));
+    for (let i = 0; i < downs; i++) { osa('tell application "System Events" to key code 125'); await sleep(200); }
+    osa('tell application "System Events" to key code 36'); await sleep(600);
+  };
+  await icon(2);
   check("the icon's menu reaches the app", await hears((h) => h.on === "tray"), text(await heard()));
   const typeIn = async (path) => { osa('tell application "System Events" to keystroke "g" using {command down, shift down}'); await sleep(1200); osa(`tell application "System Events" to keystroke "${path}"`); await sleep(1200); osa('tell application "System Events" to key code 36'); await sleep(1500); osa('tell application "System Events" to key code 36'); };
   const soon = (w, n = 25000) => Promise.race([w, sleep(n).then(() => "no answer")]);
@@ -48,11 +53,13 @@ try {
   osa(`tell application "System Events" to click at {${pos[0] + 700}, ${pos[1] + 240}}`); await sleep(3000);
   console.log("download:", se("get value of every text field of sheet 1 of window 1"), se("get value of every static text of sheet 1 of window 1"));
   check("a download asks where to save it", /List/.test(se("get value of every text field of sheet 1 of window 1")));
-  osa('tell application "System Events" to key code 53'); await sleep(500);
+  console.log("all windows:", osa('tell application "System Events" to get name of every window of every process whose visible is true'));
+  osa('tell application "System Events" to key code 36'); await sleep(2000);
+  console.log("saved:", execFileSync("bash", ["-c", `find "${mine}" ~/Documents ~/Downloads ~/Desktop -name "List*" 2>/dev/null; ls "${mine}"; ls -d /private/var/folders/*/*/T/cell-download* 2>/dev/null || true`]).toString());
   // Close, and back.
   osa('tell application "System Events" to keystroke "w" using {command down}'); await sleep(1500);
   console.log("closed:", se("get name of every window"), se("get visible"));
-  se("click menu bar item 1 of menu bar 2"); await sleep(400); console.log(se(`click menu item "Open Desk" of menu 1 of menu bar item 1 of menu bar 2`)); await sleep(1500);
+  await icon(1); await sleep(1500);
   check("its icon brings the window back", /Cell/.test(se("get name of every window")), se("get name of every window"));
   // Nobody answers the system's question here, so this takes the whole minute.
   const t = Date.now(), shown = await soon(ask("NOTES", "show", { title: "Hello" }), 75000);

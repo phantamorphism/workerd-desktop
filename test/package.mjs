@@ -72,6 +72,23 @@ try {
   const not = Object.keys(right).filter((k) => JSON.stringify(got[k]) !== JSON.stringify(right[k]));
   check("and they work as on Cloudflare", not.length === 0, not.join());
 
+  // And one with menus, notifications and an icon in the tray, whose pictures it has to bring along.
+  p.kill();
+  await p.exited;
+  execFileSync("dpkg-deb", ["-x", make("examples/timer"), root]);
+  const tray = spawn(resolve("target/debug/examples/tray"), [], { stdio: ["pipe", "pipe", "ignore"] });
+  let icons = "";
+  tray.stdout.on("data", (d) => { icons += d; });
+  p = start("timer");
+  check("a published app with an icon in the tray opens", (await windowNamed("Timer", 15000)) !== null, p.log);
+  await sleep(1500);
+  check("and its menu and its icon are there", icons.includes("Start 25 minutes") && icons.includes("Quit Timer") && !/can't|doesn't show|No such file/.test(p.log) && readdirSync(root, { recursive: true }).some((f) => String(f).endsWith("app/tray.png")), icons + p.log);
+  shot("package-timer");
+  tray.stdin.write("Quit Timer\n");
+  await Promise.race([p.exited, sleep(8000)]);
+  check("from where it can be quit", p.exitCode !== null);
+  tray.kill();
+
   // And one with folders of files.
   p.kill();
   await p.exited;

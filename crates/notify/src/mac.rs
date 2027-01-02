@@ -92,6 +92,8 @@ fn program(folder: &Path) -> Result<PathBuf, String> {
     }
     // macOS takes notifications only from apps that it knows of, and it doesn't look in this folder by itself.
     let _ = Command::new("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister").arg("-f").arg(&app).output();
+    // It takes a moment to be known everywhere, and who asks before that hears no for as long as it runs.
+    thread::sleep(std::time::Duration::from_millis(1500));
     Ok(program)
 }
 

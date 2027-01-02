@@ -48,19 +48,21 @@ try {
   check("the marketplace says what an app shows and asks for", /Shows you Notifications and an icon in the menu bar or tray\. You can turn that off/.test(says) && /Files Only those that you pick when it asks/.test(says) && /Menus Its own/.test(says), says.slice(0, 600));
   await p.picture("desk-page-install");
   await p.click("Install Timer");
+  await p.click("Open Timer");
   check("the example runs", await p.until("timer", () => p.inside(() => p.sees("25 minutes", 200)).catch(() => false), 20000));
   const timer = await one.app(T), post = (path, body) => one.ask("window_url", { id: T, path: "/" }).then(async (u) => { const r = await fetch(u, { redirect: "manual" }); return fetch(new URL(u).origin + path, { method: "POST", body, headers: { cookie: r.headers.get("set-cookie").split(";")[0] } }); });
   await p.inside(() => p.click("5 minutes"));
   check("its menu follows what it does", await until(async () => { const m = (await one.ask("menus"))[T]; return m.menu[0].items.find((i) => i.id === "stop").enabled !== false && m.tray.title === "5 min"; }) && (await timer("/state")).now?.minutes === 5, text((await one.ask("menus"))[T]));
   await p.picture("desk-page-timer");
-  await p.click("Timer"); await p.click("Stop");
+  await p.click("css:#bar [data-menu='0']"); await p.click("css:ui-menu:popover-open button:nth-of-type(3)");
   check("and a choice there stops it", await until(async () => (await timer("/state")).now === null));
   check("without dialogs its page downloads the list", text(await (await post("/save")).json()) === '{"download":"/Timers.csv"}');
   check("minutes that make no sense are refused", (await post("/start", "-1")).status === 400);
 
   // Its settings.
   await p.tab("workers");
-  const kinds = async () => { await p.click("css:.choose[data-key='web/b/DIALOGS/kind']"); return p.run(() => document.querySelector(".choices:popover-open").innerText); };
-  check("the kinds say what each is", await (async () => { const t = await kinds(); return ["Notifications", "File dialogs", "Menus"].every((k) => t.includes(k)); })());
+  await p.click("css:.choose[data-key='web/b/DIALOGS/kind']");
+  const kinds = await p.run(() => document.querySelector(".choices:popover-open")?.textContent ?? "");
+  check("the list of kinds says what each of them is", ["Notifications", "File dialogs", "Menus"].every((k) => kinds.includes(k)), kinds.slice(0, 1500));
 } catch (e) { check("the test runs through", false, e.stack); } finally { await p?.leave(); await one.stop(); }
 finish();

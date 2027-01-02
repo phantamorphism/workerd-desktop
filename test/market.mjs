@@ -6,7 +6,7 @@ import { launch, shot, x, windowNamed } from "./driver.mjs";
 import { check, coreTree, finish, sleep, temp } from "./lib.mjs";
 
 const manager = resolve("target/debug/Cell"), data = join(temp, "data"), env = { CELL_DATA: data };
-const B = "dev.example.boxes", C = "dev.example.chat", T = "dev.example.chat-tools", N = "dev.example.notes", F = "dev.example.files", S = "dev.example.shared-bucket", V = "dev.example.versitygw", P = "dev.example.plain-text";
+const B = "dev.example.boxes", C = "dev.example.chat", T = "dev.example.chat-tools", N = "dev.example.notes", F = "dev.example.files", S = "dev.example.shared-bucket", V = "dev.example.versitygw", P = "dev.example.plain-text", I = "dev.example.timer";
 const running = (id) => coreTree(join(temp, "data")).some((t) => t.args.includes("--control-fd") && t.args.includes(`/${id}/`));
 
 // A second source: an app without a picture, one that can't be read, and a copy of an example.
@@ -25,8 +25,8 @@ const has = (name) => p.until(name, () => p.run((n) => [...document.querySelecto
 try {
   p = await launch(manager, [], env);
   await p.click("Browse the marketplace");
-  check("the examples are there from the start", await p.until("eight", async () => (await cards()).join() === [C, T, B, F, N, P, S, V].join()) && await p.sees("Comes with Cell"), await cards());
-  check("each with its own picture", await p.until("drawn", () => p.run(() => [...document.querySelectorAll(".ui-card ui-avatar")].filter((a) => a.shadowRoot.querySelector("img")?.naturalWidth === 1024).length === 8)));
+  check("the examples are there from the start", await p.until("nine", async () => (await cards()).join() === [C, T, B, F, N, P, S, I, V].join()) && await p.sees("Comes with Cell"), await cards());
+  check("each with its own picture", await p.until("drawn", () => p.run(() => [...document.querySelectorAll(".ui-card ui-avatar")].filter((a) => a.shadowRoot.querySelector("img")?.naturalWidth === 1024).length === 9)));
   await p.click("Extensions");
   check("extensions can be shown alone", await p.until("extensions", async () => (await cards()).join() === [T, S, V].join()));
   await p.click("Apps");
@@ -37,7 +37,7 @@ try {
   await p.type("[type=search]", " zzz");
   check("and says when there's nothing", await p.sees("Nothing matches"));
   await p.click("Marketplace");
-  check("coming back starts over", await p.until("eight", async () => (await cards()).length === 8));
+  check("coming back starts over", await p.until("nine", async () => (await cards()).length === 9));
 
   // An app, from its card.
   await p.click("Install Notes");
@@ -81,7 +81,7 @@ try {
   check("so is one that's there already", await p.sees("that folder is a source already"));
   await p.click("Cancel");
   await addSource(mine);
-  check("a source can be added", await p.until("ten", async () => (await cards()).join() === [C, T, B, F, N, P, S, V, C, "local.clock"].join()) && await p.sees(mine), await cards());
+  check("a source can be added", await p.until("eleven", async () => (await cards()).join() === [C, T, B, F, N, P, S, I, V, C, "local.clock"].join()) && await p.sees(mine), await cards());
   check("what can't be read there is set apart", await p.sees("1 app can't be read"));
   check("what an app says is only text", await p.sees("Says <b>what time</b> it is."));
   check("one without a picture gets a letter", await p.run(() => document.querySelector("[data-item='local.clock'] ui-avatar").shadowRoot.textContent) === "C");
@@ -99,14 +99,14 @@ try {
   check("closing works as before", await p.quit("Cell"));
   p = await launch(manager, [], env);
   await p.click("css:[data-page=market]");
-  check("the source is still there next time", await p.until("ten", async () => (await cards()).length === 10) && JSON.parse(readFileSync(join(data, "settings.json"))).sources[0].folder === mine);
+  check("the source is still there next time", await p.until("eleven", async () => (await cards()).length === 11) && JSON.parse(readFileSync(join(data, "settings.json"))).sources[0].folder === mine);
   renameSync(mine, mine + "-gone");
   await p.click("css:[data-page=market]");
-  check("a source that's gone says so, and the others work", await p.sees("This source can't be read.") && (await cards()).length === 8);
+  check("a source that's gone says so, and the others work", await p.sees("This source can't be read.") && (await cards()).length === 9);
   renameSync(mine + "-gone", mine);
   await p.click("css:[data-page=market]");
   await p.click("Remove the source my-apps"); await p.click("css:dialog .ui-main");
-  check("removing a source leaves its folder and what came from it", await p.until("eight", async () => (await cards()).length === 8) && existsSync(join(mine, "clock/app.json")) && (await listed()).includes("local.clock"));
+  check("removing a source leaves its folder and what came from it", await p.until("nine", async () => (await cards()).length === 9) && existsSync(join(mine, "clock/app.json")) && (await listed()).includes("local.clock"));
   await p.click("css:[data-item='dev.example.notes'] .ui-cover");
   await p.click("Remove"); await p.click("css:dialog .ui-main");
   check("an app can be removed from its page there", await has("Install Notes") && !(await listed()).includes(N) && await p.until("stopped", async () => !running(N)));
