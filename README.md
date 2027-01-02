@@ -380,6 +380,13 @@ that, and then the worker's `network` can list nothing but those sites. If the a
 native programs or a container that reaches the internet, **Reach** says that the key could be handed on. A secret that is for
 some sites can't go to a container.
 
+### If its code breaks out
+
+All of the above is workerd's to hold. In case an app's code finds a way out of workerd, the system holds the process around it: to
+the app's own data, and on Linux to the addresses that the app may reach. Your files, other apps and other programs are out of
+reach. Cell tries this each time it starts, and where the system can't do it, **Settings**, **Reach** and `cell status` say so. Native
+programs, jobs and containers aren't in there. [docs/sandbox.md](docs/sandbox.md) has what it holds on each system.
+
 ### Another app
 
 An app offers something to every other app with `shared`:
@@ -1246,7 +1253,7 @@ window of yours, as `crates/manager` does.
 | `crates/manager` | The manager's window |
 | `crates/palette` | Finds Palette where npm put it, for the pages of the core and the shell |
 | `Dockerfile` | The core in a container |
-| `docs` | What a repository needs for Cell to install an app from it |
+| `docs` | What a repository needs for Cell to install an app from it, and what the sandbox holds |
 | `packages/sdk` | The npm package: the command, and the types that workers import |
 | `examples` | Notes, with a native vault in Rust, Chat, over WebSockets, an extension of Chat, Files, in a bucket, Plain text, in a folder that you choose, two extensions of Cell, Shared bucket and VersityGW, and Boxes, in containers |
 
@@ -1265,7 +1272,8 @@ npm run test:cloudflare  # the Wrangler projects, under a dry run and `wrangler 
 
 ## Known limits
 
-- workerd isn't a hardened sandbox, and neither is this. Run only apps you trust.
+- workerd isn't a hardened sandbox. The system's own holds what gets out of it, [as far as that goes](docs/sandbox.md), and native
+  programs aren't in either. Run only apps you trust.
 - Loading code is experimental in workerd. A loop in code that an app loads holds up that app, and no other.
 - workerd marks its on-disk storage as experimental, so its version is pinned in `package.json`.
 - Buckets use workerd's own R2, which is experimental as well. A file's name can't have `.` or `..`

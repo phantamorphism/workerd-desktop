@@ -321,6 +321,15 @@ deleted is shown with its size and stays until a yes; two classes that both have
 built or fails on its first page leaves everything as it was; and the same `app.json` passes Wrangler's dry run. Nothing of it was
 deployed to a real Cloudflare account.
 
+## 34. A second wall
+
+The system holds each app's workerd to what the app needs, for when code breaks out of it.
+
+**Works when** a program in there can't read or change files elsewhere, reach other programs, ports or the house, or start
+anything; everything that apps could do before still works; Cell tries it at each start with code of its own; where it can't be
+done, apps run as before and Cell says so; and someone can switch it off. Linux and macOS, with Windows only as a plan in
+[docs/sandbox.md](docs/sandbox.md).
+
 ## Next
 
 - **Folders for an app that runs by itself,** and for a published one.
@@ -332,7 +341,6 @@ deployed to a real Cloudflare account.
 - Window events to workers, menus, tray, file dialogs and notifications
 - A published app that asks for its secrets, and says so when it's already open
 - Updates for published apps, signing and notarizing
-- A hardened sandbox for apps you don't trust
 - Windows, the operating system
 
 ## 25. Containers

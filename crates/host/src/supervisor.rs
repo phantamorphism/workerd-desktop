@@ -360,6 +360,7 @@ fn whole_room(spec: &Spec) -> Option<(Room, bool)> {
     // Only an app that calls the host gets there.
     room.host = room.host.filter(|_| spec.host.is_some());
     room.port = spec.port;
+    room.at.clone_from(&spec.state);
     Some((room, gate))
 }
 
@@ -441,6 +442,7 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
     let pid = workerd.0.id();
     write_holder(&lock, Some(pid), &spec.sockets).map_err(|e| e.to_string())?;
     drop(lock);
+    let is_held = held.is_some();
     let calls = if held.is_some_and(|h| h.answers_for_it()) { std::process::id() } else { pid };
     for (_, stdin) in &mut services {
         // A service answers this process and no other.
@@ -503,7 +505,10 @@ fn run(spec: &Spec, stop: &Sender<Change>, changes: &Receiver<Change>) -> Result
             let status = workerd.0.wait().map_err(|e| e.to_string())?;
             let _ = err.join();
             let why = last.lock().unwrap().join("\n");
-            Err(if why.is_empty() { format!("workerd stopped ({status})") } else { why })
+            // It was tried with a worker of Cell's own. Should that have missed something, this says where to look.
+            let shut = is_held && ["Operation not permitted", "Permission denied"].iter().any(|e| why.contains(e));
+            let why = if why.is_empty() { format!("workerd stopped ({status})") } else { why };
+            Err(if shut { format!("{why}\nThat may be the sandbox, which can be switched off in Cell's settings") } else { why })
         }
         Ok(Change::ServerGone(why)) => {
             report(&Report::Log { id: spec.id.clone(), source: "host".into(), line: why.clone() });

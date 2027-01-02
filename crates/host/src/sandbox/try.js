@@ -1,4 +1,4 @@
-// What apps do, in one worker: it answers, keeps something on the disk, and calls a program over a Unix socket.
+// What apps do, in one worker: it answers, keeps something on the disk, has files, and calls a program over a Unix socket.
 import { DurableObject } from "cloudflare:workers";
 
 export class Kept extends DurableObject {
@@ -13,6 +13,7 @@ export class Kept extends DurableObject {
 export default {
   async fetch(_, env) {
     const n = await env.KEPT.get(env.KEPT.idFromName("a")).add();
-    return new Response(`${n} ${await (await env.NEAR.fetch("http://near/")).text()}`);
+    const page = await (await env.FILES.fetch("http://files/page.txt")).text();
+    return new Response(`${n} ${page} ${await (await env.NEAR.fetch("http://near/")).text()}`);
   },
 };

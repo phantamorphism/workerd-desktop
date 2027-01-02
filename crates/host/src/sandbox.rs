@@ -49,6 +49,8 @@ pub(crate) struct Room {
     /// Beside what every program on this system reads.
     pub read: Vec<PathBuf>,
     pub write: Vec<PathBuf>,
+    /// The folder that it starts in. It opens that one, and not what's in it.
+    pub at: PathBuf,
     /// The Unix sockets that it calls.
     pub sockets: Vec<PathBuf>,
     /// The host's own, which wants to know who's calling, and what it knows this system's word by.
@@ -251,18 +253,22 @@ fn try_out(workerd: &Path, gate: bool) -> Result<Sandbox, String> {
     let dir = Folder(socket_dir()?.canonicalize().map_err(io)?);
     let outside = Folder(socket_dir()?.canonicalize().map_err(io)?);
     let (dir, outside) = (&dir.0, &outside.0);
-    fs::create_dir(dir.join("data")).map_err(io)?;
-    fs::create_dir(dir.join("made")).map_err(io)?;
+    // As the folder of an app is, and with the same kinds of things in it.
+    for name in ["data", "build", "files", "assets"] {
+        fs::create_dir(dir.join(name)).map_err(io)?;
+    }
+    fs::write(dir.join("files/page.txt"), "page").map_err(io)?;
+    std::os::unix::fs::symlink(dir.join("files"), dir.join("assets/web")).map_err(io)?;
     fs::write(outside.join("kept"), "x").map_err(io)?;
     let shut = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(io)?;
     let _shut = UnixListener::bind(outside.join("shut.sock")).map_err(io)?;
     let open = UnixListener::bind(dir.join("open.sock")).map_err(io)?;
-    let room = Room { read: vec![dir.join("made")], write: vec![dir.join("data")], sockets: vec![dir.join("open.sock")], internet: true, ..Room::default() };
+    let room = Room { at: dir.clone(), read: vec![dir.join("build"), dir.join("assets"), dir.join("files")], write: vec![dir.join("data")], sockets: vec![dir.join("open.sock")], internet: true, ..Room::default() };
 
     let own = std::env::current_exe().and_then(|e| e.canonicalize()).map_err(io)?;
     let (mut command, _held) = hold(&own, &room, gate)?;
     let port = shut.local_addr().map_err(io)?.port().to_string();
-    let said = command.arg(CHECK).arg(dir).arg(port).arg(outside).current_dir(dir.join("data")).env_clear().stdin(Stdio::null()).output().map_err(|e| format!("it can't start a program in its sandbox: {e}"))?;
+    let said = command.arg(CHECK).arg(dir).arg(port).arg(outside).current_dir(dir).env_clear().stdin(Stdio::null()).output().map_err(|e| format!("it can't start a program in its sandbox: {e}"))?;
     let text = String::from_utf8_lossy(&said.stdout);
     let Some(can) = text.lines().find_map(|l| l.strip_prefix("can: ")) else {
         return Err(format!("a program in its sandbox didn't get to its end ({}): {}", said.status, String::from_utf8_lossy(&said.stderr).trim()));
@@ -278,8 +284,8 @@ fn try_out(workerd: &Path, gate: bool) -> Result<Sandbox, String> {
 
     // With the walls known to hold, the question is whether workerd can live in them.
     let secret = random_hex()?;
-    fs::write(dir.join("made/web.js"), include_str!("sandbox/try.js")).map_err(io)?;
-    fs::write(dir.join("made/config.capnp"), include_str!("sandbox/try.capnp")).map_err(io)?;
+    fs::write(dir.join("build/web.js"), include_str!("sandbox/try.js")).map_err(io)?;
+    fs::write(dir.join("build/config.capnp"), include_str!("sandbox/try.capnp")).map_err(io)?;
     let answer = secret.clone();
     thread::spawn(move || {
         if let Ok((mut s, _)) = open.accept() {
@@ -291,9 +297,9 @@ fn try_out(workerd: &Path, gate: bool) -> Result<Sandbox, String> {
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|l| l.local_addr()).map_err(io)?.port();
     let (mut command, _held) = hold(workerd, &Room { port, ..room }, gate)?;
     let log = fs::File::create(dir.join("log")).map_err(io)?;
-    command.arg("serve").arg(dir.join("made/config.capnp")).arg(format!("--socket-addr=main=127.0.0.1:{port}"));
+    command.arg("serve").arg("--verbose").arg("--experimental").arg(dir.join("build/config.capnp")).arg(format!("--socket-addr=main=127.0.0.1:{port}"));
     command.arg(format!("--directory-path=data={}", dir.join("data").display())).arg(format!("--external-addr=near=unix:{}", dir.join("open.sock").display()));
-    let child = command.current_dir(dir.join("data")).env_clear().stdin(Stdio::null()).stdout(log.try_clone().map_err(io)?).stderr(log).spawn();
+    let child = command.current_dir(dir).env_clear().stdin(Stdio::null()).stdout(log.try_clone().map_err(io)?).stderr(log).spawn();
     let mut child = Kill(child.map_err(|e| format!("workerd doesn't start in its sandbox: {e}"))?);
     let end = Instant::now() + PATIENCE;
     let said = loop {
@@ -305,7 +311,7 @@ fn try_out(workerd: &Path, gate: bool) -> Result<Sandbox, String> {
         }
         thread::sleep(Duration::from_millis(10));
     };
-    if !said.ends_with(&format!("1 {secret}")) {
+    if !said.ends_with(&format!("1 page {secret}")) {
         drop(child);
         let log = fs::read_to_string(dir.join("log")).unwrap_or_default();
         let why = [log.trim(), said.lines().last().unwrap_or_default()].into_iter().find(|s| !s.is_empty()).unwrap_or("it gave no answer").lines().take(4).collect::<Vec<_>>().join("\n");

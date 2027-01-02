@@ -42,6 +42,9 @@ fn profile(program: &Path, room: &Room) -> Result<String, String> {
     let mut add = |line: String| writeln!(s, "{line}").expect("it's text");
     let own = place(program)?;
     add(format!("(allow process-exec file-read* (literal {own}))"));
+    if !room.at.as_os_str().is_empty() {
+        add(format!("(allow file-read* (literal {}))", place(&room.at)?));
+    }
     for path in &room.read {
         add(format!("(allow file-read* (subpath {}))", place(path)?));
     }
