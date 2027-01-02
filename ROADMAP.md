@@ -293,7 +293,17 @@ Cell in is refused and the person hears what to do; one that goes away is out of
 and no `ssh` is left when no app has a folder there, or after Cell ends, however it ends. Tested with a real server on
 the same computer.
 
-## 31. New versions that change their classes
+## 31. npm packages, and code that was saved
+
+A worker imports an npm package that the app lists, with no bundler to set up, and an app from a folder starts again when its
+code is saved.
+
+**Works when** an app without `node_modules` says what it gets before it gets it, and no script of a package runs unless someone
+agreed to that; the same app gives the same answer on Cloudflare; an app with its own build stays as it was; and a save keeps the
+data, waits for an app that's busy, leaves the app as it was if the new code has a mistake, and gives it nothing more by itself.
+Tested on Linux, with npm 10 and 12.
+
+## 32. New versions that change their classes
 
 An app says what became of a Durable Object class that it renamed, moved to another worker or dropped, in Cloudflare's words.
 
@@ -310,7 +320,7 @@ deployed to a real Cloudflare account.
 
 ## Later
 
-- npm packages in workers (bundling), and reload on save
+- A `.wasm` file in a worker, and npm packages that come with one
 - Window events to workers, menus, tray, file dialogs and notifications
 - A published app that asks for its secrets, and says so when it's already open
 - Updates for published apps, signing and notarizing

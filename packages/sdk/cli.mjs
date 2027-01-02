@@ -26,8 +26,8 @@ Apps in the manager go on when its window closes.
 
   cell install <address>       adds an app from a Git repository, and runs it
   cell update [app]            gets new versions of the apps that came from Git
-  cell get <app or folder>     gets the programs that an app needs on this computer, such as a
-                               server, once you agree to how
+  cell get <app or folder>     gets the npm packages and the programs that an app needs on this
+                               computer, once you agree to how
   cell secret <app>            lists the passwords and keys that an app asks for
   cell secret <app> <name>     sets one. It asks for the value without showing it, or reads
                                it from another program: cell secret notes KEY < key.txt
@@ -64,6 +64,7 @@ With no window, for a container or a machine without a screen:
   --yes               with install, update, get and data, or an app that runs with no window: go ahead
                       without asking
   --delete            with secret and data: deletes it
+  --scripts           with get: also runs the install scripts that npm packages come with
   --region <name>     with backup: where an S3 bucket is, such as eu-west-1
   --endpoint <url>    with backup: the address of another server that speaks S3
   --every <hours>     with backup: how long from one to the next. The usual is 1
@@ -162,7 +163,7 @@ function installed() {
 const flag = { type: "boolean" }, text = { type: "string" };
 let args;
 try {
-  args = parseArgs({ allowPositionals: true, options: { standalone: flag, headless: flag, yes: flag, now: flag, delete: flag, port: text, listen: text, data: text, name: text, to: text, endpoint: text, region: text, every: text, days: text, help: { ...flag, short: "h" }, version: { ...flag, short: "v" } } });
+  args = parseArgs({ allowPositionals: true, options: { standalone: flag, headless: flag, yes: flag, now: flag, scripts: flag, delete: flag, port: text, listen: text, data: text, name: text, to: text, endpoint: text, region: text, every: text, days: text, help: { ...flag, short: "h" }, version: { ...flag, short: "v" } } });
 } catch (e) { stop(`${e.message}\n\n${HELP}`); }
 const { values, positionals } = args;
 if (values.help) { console.log(HELP); process.exit(0); }
@@ -188,6 +189,7 @@ const about = ["to", "endpoint", "region", "every", "days"].filter((o) => values
 if (about.length && command !== "backup") stop(`--${about[0]} goes with cell backup.`);
 if (values.yes && !git && !["get", "start", "data"].includes(command) && !(values.headless && positionals.length)) stop("--yes is for cell install, update, get, start and data, and for an app with --headless.");
 if (values.now && !["stop", "restart", "update", "restore"].includes(command)) stop("--now is for cell stop, restart, update and restore.");
+if (values.scripts && command !== "get") stop("--scripts is for cell get.");
 if (values.delete && (!["secret", "data"].includes(command) || positionals.length !== 2)) stop("--delete is for one secret, or what one class stored: cell secret <app> <name> --delete");
 if (command === "data" && positionals.length === 2 && !values.delete) stop("With a class, this only deletes what it stored: cell data <app> <class> --delete");
 if (command && (values.standalone || values.headless)) stop(`cell ${command} is for the manager's apps. An app that runs by itself ends with its own window or command.`);
@@ -195,7 +197,7 @@ if (values.standalone && !positionals.length) stop("Name the app to run, for exa
 
 // These name an app in Cell's list, by its id or its name, or an address.
 const named = git || ["get", "restart", "secret", "backup", "copies", "restore", "data"].includes(command);
-const app = [...(values.now ? ["--now"] : []), ...(named ? [...positionals, ...about.flatMap((o) => [`--${o}`, values[o]]), ...(values.delete ? ["--delete"] : [])] : positionals.map(appFolder)), ...(values.yes ? ["--yes"] : [])];
+const app = [...(values.now ? ["--now"] : []), ...(named ? [...positionals, ...about.flatMap((o) => [`--${o}`, values[o]]), ...(values.delete ? ["--delete"] : [])] : positionals.map(appFolder)), ...(values.yes ? ["--yes"] : []), ...(values.scripts ? ["--scripts"] : [])];
 const screen = process.platform === "darwin" || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 const headless = values.headless || !screen;
 const [program, ...first] = command ? ["cell-core", command] : !headless ? [values.standalone ? "shell" : "Cell"] : ["cell-core", values.standalone ? "run" : "open"];

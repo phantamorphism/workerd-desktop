@@ -163,7 +163,7 @@ export async function gets(x) {
   let here = !sure.length;
   if (!here) {
     await wait({
-      title: `Getting ${sure.map((n) => n.name).join(" and ")}`, say: `${x.name} needs ${sure.length > 1 ? "them" : "it"}.`,
+      title: `Getting ${sure.map((n) => n.name).join(" and ")}`, say: `${x.name} needs ${sure.length > 1 || sure[0].kind === "packages" ? "them" : "it"}.`,
       run: (job) => invoke("get_programs", { job, dir: x.dir, agreed: sure.map((n) => n.step).filter(Boolean) }),
       then: () => { here = true; close(); },
     });

@@ -130,9 +130,13 @@ try {
   check("so does one that isn't there", /no-such-program/.test((await install(bad.bare, true)).error));
   bad.put({ "app.json": app("dev.test.bad"), "web.js": `import "hono"; ${page("x")}` });
   r = await install(bad.bare);
-  check("an app that misses a package says what to do", /Could not resolve/.test(r.error) && /has to say how to get them, in "build"/.test(r.error), r.error?.split("\n").at(-1));
-  bad.put({ "package.json": { dependencies: {} }, "package-lock.json": { lockfileVersion: 3, packages: {} } });
-  check("with a package-lock.json, the step is npm ci", (await look(bad.bare)).apps[0].build.join() === "npm ci");
+  check("an app that misses a package says what to do", /Could not resolve/.test(r.error) && /hono isn't in the package\.json of this app\. Whoever makes it has to list it there/.test(r.error), r.error?.split("\n").at(-1));
+  const lock = (more) => ({ lockfileVersion: 3, packages: { "": { dependencies: { a: "1.0.0" } }, "node_modules/a": { version: "1.0.0", ...more } } });
+  bad.put({ "package.json": { dependencies: { a: "1.0.0" } }, "package-lock.json": lock({ hasInstallScript: true }) });
+  check("with a package-lock.json that has install scripts, the step is npm ci", (await look(bad.bare)).apps[0].build.join() === "npm ci");
+  bad.put({ "package-lock.json": lock({}) });
+  check("without any there is none: Cell gets such packages itself", (await look(bad.bare)).apps[0].build.length === 0);
+  bad.put({ "package-lock.json": lock({ hasInstallScript: true }) });
   bad.put({ "app.json": app("dev.test.bad", { build: [] }) });
   check("unless app.json says none", (await look(bad.bare)).apps[0].build.length === 0);
 

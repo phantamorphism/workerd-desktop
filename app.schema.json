@@ -28,7 +28,7 @@
       }
     },
     "build": {
-      "description": "What makes the app ready to run after it's fetched from Git, such as `npm ci`. Each line is run by `sh` in the\napp's folder, once whoever installs it agrees. Without this, that's `npm ci` if there is a package-lock.json\nbeside app.json, and nothing otherwise.",
+      "description": "What makes the app ready to run after it's fetched from Git, such as `npm ci`. Each line is run by `sh` in the\napp's folder, once whoever installs it agrees. Without this, Cell has npm get the packages that the workers\nimport, which runs no script of theirs. Only where scripts or programs of the app may need more, it's `npm ci`.",
       "type": [
         "array",
         "null"

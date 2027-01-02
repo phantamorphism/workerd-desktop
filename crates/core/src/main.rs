@@ -6,7 +6,8 @@
 //!   cell-core serve-login             the core with no port, as the system starts it when its user logs in
 //!   cell-core install <address> [--yes]   adds an app from a Git repository, and runs it
 //!   cell-core update [app] [--yes]        new versions of the apps that came from Git
-//!   cell-core get <app or folder> [--yes]  the programs that an app needs on this computer, such as a server
+//!   cell-core get <app or folder> [--yes] [--scripts]   the programs and packages that an app needs on this computer, and with the
+//!                                         last also what packages run when they're installed
 //!   cell-core secret <app> [name] [--delete]   the secrets an app asks for, or the value of one, from the terminal or stdin
 //!   cell-core restart <app>           the app and the extensions of it that run, with the code they have now
 //!   cell-core status | stop
@@ -128,28 +129,34 @@ fn agrees(question: &str, yes: bool) -> Answer<bool> {
 }
 
 /// What gets the programs that an app needs, in words, if anything has to.
-fn needed(dir: &Path) -> Answer<(App, PathBuf, Vec<Step>)> {
+fn needed(dir: &Path, scripts: bool) -> Answer<(App, PathBuf, Vec<Step>)> {
     let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
     let app = App::load(&dir)?;
     programs::can(&app, &dir)?;
-    let steps = cell_host::programs::steps(&app, &dir)?;
+    let mut steps = cell_host::programs::steps(&app, &dir)?;
+    if scripts {
+        steps = steps.into_iter().map(Step::with_scripts).collect();
+    }
     if !steps.is_empty() {
         say_all(&format!("{}, from {}:", plain(&app.name), dir.display()), &steps.iter().map(programs::words).collect::<Vec<_>>());
         if steps.iter().any(|s| matches!(s, Step::Run { .. })) {
             println!("A command like that can do anything that you can.");
+        }
+        if steps.iter().any(|s| matches!(s, Step::Packages { scripts, run_scripts: false, .. } if !scripts.is_empty())) {
+            println!("Most packages work without their scripts. `cell get '{}' --scripts` runs them too.", dir.display());
         }
     }
     Ok((app, dir, steps))
 }
 
 /// Gets the programs that an app needs. This needs no core, so it also works while an image for a container is made.
-fn get(named: &str, yes: bool) -> Answer<()> {
+fn get(named: &str, yes: bool, scripts: bool) -> Answer<()> {
     let listed = || cell_core::listed(&data_folder()?).map(|all| all.into_iter().find(|(id, name, _)| id == named || name.eq_ignore_ascii_case(named)).map(|(_, _, dir)| dir));
     let dir = match PathBuf::from(named) {
         folder if folder.join("app.json").is_file() => folder,
         _ => listed()?.ok_or_else(|| format!("{named} isn't in the list, and it's no folder with an app"))?,
     };
-    let (app, dir, steps) = needed(&dir)?;
+    let (app, dir, steps) = needed(&dir, scripts)?;
     if steps.is_empty() {
         println!("{} has all that it needs here.", plain(&app.name));
         return Ok(());
@@ -169,7 +176,7 @@ fn get(named: &str, yes: bool) -> Answer<()> {
 /// The same for apps that are about to start. Without an answer they start anyway, and say themselves what's missing.
 fn get_first(apps: &[PathBuf], yes: bool) {
     for dir in apps {
-        let Ok((_, dir, steps)) = needed(dir) else { continue };
+        let Ok((_, dir, steps)) = needed(dir, false) else { continue };
         if steps.is_empty() {
             continue;
         }
@@ -772,6 +779,7 @@ fn main() -> ExitCode {
     let now = ["stop", "restart", "update", "restore"].iter().any(|c| command == *c) && args.iter().position(|a| a == "--now").map(|i| args.remove(i)).is_some();
     let mut words: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let asks = ["install", "update", "get", "start", "open", "serve", "run", "data"].iter().any(|c| command == *c);
+    let scripts = command == "get" && words.iter().position(|w| w == "--scripts").map(|i| words.remove(i)).is_some();
     let yes = asks && words.iter().position(|w| w == "--yes").map(|i| words.remove(i)).is_some();
     let git = ["install", "update", "get"].iter().any(|c| command == *c);
     let apps: Vec<PathBuf> = args.into_iter().filter(|a| !git && !(asks && a == "--yes")).map(|a| std::path::absolute(&a).unwrap_or_else(|_| a.into())).collect();
@@ -791,7 +799,7 @@ fn main() -> ExitCode {
         ("run", [app]) => serve::run(app),
         ("start", _) => start(&apps),
         ("install", _) if words.len() == 1 => install(&words[0], yes),
-        ("get", _) if words.len() == 1 => get(&words[0], yes),
+        ("get", _) if words.len() == 1 => get(&words[0], yes, scripts),
         ("update", _) if words.len() < 2 => update(words.first().map(String::as_str), yes, now),
         ("secret", _) => {
             let delete = words.iter().position(|w| w == "--delete").map(|i| words.remove(i)).is_some();

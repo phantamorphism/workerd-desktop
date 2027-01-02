@@ -20,6 +20,7 @@ mod needs;
 mod outside;
 pub mod patience;
 pub mod programs;
+mod reload;
 pub mod serve;
 mod settings;
 mod template;
@@ -57,6 +58,7 @@ use folders::Folders;
 use login::Login;
 use logs::Logs;
 use outside::Outside;
+use reload::Saves;
 use settings::Store;
 use update::Updates;
 
@@ -181,6 +183,7 @@ pub struct Core {
     events: Arc<Events>,
     access: Access,
     backups: Backups,
+    saves: Saves,
     outside: Outside,
     kept: AtomicBool,
     login: Login,
@@ -225,6 +228,7 @@ impl Core {
             backups: Backups::new(&data, name.as_deref())?,
             listens: Mutex::default(),
             unseen: Mutex::default(),
+            saves: Saves::default(),
             closed: false.into(),
             updates: Updates::of(&data),
             program: std::env::current_exe().ok(),
