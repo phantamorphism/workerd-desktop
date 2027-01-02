@@ -6,7 +6,7 @@ use std::io::{Write, stdin, stdout};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use cell_host::{Chosen, Host, Tools};
+use cell_host::{Chosen, Host, FolderAt, Tools};
 use serde_json::json;
 
 fn main() {
@@ -80,13 +80,19 @@ fn main() {
                 Ok(old) => json!({ "old": old }),
                 Err(e) => json!({ "error": e }),
             },
-            // A folder's name in app.json, r or w, and its path. Without a path it's taken away.
+            // A folder's name in app.json, r or w, and its path, or <computer>:<path>. Without a path it's taken away.
             "folder" => {
                 let mut words = b.splitn(3, ' ');
                 let (key, how) = ((a.to_owned(), words.next().unwrap_or("").to_owned()), words.next().unwrap_or(""));
                 let mut chosen = chosen.lock().unwrap();
                 match words.next() {
-                    Some(path) => chosen.insert(key, Chosen { path: path.into(), write: how == "w", refused: None }),
+                    Some(path) => {
+                        let place = match path.split_once(":/") {
+                            Some((host, path)) => FolderAt::There { host: host.into(), path: format!("/{path}") },
+                            None => FolderAt::Here(path.into()),
+                        };
+                        chosen.insert(key, Chosen { place, write: how == "w", refused: None })
+                    }
                     None => chosen.remove(&key),
                 };
                 json!({})
