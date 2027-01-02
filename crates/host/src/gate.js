@@ -57,6 +57,17 @@ export default {
         return Response.json({ outcome: "exception" });
       }
     }
+    // Someone pressed something of the app's that isn't on one of its pages.
+    if (url.pathname === "/.host/pressed") {
+      if (!same(req.headers.get("host-session"), session)) return refuse();
+      try {
+        await env.PRESSED.pressed(await req.json());
+        return Response.json(null);
+      } catch (e) {
+        const none = /does not implement the method "pressed"/.test(e?.message);
+        return Response.json(none ? "it has no pressed(), so nothing came of it" : String(e?.stack ?? e));
+      }
+    }
     // The host looks after the queues.
     if (url.pathname.startsWith("/.host/queues/")) {
       if (!same(req.headers.get("host-session"), session)) return refuse();

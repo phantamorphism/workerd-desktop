@@ -187,6 +187,8 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path, within: Option<&
     fs::write(out.join(".out.js"), include_str!("out.js")).map_err(io)?;
     fs::write(out.join(".asks.js"), include_str!("../../../packages/sdk/asks.js")).map_err(io)?;
     fs::write(out.join(".windows.js"), include_str!("../../../packages/sdk/windows.desktop.js")).map_err(io)?;
+    fs::write(out.join(".native.js"), include_str!("../../../packages/sdk/native.desktop.js")).map_err(io)?;
+    fs::write(out.join(".dialogs.js"), include_str!("../../../packages/sdk/dialogs.desktop.js")).map_err(io)?;
     fs::write(out.join(".busy.js"), include_str!("../../../packages/sdk/busy.desktop.js")).map_err(io)?;
     fs::write(out.join(".extensions.js"), include_str!("../../../packages/sdk/extensions.desktop.js")).map_err(io)?;
     fs::write(out.join(".offered.js"), include_str!("../../../packages/sdk/offered.js")).map_err(io)?;
@@ -306,6 +308,9 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
         Binding::Assets(_) => format!("service = (name = {}, entrypoint = \"AssetWorker\")", quote(&format!("assets/{worker}"))),
         Binding::Windows(_) => "service = (name = \"host/windows\", entrypoint = \"Windows\")".into(),
         Binding::Busy(_) => "service = (name = \"host/busy\", entrypoint = \"Busy\")".into(),
+        Binding::Notifications(_) => "service = (name = \"host/native\", entrypoint = \"Notifications\")".into(),
+        Binding::Menus(_) => "service = (name = \"host/native\", entrypoint = \"Menus\")".into(),
+        Binding::Dialogs(_) => "wrapped = (moduleName = \"cell:dialogs\", innerBindings = [(name = \"host\", service = \"host\")])".into(),
         // With no id, no other worker shares what it loaded, which may have been given more there. Code for which the
         // app names no outbound gets this worker's own network.
         Binding::Loader(_) => "workerLoader = ()".into(),
@@ -457,6 +462,9 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
     if app.says_busy() {
         gate.push(service("BUSY", "host/busy"));
     }
+    if app.hears_presses() {
+        gate.push(service("PRESSED", &format!("worker/{}", app.entry())));
+    }
     if app.has_queues() {
         gate.push(service("QUEUES", "host/queues"));
         gate.extend(app.shares().map(|t| format!("(name = {}, service = {})", quote(&format!("call/{}", topic_call(t))), with_props("host/queues", &json!({ "shared": t })))));
@@ -469,6 +477,9 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
     }
     if app.uses_windows() {
         host("host/windows", ".windows.js", &[], vec![service("HOST", "host")]);
+    }
+    if app.notifies() || app.changes_menus() {
+        host("host/native", ".native.js", &[], vec![service("HOST", "host")]);
     }
     if app.says_busy() {
         host("host/busy", ".busy.js", &[], Vec::new());
