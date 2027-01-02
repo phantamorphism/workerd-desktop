@@ -21,6 +21,7 @@ cell update                           # new versions of the apps that came from 
 cell restart notes                    # runs its new code, and that of its extensions
 cell get notes                        # what an app needs here, such as its npm packages or a server
 cell secret notes AUTHOR              # sets a password or key that an app asks for
+cell connect github                   # links your account there, for the apps that you let use it
 cell backup --to <folder>             # keeps copies of the apps' data there
 ```
 
@@ -201,6 +202,7 @@ it can reach before it's in.
 
 **Install from Git**, in the marketplace or as `cell install <address>`, gets an app from a repository that anyone can
 name by its address. A private one works with the sign-in that Git on this computer has already, and Cell keeps none of it.
+Where Git has none, [your account at GitHub](#your-accounts) does.
 
 - **Nothing of it runs until you say so.** Cell shows first what the app can reach, which npm packages it gets and which
   commands get it ready. Those run as you, outside of the sandbox.
@@ -240,7 +242,7 @@ For a repository to work this way it needs an `app.json`, a `build` in it if som
   `wrangler deploy --dry-run --outdir dist`, `"bundled": true` runs that as it is. `objects` lists the Durable Object classes a worker exports, and [what became of others](#when-a-class-gets-another-name). They can have
   [containers](#containers), and `assets` a [folder of files](#a-folder-of-files) that it serves.
 - **`bindings`:** what a worker finds in `env`. The kinds are `object`, `worker`, `service`, `key`, `job`, `bucket`, `folder`,
-  `queue`, `topic`, `secret`, `app`, `local`, `assets`, `busy`, `loader`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add
+  `queue`, `topic`, `secret`, `connection`, `app`, `local`, `assets`, `busy`, `loader`, `windows`, `extensions`, `offered` and `value`, and extensions of Cell can add
   more. A worker can reach nothing it isn't bound to, apart from the public internet. `network` keeps it to a list of sites or
   turns that off. See [What an app may reach](#what-an-app-may-reach).
 - **Secrets:** app.json holds their names. The values are in the system's keychain. Set them in the app's settings, or
@@ -379,6 +381,41 @@ Some services want each request signed with the key, and then the worker has to 
 that, and then the worker's `network` can list nothing but those sites. If the app has pages, another worker of it reaches more, or it runs
 native programs or a container that reaches the internet, **Reach** says that the key could be handed on. A secret that is for
 some sites can't go to a container.
+
+### Your accounts
+
+**Settings** has **Connections**, where you link your account at GitHub and at Cloudflare once, for every app that you let use it.
+An app asks with a binding:
+
+```json
+"GITHUB": { "connection": "github" }
+```
+
+```ts
+await fetch("https://api.github.com/user/repos", { headers: { authorization: `Bearer ${env.GITHUB}` } });
+```
+
+- **Nothing gets it until you say so.** The app starts without, and a line over it has **Allow** and **Don't allow**. You can
+  change that at any time under **Reach** in its settings, or beside the account in Cell's own, and it counts at once.
+- **`env.GITHUB` only stands in for the key,** as with a secret for one site. Cell puts the key in a header or the address on the
+  way to that service, and nowhere else. That's `api.github.com`, `uploads.github.com`, `github.com` and
+  `raw.githubusercontent.com` for `github`, and `api.cloudflare.com` for `cloudflare`.
+- **Without an account or a yes** such a call gets a 401 with the header `cell-refused`, and the app's log says why. A call that
+  doesn't use `env.GITHUB` goes out as from anyone.
+- **The app can do all that the key may do.** So choose that where you make the key. An app that should have less gets a token of
+  its own, as [a secret](#a-secret-for-one-site).
+- **With a token:** Cell opens the page where you make one, with a name and what it may do filled in for you to change. Cell asks
+  the service whose it is before it keeps it. In a terminal it's `cell connect github`, or `cell connect github < token.txt`.
+- **On GitHub's own page:** Cell can also give you a code to type there. That needs an OAuth app of Cell's at GitHub, which it
+  doesn't have yet. With one of your own that has the device flow on, `CELL_GITHUB_APP` is its client ID.
+- **Cell uses it too,** to get apps [from Git](#apps-from-git) that Git on this computer isn't signed in to see. Git's own
+  sign-in goes first, and a box beside the account switches this off.
+- **Unlink** takes it from every app and deletes the key here. The key itself goes on at the service until you end it there.
+  Linking another account asks for each app again, and a new key for the same one doesn't.
+- **The keys are kept with the secrets,** and aren't in backups. Another Cell with data of its own has its own.
+- **Sharing such an app on the internet** lets whoever has a pass have it use your account. Cell says so first.
+
+An app that runs by itself has no Cell to ask, so it gets a 401. It can't be published with such a binding.
 
 ### If its code breaks out
 
@@ -1165,7 +1202,7 @@ and with the same bundled code, and prints the commands to try and deploy them. 
   gives every container 15 minutes to finish, and lets all of them mount.
 - **Code that comes while it runs** works the same there. It needs a paid Workers plan, and its limits are kept.
 - **Secrets** are Worker secrets with the same names in `env`. One that's only for some sites is an ordinary one there: the
-  worker sees it. Nor does a list of sites hold.
+  worker sees it. Nor does a list of sites hold. In place of [your accounts](#your-accounts) it's a token that you make for it.
 - **Another app** is a service binding. Deploy that app first, in the same account.
 - **An address in the house** isn't reached from there. The project says what to add: a service of Workers VPC, through a
   tunnel.

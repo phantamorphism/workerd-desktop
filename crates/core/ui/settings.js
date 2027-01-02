@@ -1,11 +1,13 @@
 // The manager's own settings. Each change is saved as it's made.
 import * as backups from "./backups.js";
+import * as connections from "./connections.js";
 import { $, ask, bar, button, bytes, check, code, desktop, facts, field, folderForm, h, icon, invoke, problem, title } from "./dom.js";
 import * as internet from "./internet.js";
 
-/** `all` gives the apps, and `told` runs when something changed that the side shows. */
-let now = null, notice = null, cell = null, all = () => [], told = () => {};
-export const load = async () => { const [s, c, , , kept, sandbox] = await Promise.all([invoke("settings"), invoke("updates"), backups.load(), internet.load(), invoke("kept"), invoke("sandbox")]); now = { ...s, kept, sandbox }; cell = c; };
+/** `all` gives the apps, and `told` runs when something changed that the side shows. `waits` keeps a drawing for later while
+ * a button is down, since its click would be lost. */
+let now = null, notice = null, cell = null, all = () => [], told = () => {}, waits = () => false;
+export const load = async () => { const [s, c, , , kept, sandbox] = await Promise.all([invoke("settings"), invoke("updates"), backups.load(), internet.load(), invoke("kept"), invoke("sandbox"), connections.load()]); now = { ...s, kept, sandbox }; cell = c; };
 
 /** What's known of a newer Cell, for whoever shows a note about one. */
 export const updates = () => cell;
@@ -19,7 +21,9 @@ async function change(edit) {
   await again();
 }
 
-export const redraw = () => $("settings")?.replaceWith(column());
+export function redraw() {
+  if (!waits(redraw)) $("settings")?.replaceWith(column());
+}
 async function again() {
   await load();
   redraw();
@@ -66,6 +70,16 @@ function update() {
   return section;
 }
 
+function accounts() {
+  const section = part("Connections", "Accounts of yours that apps can use, once you let them.", connections.part(all(), tell));
+  section.id = "connections";
+  return section;
+}
+/** Draws only that part again, so that what someone is typing elsewhere stays. */
+export function redrawConnections() {
+  if (!waits(redrawConnections)) $("connections")?.replaceWith(accounts());
+}
+
 function column() {
   const s = now.settings, { login } = now;
   const where = h("select", { class: "ui-input", "data-key": "set/place", onchange: (e) => change({ place: e.target.value }) },
@@ -78,6 +92,7 @@ function column() {
     part("Apps", null,
       desktop && field("Where apps open", where, "A window that you move goes on opening where you put it."),
       yesOrNo("resume", "Start the apps that were running when Cell opens")),
+    accounts(),
     part("Sandbox", "A second wall around each app, beside the one that workerd has.",
       check("set/sandbox", "Hold apps to what they need", s.sandbox, (on) => on ? hold(true) : ask({
         title: "Switch the sandbox off?", say: "Code that breaks out of workerd could then reach all that you can on this computer. Do this only if an app doesn't work with it.", yes: "Switch off",
@@ -126,7 +141,7 @@ function column() {
       facts(["Version", now.workerdVersion.replace(/^workerd /, "") || "It doesn't say"], ["Program", code(now.workerd)])));
 }
 
-export function draw(apps, then) {
-  [all, told] = [apps, then];
+export function draw(apps, then, later) {
+  [all, told, waits] = [apps, then, later];
   return [bar(title("Settings")), h("div", { id: "scroll" }, column())];
 }

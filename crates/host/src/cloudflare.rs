@@ -8,6 +8,7 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::connections;
 use crate::build;
 use crate::config::{Access, App, Binding, Bucket, Container, FILE, Image, Network, State, Worker};
 
@@ -167,6 +168,9 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     for (worker, k) in app.kept().into_iter().filter(|(_, k)| !k.seen) {
         notes.push(format!("{worker} gets the secret {} itself there, and nothing keeps it to {}.", k.name, k.sites.join(" and ")));
     }
+    for (worker, key, to) in app.workers.iter().flat_map(|(worker, w)| w.bindings.iter().filter_map(move |(key, b)| if let Binding::Connection(to) = b { Some((worker, key, to)) } else { None })) {
+        notes.push(format!("Cell's connections aren't there. Give {key} of {worker} a token of its own, made at {} for what the app does.", connections::service(to).expect("checked").name));
+    }
     if app.workers.values().any(|w| w.network != Network::Public) {
         notes.push("\"network\" in app.json doesn't hold there: every Worker can reach the internet.".into());
     }
@@ -283,7 +287,7 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
             Binding::Local(_) => {}
             Binding::Offered(_) | Binding::Added(_) => unreachable!("refused before"),
             // The same name in env, so the code reads it the same way.
-            Binding::Secret(_) => secrets.push(key.clone()),
+            Binding::Secret(_) | Binding::Connection(_) => secrets.push(key.clone()),
             // What takes the service's place there is another worker, and only this app reaches it.
             Binding::Key(_) => drop(vars.insert(key.clone(), "".into())),
             Binding::Value(v) => drop(vars.insert(key.clone(), v.clone())),

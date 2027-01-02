@@ -102,6 +102,10 @@ section > header small { color: var(--ui-faint); font-size: var(--ui-size-small)
 .chosen { display: grid; gap: var(--ui-space-3) } .place small { display: block }
 @media (max-width: 860px) { .split { grid-template-columns: minmax(0, 1fr) } }
 
+/* A linked account, and the apps that ask for it. */
+.account { display: grid; grid-template-rows: none; gap: var(--ui-space-3); padding: var(--ui-space-3) var(--ui-space-3) var(--ui-space-3) var(--ui-space-4) } .account .what { flex-wrap: wrap } .account .what > .ui-grow { flex: 1 1 180px } .account b { font-weight: var(--ui-weight-strong) } .account .what small { overflow-wrap: anywhere; color: var(--ui-faint) }
+.account .code code { font-size: 22px; letter-spacing: .08em; user-select: all } .asks { flex-wrap: wrap } .asks > .ui-grow { flex: 1 1 260px } a.ui-button ui-icon { width: 13px; height: 13px }
+
 /* ---- The marketplace ---- */
 #market .top { margin-bottom: var(--ui-space-2) } .ui-card { grid-template-rows: auto 1fr auto } .what { display: flex; align-items: center; gap: var(--ui-space-3) } .what ui-avatar { --ui-avatar: 40px } .what > div { min-width: 0 } .what .ui-cover { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .ui-card footer small { display: flex; align-items: center; gap: 5px } .ui-card footer ui-icon { width: 14px; height: 14px; color: var(--ui-ok) }

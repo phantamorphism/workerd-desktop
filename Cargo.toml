@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "examples/notes/vault"]
 
 [workspace.package]
-version = "0.1.25"
+version = "0.1.27"
 edition = "2024"
 rust-version = "1.92"
 
@@ -21,7 +21,7 @@ cell-palette = { path = "crates/palette" }
 tauri = { version = "2.13", features = ["unstable"] }
 tauri-build = "2.8"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls", "platform-verifier"] }
-time = { version = "0.3", features = ["formatting"] }
+time = { version = "0.3", features = ["formatting", "parsing"] }
 
 # Tauri builds in about a third of the time without its debug info.
 [profile.dev.package."*"]

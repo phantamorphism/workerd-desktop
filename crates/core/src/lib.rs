@@ -7,6 +7,7 @@ mod backup;
 pub mod client;
 mod clones;
 mod commands;
+mod connections;
 mod display;
 mod events;
 mod folders;
@@ -51,6 +52,7 @@ pub use web::PAGES;
 use apps::{Entry, Registry};
 use backup::Backups;
 use clones::Clones;
+use connections::Connections;
 use markets::Markets;
 pub use events::Event;
 use events::Events;
@@ -173,6 +175,7 @@ pub struct Core {
     name: Option<String>,
     build: String,
     registry: Arc<Registry>,
+    connections: Arc<Connections>,
     folders: Arc<Folders>,
     clones: Clones,
     markets: Markets,
@@ -213,14 +216,17 @@ impl Core {
         login.refresh();
         let (logs, events) = (Arc::new(Mutex::new(Logs::default())), Arc::new(Events::default()));
         let registry = Arc::new(Registry::load(data.join("apps.json"))?);
+        let connections = Arc::new(Connections::load(&data));
+        connections::help_git(&connections);
         let folders = Arc::new(Folders { registry: registry.clone(), store: store.clone(), data: data.clone() });
-        let host = new_host(&storage, &logs, &events, &folders, store.get().sandbox)?;
+        let host = new_host(&storage, &logs, &events, &folders, &connections, store.get().sandbox)?;
         Backups::sweep(&storage);
         programs::tidy();
         let core = Self {
             markets: Markets::load(data.join("markets.json")),
             clones: Clones::open(data.join("git"), &registry.all(), &registry.unread())?,
             registry,
+            connections,
             outside: Outside::load(data.join("outside.json")),
             build: client::build_of(&std::env::current_exe().map_err(|e| e.to_string())?)?,
             hosting: RwLock::new(host),
@@ -452,7 +458,7 @@ impl Core {
                     Err(e)
                 }
             });
-            *host = new_host(&self.store.storage(), &self.logs, &self.events, &self.folders, self.store.get().sandbox).map_err(|e| format!("{e}. Open Cell again to go on."))?;
+            *host = new_host(&self.store.storage(), &self.logs, &self.events, &self.folders, &self.connections, self.store.get().sandbox).map_err(|e| format!("{e}. Open Cell again to go on."))?;
             moved
         });
         thread::scope(|scope| {
@@ -515,7 +521,7 @@ impl Core {
     }
 }
 
-fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>, folders: &Arc<Folders>, sandbox: bool) -> Answer<Arc<Host>> {
+fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>, folders: &Arc<Folders>, connections: &Arc<Connections>, sandbox: bool) -> Answer<Arc<Host>> {
     let (to, files) = (events.clone(), logs.clone());
     let host = Host::new(Tools::from_env(), storage, move |event| match event {
         cell_host::Event::Status { id, status } => to.tell("status", (id, status)),
@@ -530,6 +536,8 @@ fn new_host(storage: &Path, logs: &Arc<Mutex<Logs>>, events: &Arc<Events>, folde
     host.want_sandbox(sandbox);
     let to = events.clone();
     host.on_windows(move |app, call| to.ask(app, &call));
+    let (registry, connections) = (folders.registry.clone(), connections.clone());
+    host.on_connections(move |app, service| connections.give(&registry, app, service));
     let folders = folders.clone();
     host.on_folders(move |id, name| folders.chosen(id, name));
     Ok(Arc::new(host))

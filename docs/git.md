@@ -152,7 +152,8 @@ with a button to install it. It needs one file at its top, `market.json`:
 - **A path on your computer** in someone else's list is left out. So is what Cell can't read, and the marketplace says so.
 
 It's added with the same addresses, so a list can be on a branch or in a folder: `someone/apps#:lists/small`. A private one
-works with the sign-in that Git has, and so do private apps in it.
+works with the sign-in that Git has, and so do private apps in it. Where Git has none, an account at GitHub that's
+linked in Cell's settings does.
 
 ## Signing in
 

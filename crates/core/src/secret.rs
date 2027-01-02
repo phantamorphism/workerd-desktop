@@ -76,7 +76,7 @@ pub fn run(app: &str, name: Option<&str>, delete: bool) -> Answer<()> {
 }
 
 /// What a file or another program sends, without the line break at its end.
-fn piped() -> Answer<String> {
+pub fn piped() -> Answer<String> {
     let mut text = String::new();
     let n = io::stdin().take(LONGEST + 1).read_to_string(&mut text).map_err(|e| match e.kind() {
         io::ErrorKind::InvalidData => "that isn't text".into(),

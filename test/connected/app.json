@@ -1,0 +1,20 @@
+{
+  "id": "dev.example.connected",
+  "name": "Connected",
+  "compatibilityDate": "2026-12-01",
+  "entry": "web",
+  "workers": {
+    "web": {
+      "main": "web.js",
+      "bindings": {
+        "GITHUB": { "connection": "github" },
+        "CLOUDFLARE": { "connection": "cloudflare" },
+        "PLAIN": { "worker": "plain" },
+        "JOB": { "job": "nothing" }
+      }
+    },
+    "plain": { "main": "web.js" }
+  },
+  "jobs": { "nothing": { "command": ["true"] } },
+  "windows": { "main": {} }
+}
