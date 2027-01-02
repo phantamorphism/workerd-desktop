@@ -456,7 +456,8 @@ impl Core {
             Err(e) if e == KEPT => return stays(Why::Kept, format!("{} has new code, and goes on without it as someone chose that.", entry.name)),
             Err(e) => return goes_on(e),
         };
-        // That can take a while, and a lot can happen meanwhile.
+        // That can take a while, and a lot can happen meanwhile, such as a restart by hand.
+        let alone = self.restarts.lock().unwrap();
         if host.sources(id).is_none_or(|now| now.pid != sources.pid) || self.registry.find(id).is_ok_and(|e| !e.on || e.by_hand) {
             return None;
         }
@@ -473,7 +474,9 @@ impl Core {
         host.note(id, "its code was saved, so it starts again with that");
         host.stop(id);
         // If it can't start, it says so itself.
-        if self.run(entry).is_err() {
+        let started = self.run(entry);
+        drop(alone);
+        if started.is_err() {
             self.once_more(entry);
         }
         None
