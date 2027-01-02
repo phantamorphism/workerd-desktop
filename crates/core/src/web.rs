@@ -32,7 +32,7 @@ macro_rules! page {
     ($($name:literal),+) => { &[$(($name, include_bytes!(concat!("../ui/", $name)))),+] };
 }
 const PAGE: Files = page!(
-    "index.html", "style.css", "main.js", "art.js", "backups.js", "choose.js", "config.js", "containers.js", "desktop.js", "display.js", "dom.js", "folders.js", "git.js", "internet.js", "jobs.js", "market.js", "menus.js", "queues.js", "settings.js", "view.js", "waiting.js", "web.js"
+    "index.html", "style.css", "main.js", "art.js", "backups.js", "choose.js", "config.js", "containers.js", "desktop.js", "display.js", "dom.js", "folders.js", "git.js", "internet.js", "jobs.js", "market.js", "menus.js", "microphone.js", "queues.js", "settings.js", "view.js", "waiting.js", "web.js"
 );
 
 /// Cell's page, and the library that it's made with. The desktop window shows the same files.
@@ -41,6 +41,11 @@ pub const PAGES: &[Files] = &[PAGE, cell_palette::FILES];
 /// Scripts come from here alone, and nobody can put the page in a frame. Apps show in frames on it.
 const POLICY: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; \
     frame-src http://*.cell.localhost:*; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+/// What the pages of an app may ask a browser for, in `Permissions-Policy`: the microphone if someone let the app have it, for its
+/// own pages alone, and never the camera. An app by itself has nobody but the browser to ask about it.
+const OWN_DEVICES: (&str, &str) = ("Permissions-Policy", "camera=(), microphone=(self)");
+const NO_DEVICES: (&str, &str) = ("Permissions-Policy", "camera=(), microphone=()");
 
 /// What a port leads to.
 pub trait Inside: Send + Sync + 'static {
@@ -91,6 +96,10 @@ pub fn serve_socket(listener: UnixListener, core: Arc<Core>) {
 }
 
 impl Core {
+    pub(crate) fn devices(&self, id: &str) -> (&'static str, &'static str) {
+        if self.registry.microphone(id) == Some(true) { OWN_DEVICES } else { NO_DEVICES }
+    }
+
     /// Opens a port for browsers, or says where that is if there is one.
     pub fn listen(self: &Arc<Self>, to: IpAddr, port: Option<u16>) -> Answer<String> {
         let mut listens = self.listens.lock().unwrap();
@@ -167,7 +176,7 @@ fn to_app(s: &Stream, head: &Head, from: BufReader<&Stream>, inside: &impl Insid
     if head.target.starts_with("/.host/") && !head.target.starts_with("/.host/open?") {
         return say(s, 404, "There is no such page.");
     }
-    forward(head, from, &Forward { port, path: &head.target, says: &[("host", named)], drops: &["host-session", "x-called-by", "cell-caller"], upgrades: true, guards: None })
+    forward(head, from, &Forward { port, path: &head.target, says: &[("host", named)], drops: &["host-session", "x-called-by", "cell-caller"], upgrades: true, guards: None, adds: Some(inside.core().map_or(OWN_DEVICES, |core| core.devices(id))) })
 }
 
 fn command(s: &Stream, head: &Head, from: BufReader<&Stream>, core: &Arc<Core>, local: bool) -> io::Result<()> {

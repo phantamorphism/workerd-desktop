@@ -11,6 +11,7 @@ import * as internet from "./internet.js";
 import * as jobs from "./jobs.js";
 import * as market from "./market.js";
 import * as menus from "./menus.js";
+import * as microphone from "./microphone.js";
 import * as queues from "./queues.js";
 import * as settings from "./settings.js";
 import * as view from "./view.js";
@@ -627,6 +628,7 @@ const views = {
     const allow = (what, label, hint) => check(`reach/allow/${what}`, label, !own.off?.includes(what), (on) => act(id, async () => { await invoke("allow", { id, what, on }); await refresh(); render(); }), { hint });
     return [
       h("section", { id: "can-reach" }, h("h3", {}, `What ${x.name} can reach`), market.reach(x, apps.find((a) => a.id === x.extends?.app))),
+      microphone.draw(own, (allow) => act(id, async () => { await invoke("set_microphone", { id, allow }); await refresh(); render(); })),
       (each.length > 1 || x.beside.length > 0) && h("section", {}, h("h3", {}, "Each of its workers"), h("dl", { class: "ui-facts" }, each.map(([name, w]) => [h("dt", {}, name), h("dd", {}, market.sites(w.network))]))),
       (x.notifies || x.tray) && h("section", { id: "allow" }, h("h3", {}, "What it can show"),
         x.notifies && allow("notifications", "Notifications", "Also with Cell's window closed"), x.tray && allow("tray", "An icon in the menu bar or tray", "While the app runs and Cell is open")),
@@ -880,6 +882,7 @@ function sync() {
   // An app has all the room to the window's edges. Cell's own pages are a sheet with the ground around it.
   $("shell").classList.toggle("covered", !!doc && !setup && view.covers(app, doc));
   view.sync(app || null, doc);
+  if (app && !setup && doc && view.covers(app, doc)) microphone.offer(app);
 }
 addEventListener("resize", sync);
 // A dialog opens from many places, and the app over the stage would cover it.
@@ -1036,6 +1039,8 @@ await listen("containers", async ({ payload: id }) => {
   if (id === current && !page) renderStatus();
   if (id === current && tab === "containers") $("live")?.replaceWith(containers.live(doc.containers, aboutContainers()));
 });
+// An app's page wants the microphone.
+await listen("microphone", async () => { await microphone.load(); sync(); });
 // A window opened, closed, moved or has a new title.
 await listen("windows", async () => {
   await view.load();
@@ -1087,7 +1092,7 @@ window.addEventListener("focus", reread);
 
 hello = await invoke("hello");
 if (hello.name) document.title = `${hello.name} · Cell`;
-await Promise.all([refresh(), internet.load(), settings.loadUpdates()]);
+await Promise.all([refresh(), internet.load(), microphone.load(), settings.loadUpdates()]);
 await backups.load();
 $("shell").folded = folded = await invoke("folded");
 memory = await invoke("memory");

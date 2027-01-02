@@ -139,6 +139,10 @@ fn start(handle: &AppHandle) -> Result<(), String> {
     };
     host.on_native(Shows { notifier: Notifier::new(data.join("notifications"), pressed), windows: windows.clone() });
     let _ = BAR.set(Bar::new(handle, windows, Chosen(handle.clone())));
+    // A published app has a name of its own on a Mac, and macOS asks about it and keeps the answer.
+    if cfg!(target_os = "macos") && published.is_some() {
+        windows.leave_microphone_to_the_system(&app.id);
+    }
     match published {
         Some(_) => host.start_published(&dir, &programs)?,
         None => host.start(&dir)?,

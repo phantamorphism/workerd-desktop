@@ -6,6 +6,7 @@
 
 mod files;
 mod menus;
+mod microphone;
 #[cfg(target_os = "macos")]
 pub mod quit;
 
@@ -29,6 +30,7 @@ use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, PlatformWebview, WebviewBuilder};
 use tauri::window::WindowBuilder;
 use tauri::{AppHandle, Assets, LogicalPosition, LogicalSize, Manager, Rect, Runtime, Webview, WebviewUrl, WindowEvent, Wry};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
 
 /// The pages of a program's own: lists of files that it holds, by the names that its pages ask for.
 pub struct Page(pub &'static [&'static [(&'static str, &'static [u8])]]);
@@ -61,6 +63,14 @@ pub trait Apps: Send + Sync + 'static {
     fn window_url(&self, id: &str, path: &str) -> Result<String, String>;
     /// The app's own folder of data.
     fn state_dir(&self, id: &str) -> Result<PathBuf, String>;
+    /// Whether someone let the app use the microphone. Nothing when nobody said so yet.
+    fn microphone(&self, _id: &str) -> Result<Option<bool>, String> {
+        Ok(None)
+    }
+    /// Keeps what someone said. By itself an app asks again when it runs again.
+    fn set_microphone(&self, _id: &str, _yes: bool) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl Apps for Weak<Host> {
@@ -92,6 +102,8 @@ pub trait Home: Send + Sync + 'static {
     fn wanted(&self, id: &str, name: &str);
     /// Someone closed the window that an app opened with, so it's back inside.
     fn returned(&self, id: &str, name: &str);
+    /// Other apps than before wait to hear whether they can use the microphone: see [`Windows::asking`].
+    fn asking(&self);
 }
 
 /// The room that the home keeps for itself around the app, in logical pixels.
@@ -180,11 +192,24 @@ pub struct Windows {
     state: Mutex<State>,
     /// The sites whose frames each app can show, as its app.json has them now.
     frames: Arc<Mutex<BTreeMap<String, Vec<Site>>>>,
+    microphone: Mutex<Microphone>,
     count: AtomicU64,
     downloads: files::Downloads,
     /// Hears that another app may be in front now.
     front: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
+
+/// Who asked for the microphone, by the apps' ids.
+#[derive(Default)]
+struct Microphone {
+    /// The windows that wait for an answer, each with the number that [`microphone`] has for it.
+    waits: BTreeMap<String, Vec<(String, u64)>>,
+    /// What each app has heard.
+    heard: BTreeMap<String, bool>,
+}
+
+/// How long an app that got a yes can take to show again. WebKit starts to listen only for a page that can be seen.
+const SHOWS_WITHIN: Duration = Duration::from_secs(3);
 
 fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -208,6 +233,7 @@ impl Windows {
             apps,
             state: Mutex::new(State { views: BTreeMap::new(), shown: None, margins }),
             frames: Arc::default(),
+            microphone: Mutex::default(),
             count: AtomicU64::new(0),
             downloads: files::Downloads::default(),
             front: OnceLock::new(),
@@ -320,6 +346,7 @@ impl Windows {
             return Ok(());
         }
         let (start, origin, id, frames) = (url.clone(), url.origin(), view.id.clone(), self.frames.clone());
+        let hears = self.hears(&label, &view.id, url.clone());
         let listed = move |to: &tauri::Url| {
             let Some(host) = to.host_str() else { return false };
             frames.lock().unwrap().get(&id).is_some_and(|all| all.iter().any(|s| s.fits(to.scheme(), host, to.port())))
@@ -358,12 +385,16 @@ impl Windows {
         // Every app has its own cookies and storage. They all live on 127.0.0.1, and cookies don't
         // tell ports apart, so sharing them would show one app's cookies to another.
         let builder = separate_storage(builder, storage, &view.id);
+        // Who asks for the microphone is heard below. Without this, a Mac would give it, and the camera, to whoever asks.
+        #[cfg(target_os = "macos")]
+        let builder = builder.on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny);
+        let ready = move |webview: Webview| only_after_a_click(&webview).and_then(|()| hears(&webview));
         if place == Place::Own {
             let window = self.own_window(&label, &view)?;
             view.own = Some(window.label().to_owned());
             let size = window.inner_size().map_err(text)?;
             self.state().views.insert(label.clone(), view);
-            return window.add_child(builder.auto_resize(), LogicalPosition::new(0, 0), size).and_then(|w| only_after_a_click(&w)).map_err(|e| {
+            return window.add_child(builder.auto_resize(), LogicalPosition::new(0, 0), size).and_then(ready).map_err(|e| {
                 self.state().views.remove(&label);
                 let _ = window.destroy();
                 e.to_string()
@@ -374,7 +405,7 @@ impl Windows {
         // Past the window's edge until it's hidden, so that it can't flash over another app.
         let away = LogicalPosition::new(window.inner_size().map_err(text)?.width, 0);
         let webview = window.add_child(builder.focused(false), away, room.size).map_err(text)?;
-        only_after_a_click(&webview).map_err(text)?;
+        ready(webview.clone()).map_err(text)?;
         self.state().views.insert(label, view);
         webview.hide().map_err(text)?;
         self.arrange()
@@ -606,6 +637,158 @@ impl Windows {
         for label in labels {
             let _ = self.close(&label);
         }
+        // By itself, an app that comes back after an error has still heard what it heard.
+        if self.home.is_some() {
+            self.listening().heard.remove(id);
+        }
+        self.say_to_all(id, false, false);
+    }
+
+    fn listening(&self) -> MutexGuard<'_, Microphone> {
+        self.microphone.lock().unwrap()
+    }
+
+    /// Hears when a page of an app wants the microphone.
+    fn hears(self: &Arc<Self>, label: &str, id: &str, own: tauri::Url) -> impl FnOnce(&Webview) -> tauri::Result<()> + use<> {
+        let (windows, label) = (self.clone(), label.to_owned());
+        let (frames, id) = (self.frames.clone(), id.to_owned());
+        move |webview| {
+            let mixed = move || frames.lock().unwrap().get(&id).is_some_and(|all| !all.is_empty());
+            microphone::listen(webview, &own, mixed, move |asked| {
+                let n = windows.count.fetch_add(1, Ordering::Relaxed);
+                microphone::hold(n, asked);
+                let (windows, label) = (windows.clone(), label.clone());
+                // Whoever knows the answer may wait for the main thread.
+                std::thread::spawn(move || windows.look_up_microphone(&label, n));
+            })
+        }
+    }
+
+    fn look_up_microphone(self: &Arc<Self>, label: &str, n: u64) {
+        let Some(view) = self.view(label) else { return self.say_to(n, false) };
+        // It waits before this looks, so an answer that comes right now isn't missed.
+        let first = {
+            let mut all = self.listening();
+            let waits = all.waits.entry(view.id.clone()).or_default();
+            waits.push((label.to_owned(), n));
+            waits.len() == 1
+        };
+        match self.known_microphone(&view.id) {
+            Ok(Some(yes)) => {
+                self.listening().heard.insert(view.id.clone(), yes);
+                self.say_to_all(&view.id, yes, false);
+            }
+            Ok(None) if first => self.ask_for_microphone(&view.id, label),
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("{}: {e}", view.id);
+                self.say_to_all(&view.id, false, false);
+            }
+        }
+    }
+
+    fn known_microphone(&self, id: &str) -> Result<Option<bool>, String> {
+        let known = self.apps.microphone(id)?;
+        Ok(known.or_else(|| if self.home.is_none() { self.listening().heard.get(id).copied() } else { None }))
+    }
+
+    /// Asks whoever sits here: the home for an app that's inside it, and else in front of the app's own window.
+    fn ask_for_microphone(self: &Arc<Self>, id: &str, label: &str) {
+        let Some(view) = self.view(label) else { return };
+        let Some(own) = view.own.as_ref().and_then(|own| self.handle.get_window(own)) else {
+            if let Some(home) = &self.home {
+                home.asking();
+            }
+            return;
+        };
+        let (yes, no) = ("Allow".to_owned(), "Don't allow".to_owned());
+        // On a Mac the first one is what Return presses, and someone may be typing when this comes up. Elsewhere the last one is what
+        // closing the question comes to.
+        let buttons = if cfg!(target_os = "macos") { MessageDialogButtons::OkCancelCustom(no, yes.clone()) } else { MessageDialogButtons::OkCancelCustom(yes.clone(), no) };
+        let says = if self.home.is_some() { "It can then listen whenever it runs, until you change that in its settings, under Reach. Other apps still have to ask." } else { "It can then listen for as long as it runs." };
+        let (windows, id) = (self.clone(), id.to_owned());
+        self.handle.dialog().message(says).title(format!("Let {} use the microphone?", view.app)).buttons(buttons).parent(&own).show_with_result(move |pressed| {
+            if let Err(e) = windows.answer_microphone(&id, matches!(pressed, MessageDialogResult::Custom(what) if what == yes)) {
+                eprintln!("{id}: {e}");
+            }
+        });
+    }
+
+    /// The apps inside the home that wait to hear whether they can use the microphone.
+    pub fn asking(&self) -> Vec<String> {
+        let all = self.listening().waits.clone();
+        all.into_iter().filter(|(_, waits)| waits.iter().any(|(label, _)| self.view(label).is_some_and(|v| v.own.is_none()))).map(|(id, _)| id).collect()
+    }
+
+    /// What someone said about an app that asked. Not for the main thread.
+    pub fn answer_microphone(self: &Arc<Self>, id: &str, yes: bool) -> Result<(), String> {
+        // First, since whoever keeps it tells everyone that something changed.
+        self.listening().heard.insert(id.to_owned(), yes);
+        let kept = self.apps.set_microphone(id, yes);
+        if kept.is_err() {
+            self.listening().heard.remove(id);
+        }
+        self.say_to_all(id, yes && kept.is_ok(), true);
+        kept
+    }
+
+    /// An app that the system itself asks about, by its own name. Asking here too would be once too often.
+    pub fn leave_microphone_to_the_system(&self, id: &str) {
+        self.listening().heard.insert(id.to_owned(), true);
+    }
+
+    /// Someone may have said something else about an app than it has heard. Its pages then load again, which ends what listens
+    /// and has WebKit forget what it was told.
+    pub fn look_at_microphones(self: &Arc<Self>) {
+        let (waits, heard) = {
+            let all = self.listening();
+            (all.waits.keys().cloned().collect::<Vec<_>>(), all.heard.clone())
+        };
+        for id in waits {
+            if let Ok(Some(yes)) = self.apps.microphone(&id) {
+                self.listening().heard.insert(id.clone(), yes);
+                self.say_to_all(&id, yes, true);
+            }
+        }
+        for (id, was) in heard {
+            if self.apps.microphone(&id).is_ok_and(|now| now != Some(was)) {
+                self.listening().heard.remove(&id);
+                let labels: Vec<_> = self.state().views.iter().filter(|(_, v)| v.id == id).map(|(l, _)| l.clone()).collect();
+                for webview in labels.iter().filter_map(|label| self.handle.get_webview(label)) {
+                    let _ = webview.reload();
+                }
+            }
+        }
+    }
+
+    /// Answers all windows of an app that wait. `comes_back` is for when it was out of sight, behind a question or someone's settings.
+    fn say_to_all(self: &Arc<Self>, id: &str, yes: bool, comes_back: bool) {
+        let waits = self.listening().waits.remove(id).unwrap_or_default();
+        if waits.is_empty() {
+            return;
+        }
+        if let Some(home) = &self.home {
+            home.asking();
+        }
+        for (label, n) in waits {
+            if !yes || !comes_back || self.view(&label).is_none_or(|v| v.own.is_some()) {
+                self.say_to(n, yes);
+                continue;
+            }
+            let windows = self.clone();
+            std::thread::spawn(move || {
+                let until = Instant::now() + SHOWS_WITHIN;
+                while windows.state().shown.as_ref() != Some(&label) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                std::thread::sleep(Duration::from_millis(150));
+                windows.say_to(n, true);
+            });
+        }
+    }
+
+    fn say_to(&self, n: u64, yes: bool) {
+        let _ = self.handle.run_on_main_thread(move || microphone::answer(n, yes));
     }
 
     /// An app's open windows, by name.
