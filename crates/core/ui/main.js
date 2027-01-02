@@ -31,7 +31,7 @@ let setup = false;
 /** Whether the sidebar is only a strip of icons. */
 let folded = false;
 /** What isn't about one app has the whole of the main part. Each has load() and draw(). */
-const PAGES = { market: { load: market.load, draw: () => market.draw(shop) }, settings: { load: settings.load, draw: () => settings.draw(() => apps, renderSide) } };
+const PAGES = { market: { load: market.load, draw: () => market.draw(shop) }, settings: { load: settings.load, draw: () => settings.draw(() => apps, renderSide, waits) } };
 let page = null;
 /** What the core says about itself. */
 let hello = {};
