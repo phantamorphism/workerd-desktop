@@ -81,6 +81,9 @@ export function reach(x, app) {
     x.follows.length > 0 && ["Follows", `${list(x.follows.map((f) => { const [id, topic] = f.split("/"); return `${topic} from ${nameOf(id)}`; }))}. It gets every event there`],
     // What its workers fetch is all that Cell can hold to it. A page loads what it likes, as in any browser.
     ["Sites", x.windows && (Array.isArray(x.network) || x.network === "none") ? `${sites(x.network)}. That holds for its workers, and its pages can load from any site, as in a browser` : sites(x.network)],
+    (x.notifies || x.tray) && ["Shows you", `${and([x.notifies && "Notifications", x.tray && `${x.notifies ? "an" : "An"} icon in the menu bar or tray`].filter(Boolean))}. You can turn that off in its settings`],
+    x.menus && ["Menus", "Its own, beside Cell's, while it's in front"],
+    x.dialogs && ["Files", "Only those that you pick when it asks. It doesn't learn where they are"],
     x.asks.length > 0 && ["Asks", asked(x)],
     x.addresses.length > 0 && ["Reaches", list(x.addresses.map((a) => `${a}, ${placeOf(a)}`))],
     x.loads && ["Loads code", "It can run code that isn't in its repository, such as a plugin that it gets later. You aren't asked each time. That code can reach no more than the app can."],

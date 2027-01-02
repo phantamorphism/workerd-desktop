@@ -10,6 +10,7 @@ import * as git from "./git.js";
 import * as internet from "./internet.js";
 import * as jobs from "./jobs.js";
 import * as market from "./market.js";
+import * as menus from "./menus.js";
 import * as queues from "./queues.js";
 import * as settings from "./settings.js";
 import * as view from "./view.js";
@@ -261,6 +262,9 @@ const KINDS = {
   secret: { name: "Secret", says: "A password or key. Type its name here, and its value under Secrets." },
   assets: { name: "Its own files", says: "The folder of files that this worker serves, to read one of them." },
   windows: { name: "App windows", says: "Lets the worker open, close and retitle this app's windows." },
+  notifications: { name: "Notifications", says: "Lets the worker tell you something, also with no window open." },
+  dialogs: { name: "File dialogs", says: "Lets the worker ask you for a file, or where to save one. It gets only what you pick." },
+  menus: { name: "Menus", says: "Lets the worker change this app's own menus and its icon in the menu bar while it runs." },
   app: { name: "Another app", says: "Something that another app here offers, to ask it questions." },
   local: { name: "One address", says: "One program on this computer, or one device on your home network." },
   busy: { name: "Busy", says: "Lets the worker say what it's in the middle of, so that Cell waits before it stops the app." },
@@ -305,6 +309,9 @@ function bindingRow(app, worker, name, b) {
     topic: () => pick(`${at}/to`, b.topic, Object.keys(app.topics ?? {}), set, props),
     assets: () => h("span", { class: "ui-soft" }, app.workers[worker].assets?.directory ?? "Fill in Folder of files above"),
     windows: () => h("span", { class: "ui-soft" }, "This app's own windows"),
+    notifications: () => h("span", { class: "ui-soft" }, "Shown as from this app"),
+    dialogs: () => h("span", { class: "ui-soft" }, "Files that someone picks"),
+    menus: () => h("span", { class: "ui-soft" }, "Those in app.json, to change"),
     busy: () => h("span", { class: "ui-soft" }, "What the app is in the middle of"),
     loader: () => h("span", { class: "ui-soft" }, "Code that isn't in the app's folder"),
     extensions: () => pick(`${at}/to`, b.extensions, app.accepts ?? [], set, props),
@@ -328,7 +335,7 @@ function bindingRow(app, worker, name, b) {
     if (!new_) return { [k]: k === "bucket" && had ? had : first[k] };
     return { [new_.gives === "bucket" ? "bucket" : "added"]: { from: k, name: had || "files" } };
   };
-  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", key: keyed[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", folder: Object.keys(app.folders ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, app: openOffers()[0] ?? "", local: "", assets: true, windows: true, busy: true, loader: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", key: keyed[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", folder: Object.keys(app.folders ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, app: openOffers()[0] ?? "", local: "", assets: true, windows: true, notifications: true, dialogs: true, menus: true, busy: true, loader: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (cfg.renameKey(a.workers[worker].bindings, name, v)) open.get(current).blank.delete(b); else el.value = name; }, { mono: true, "aria-label": `Name of binding ${name}` }),
     choose(`${at}/kind`, kind, kinds, (k) => edit((a) => { a.workers[worker].bindings[name] = chosen(k); }), { label: `Kind of ${name}` }),
@@ -605,9 +612,13 @@ const views = {
     const asking = (who, what, label, hint) => check(`reach/${who.id}/${what}`, label, !who.silent?.includes(what), (on) => act(who.id, async () => { await invoke("let_ask", { id: who.id, what, on }); await refresh(); render(); }), { hint });
     const by = apps.flatMap((a) => a.asks.filter((w) => w.startsWith(`${id}/`)).map((w) => [a, w]));
     const each = Object.entries(app.workers);
+    /** What someone can switch off. That counts at once. */
+    const allow = (what, label, hint) => check(`reach/allow/${what}`, label, !own.off?.includes(what), (on) => act(id, async () => { await invoke("allow", { id, what, on }); await refresh(); render(); }), { hint });
     return [
       h("section", { id: "can-reach" }, h("h3", {}, `What ${x.name} can reach`), market.reach(x, apps.find((a) => a.id === x.extends?.app))),
       (each.length > 1 || x.beside.length > 0) && h("section", {}, h("h3", {}, "Each of its workers"), h("dl", { class: "ui-facts" }, each.map(([name, w]) => [h("dt", {}, name), h("dd", {}, market.sites(w.network))]))),
+      (x.notifies || x.tray) && h("section", { id: "allow" }, h("h3", {}, "What it can show"),
+        x.notifies && allow("notifications", "Notifications", "Also with Cell's window closed"), x.tray && allow("tray", "An icon in the menu bar or tray", "While the app runs and Cell is open")),
       x.asks.length > 0 && h("section", {}, h("h3", {}, "Asks other apps"), x.asks.map((what) => { const [to, offer] = what.split("/"); return asking(own, what, `${named(to)}, for ${offer}`, apps.some((a) => a.id === to) ? (running(to) ? null : `${named(to)} isn't running`) : "That app isn't here"); })),
       by.length > 0 && h("section", {}, h("h3", {}, "Is asked by"), by.map(([a, what]) => asking(a, what, `${a.name}, for ${what.split("/")[1]}`))),
       x.addresses.length > 0 && h("section", {}, h("h3", {}, "Single addresses"), x.addresses.map((from) => {
@@ -785,7 +796,7 @@ function renderHead() {
   const sliders = glyph("sliders", `${app.name} settings`, () => (setup ? visit(id) : settle()), { "data-setup": id, "data-key": "setup", "aria-pressed": setup });
   keepFocus($("main"), () => $("bar").replaceWith(bar(art.keep("bar", app), setup
     ? [crumb(app.name, () => visit(id), { "aria-label": `Back to ${app.name}`, "data-key": "back" }), title("Settings")]
-    : [title(app.name), h("div", { class: "ui-grow" }, view.strip(app, doc, does)), folders.chooseButton(app, doc, renderChosen, settle), git.updateButton(app, shop), view.out(app, doc, does)], sliders)));
+    : [title(app.name), h("div", { class: "ui-grow" }, view.strip(app, doc, does)), menus.buttons(app), folders.chooseButton(app, doc, renderChosen, settle), git.updateButton(app, shop), view.out(app, doc, does)], sliders)));
   if (!setup) return $("problem").replaceChildren(...[waiting.notice(id, when), view.covers(app, doc) && problem(doc.notice), containers.trouble(troubles[id])].filter(Boolean));
   const head = $("head");
   keepFocus(head, () => head.replaceChildren(...[
@@ -1016,6 +1027,14 @@ await listen("backup", async ({ payload: id }) => {
   await backups.load();
   if (!waits(renderSide)) renderSide();
 });
+// An app's menus changed, or an app with menus came or went. The desktop window shows those itself.
+if (!desktop) {
+  const again = async () => { await menus.load(); renderStatus(); };
+  await listen("menus", again);
+  await listen("status", again);
+  await listen("notice", ({ payload }) => menus.notice(payload, () => visit(payload.app, payload.window)));
+  await listen("notice-over", ({ payload }) => menus.over(payload));
+}
 /** An app asks for one of its windows, and it's inside. */
 await listen("wanted", async ({ payload: [id, name] }) => {
   await view.load();
@@ -1059,6 +1078,7 @@ $("shell").folded = folded = await invoke("folded");
 memory = await invoke("memory");
 await lookForTroubles();
 await view.load();
+if (!desktop) await menus.load();
 /** What comes with an app that a command added, where nobody saw it. */
 async function offerBrought(id) {
   if (dialog() || !(await invoke("unseen", { id }))) return;
