@@ -1,13 +1,18 @@
-//! Folders on this computer that someone chose for an app. The app asks for one by its name in `app.json` and never
+//! Folders that someone chose for an app, on this computer or on another one. The app asks for one by its name in `app.json` and never
 //! learns where it is, and each call here looks up afresh what was chosen, so taking a folder away counts at once.
 //!
 //! A path is walked one name at a time, each from the folder that's open already, and no link is followed. So there's
 //! no way out of the folder, also when something in it is swapped for a link while this looks.
+//!
+//! On another computer that can't be had: SFTP knows only whole paths, and follows links in them. So there this looks at
+//! each part before and after it opens something, and again before something gets its name. Whoever can change files there
+//! at the right moment could still get between, so this keeps an app in and not someone who's on that computer.
 
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::fd::OwnedFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, fchmod, fstat, mkdirat, open, openat, renameat, statat, unlinkat};
 use rustix::io::Errno;
@@ -16,12 +21,21 @@ use serde_json::{Value, json};
 
 use crate::config::Folder;
 use crate::http::{Head, Stream, answer};
+use crate::sftp::{self, Fault, Line, Lines};
 use crate::{clock, decode, random_hex};
+
+/// Where a folder is. Its path has no links on the way.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FolderAt {
+    Here(PathBuf),
+    /// On another computer, by the name that `ssh` knows it by.
+    There { host: String, path: String },
+}
 
 /// What someone chose.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chosen {
-    pub path: PathBuf,
+    pub place: FolderAt,
     /// Whether the app may change and delete what's in it. It also has to ask for that.
     pub write: bool,
     /// Why the app can't have it after all, such as that Cell's own data is in there by now.
@@ -212,15 +226,241 @@ fn pass(mut from: impl Read, mut to: impl Write, goes_on: impl Fn() -> bool) -> 
     }
 }
 
-/// Takes away what a write left that was cut off together with Cell. One that's under way is never this old.
+/// Takes away what writes left.
 fn sweep(folder: &OwnedFd) {
-    let now = clock::now();
     for e in Dir::read_from(folder).into_iter().flatten().flatten() {
-        let ours = e.file_name().to_str().is_ok_and(|n| n.strip_prefix(PART).is_some_and(|r| r.len() == 16 && r.bytes().all(|b| b.is_ascii_hexdigit())));
-        let old = || statat(folder, e.file_name(), AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|s| { let a = about("", &s); a.kind == "file" && now - a.modified > DAY });
-        if ours && old() {
-            let _ = unlinkat(folder, e.file_name(), AtFlags::empty());
+        let Ok(name) = e.file_name().to_str() else { continue };
+        if name.starts_with(PART) && statat(folder, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|s| is_left(&about(name, &s))) {
+            let _ = unlinkat(folder, name, AtFlags::empty());
         }
+    }
+}
+
+/// A file that's open to be read.
+enum Opened {
+    Here(File),
+    There(sftp::Handle),
+}
+
+/// A chosen folder on another computer.
+struct Far {
+    line: Arc<Line>,
+    root: String,
+}
+
+/// What another computer says of something there. It has no number of its own for a file, and times only in seconds.
+fn about_far(name: &str, a: &sftp::About) -> Entry {
+    let kind = match a.mode.map(|m| m & 0o170_000) {
+        Some(0o100_000) => "file",
+        Some(0o040_000) => "folder",
+        Some(0o120_000) => "link",
+        _ => "other",
+    };
+    let (size, modified) = (a.size.unwrap_or(0), a.modified.unwrap_or(0));
+    let file = kind == "file";
+    Entry { name: name.to_owned(), kind, size: file.then_some(size), modified: i64::from(modified) * 1000, etag: file.then(|| format!("\"{size:x}-{modified:x}\"")) }
+}
+
+impl Far {
+    /// The whole path of something in here.
+    fn at(&self, names: &[&str]) -> String {
+        names.iter().fold(self.root.clone(), |at, name| at + "/" + name)
+    }
+
+    /// Looks at each folder on the way and at what's at its end, which is nothing if it isn't there. `None` means that one of
+    /// the folders isn't there. None of them may be a link.
+    fn look(&self, names: &[&str]) -> Result<Option<Option<Entry>>, String> {
+        let paths: Vec<_> = (1..=names.len()).map(|n| self.at(&names[..n])).collect();
+        let found = self.line.look(&paths).map_err(|e| e.say(&names.join("/")))?;
+        let last = names.len() - 1;
+        for (i, found) in found.iter().enumerate() {
+            let entry = found.as_ref().map(|a| about_far(names[i], a));
+            if i == last {
+                return Ok(Some(entry));
+            }
+            match entry.as_ref().map(|e| e.kind) {
+                Some("folder") => {}
+                Some("link") => return Err(link(&names[..=i].join("/"))),
+                _ => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
+    /// The same for a folder, which has to be one. An empty path is the chosen one.
+    fn is_folder(&self, names: &[&str]) -> Result<bool, String> {
+        if names.is_empty() {
+            return Ok(true);
+        }
+        match self.look(names)?.flatten().map(|e| e.kind) {
+            Some("folder") => Ok(true),
+            Some("link") => Err(link(&names.join("/"))),
+            _ => Ok(false),
+        }
+    }
+
+    /// An ordinary file, or nothing. Anything else is a mistake.
+    fn file(&self, names: &[&str]) -> Result<Option<Entry>, String> {
+        let path = names.join("/");
+        match self.look(names)?.flatten() {
+            Some(e) if e.kind == "file" => Ok(Some(e)),
+            Some(e) if e.kind == "folder" => Err(format!("{path} is a folder")),
+            Some(e) if e.kind == "link" => Err(link(&path)),
+            Some(_) => Err(format!("{path} isn't an ordinary file")),
+            None => Ok(None),
+        }
+    }
+
+    /// Whether the other computer still finds this in the folder. It follows every link for that in one go, so this also
+    /// tells when something on the way became one between two looks.
+    fn within(&self, names: &[&str]) -> Result<bool, String> {
+        match self.line.real(&self.at(names)) {
+            Ok(real) => Ok(real.strip_prefix(&*self.root).is_some_and(|r| names.is_empty() || r.starts_with('/'))),
+            Err(Fault::None) => Ok(false),
+            Err(e) => Err(e.say(&names.join("/"))),
+        }
+    }
+
+    fn list(&self, names: &[&str], sweeps: bool) -> Result<Option<Vec<Entry>>, String> {
+        let (at, what) = (self.at(names), if names.is_empty() { "the folder".to_owned() } else { names.join("/") });
+        if !self.is_folder(names)? {
+            return Ok(None);
+        }
+        let all = match self.line.list(&at) {
+            Ok(all) => all,
+            Err(Fault::None) => return Ok(None),
+            Err(e) => return Err(e.say(&what)),
+        };
+        // It may have become a link in between.
+        if !self.is_folder(names)? || !self.within(names)? {
+            return Ok(None);
+        }
+        let all: Vec<_> = all.iter().map(|(name, a)| about_far(name, a)).collect();
+        if sweeps {
+            all.iter().filter(|e| is_left(e)).for_each(|e| drop(self.line.remove(&format!("{at}/{}", e.name), false)));
+        }
+        Ok(Some(all))
+    }
+
+    fn stat(&self, names: &[&str]) -> Result<Option<Entry>, String> {
+        if names.is_empty() {
+            let it = self.line.look(std::slice::from_ref(&self.root)).map_err(|e| e.say("the folder"))?;
+            return Ok(it.first().and_then(|a| a.as_ref()).map(|a| about_far("", a)));
+        }
+        Ok(self.look(names)?.flatten())
+    }
+
+    fn open(&self, path: &str) -> Result<Option<(sftp::Handle, Entry)>, String> {
+        let names = named(path)?;
+        if self.file(&names)?.is_none() {
+            return Ok(None);
+        }
+        let file = match self.line.open_file(&self.at(&names), sftp::READ, None) {
+            Ok(file) => file,
+            Err(Fault::None) => return Ok(None),
+            Err(e) => return Err(e.say(path)),
+        };
+        // What was opened has to be what's there, with no link on the way, both before and after.
+        let (opened, there) = (about_far(names[names.len() - 1], &file.about().map_err(|e| e.say(path))?), self.file(&names)?);
+        match there {
+            Some(there) if opened.kind == "file" && there.etag == opened.etag && self.within(&names)? => Ok(Some((file, opened))),
+            Some(_) => Err(format!("{path} changed while it was opened. Try again")),
+            None => Ok(None),
+        }
+    }
+
+    fn write(&self, path: &str, body: &mut impl Read, goes_on: impl Fn() -> bool) -> Result<Value, String> {
+        let names = named(path)?;
+        let (name, folders) = names.split_last().expect("it has a name");
+        for n in 1..=folders.len() {
+            if !self.is_folder(&folders[..n])? {
+                let made = self.line.make_folder(&self.at(&folders[..n]));
+                if !self.is_folder(&folders[..n])? {
+                    let at = folders[..n].join("/");
+                    return Err(match self.look(&folders[..n])?.flatten() {
+                        Some(_) => format!("{at} is a file, so nothing can be in it"),
+                        None => made.err().unwrap_or(Fault::None).say(&at),
+                    });
+                }
+            }
+        }
+        let before = self.line.look(&[self.at(&names)]).map_err(|e| e.say(path))?.pop().flatten();
+        self.file(&names)?;
+        let part = self.at(folders) + "/" + PART + &random_hex()?[..16];
+        // What takes the place of a file that others can't read is for nobody else meanwhile either.
+        let file = self.line.open_file(&part, sftp::MAKE, before.as_ref().map(|_| 0o600)).map_err(|e| e.say(path))?;
+        let all = (|| {
+            if !self.is_folder(folders)? || !self.within(folders)? {
+                return Err(format!("{path}: its folder was taken away meanwhile"));
+            }
+            let mut to = file.writer();
+            pass(body, &mut to, &goes_on).and_then(|()| to.flush()).map_err(|e| format!("{path}: {e}"))?;
+            if let Some(mode) = before.and_then(|b| b.mode) {
+                // Who can read it, and whether it's a program, stays.
+                let _ = file.set_mode(mode & 0o777);
+            }
+            file.sync().map_err(|e| e.say(path))?;
+            let after = about_far(name, &file.about().map_err(|e| e.say(path))?);
+            drop(file);
+            // Nothing else may have taken the place meanwhile.
+            self.file(&names)?;
+            if !self.within(folders)? {
+                return Err(format!("{path}: its folder was taken away meanwhile"));
+            }
+            if !goes_on() {
+                return Err(format!("{path}: the folder was taken away"));
+            }
+            self.line.rename(&part, &self.at(&names)).map_err(|e| e.say(path))?;
+            Ok(json!(after))
+        })();
+        if all.is_err() {
+            let _ = self.line.remove(&part, false);
+        }
+        all
+    }
+
+    fn delete(&self, path: &str) -> Result<bool, String> {
+        let names = named(path)?;
+        let Some(it) = self.look(&names)?.flatten() else { return Ok(false) };
+        let (at, folder) = (self.at(&names), it.kind == "folder");
+        match self.line.remove(&at, folder) {
+            Ok(()) => Ok(true),
+            Err(Fault::None) => Ok(false),
+            Err(e) if folder => {
+                // All that SFTP says is that it didn't work.
+                let left = self.list(&names, true)?.unwrap_or_default();
+                if left.iter().any(|e| !is_left(e)) {
+                    return Err(format!("{path} has something in it. Delete that first"));
+                }
+                if left.is_empty() { Err(e.say(path)) } else { self.line.remove(&at, true).map(|()| true).map_err(|e| e.say(path)) }
+            }
+            Err(e) => Err(e.say(path)),
+        }
+    }
+}
+
+/// The names in the path of something in the folder, and not of the folder itself.
+fn named(path: &str) -> Result<Vec<&str>, String> {
+    names(path).and_then(|n| if n.is_empty() { Err("that's the folder itself. Name something in it".into()) } else { Ok(n) })
+}
+
+/// Whether this is what a write left that was cut off together with Cell. One that's under way is never this old.
+fn is_left(e: &Entry) -> bool {
+    e.kind == "file" && clock::now() - e.modified > DAY && e.name.strip_prefix(PART).is_some_and(|r| r.len() == 16 && r.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Looks for a folder on another computer. Gives back where it really is, and the home folder there.
+pub(crate) fn look_there(lines: &Lines, host: &str, path: &str) -> Result<(String, String), String> {
+    lines.retry(host);
+    let line = lines.to(host)?;
+    // A path that starts nowhere starts at home there, and that's also what people mean by ~.
+    let path = match path.trim() { "" | "~" => ".", p => p.strip_prefix("~/").unwrap_or(p) };
+    let real = line.real(path).map_err(|e| if e == Fault::None { format!("there is no {path} on {host}") } else { e.say(path) })?;
+    let it = line.look(std::slice::from_ref(&real)).map_err(|e| e.say(&real))?.pop().flatten();
+    match it.map(|a| about_far("", &a).kind) {
+        Some("folder") if real.starts_with('/') => Ok((real, line.real(".").map_err(|e| e.say("the home folder"))?)),
+        Some(_) => Err(format!("{real} isn't a folder on {host}")),
+        None => Err(format!("there is no {path} on {host}")),
     }
 }
 
@@ -231,21 +471,41 @@ pub(crate) struct Call<'a> {
     pub asks: &'a Folder,
     /// Looks up what's chosen now.
     pub chosen: &'a dyn Fn() -> Option<Chosen>,
+    pub lines: &'a Lines,
+}
+
+/// The chosen folder, ready to use.
+enum Root {
+    Here(OwnedFd),
+    There(Far),
 }
 
 impl Call<'_> {
-    fn open(&self, chosen: &Chosen) -> Result<OwnedFd, String> {
+    fn open(&self, chosen: &Chosen) -> Result<Root, String> {
         if let Some(why) = &chosen.refused {
             return Err(format!("the folder for {} can't be used: {why}", self.name));
         }
-        open(&chosen.path, INSIDE, Mode::empty()).map_err(|e| match e {
-            Errno::NOENT | Errno::NOTDIR | Errno::LOOP => format!("the folder that was chosen for {} isn't there now", self.name),
-            e => why(&format!("the folder for {}", self.name), e),
-        })
+        let gone = || format!("the folder that was chosen for {} isn't there now", self.name);
+        match &chosen.place {
+            FolderAt::Here(path) => open(path, INSIDE, Mode::empty()).map(Root::Here).map_err(|e| match e {
+                Errno::NOENT | Errno::NOTDIR | Errno::LOOP => gone(),
+                e => why(&format!("the folder for {}", self.name), e),
+            }),
+            FolderAt::There { host, path } => {
+                // An app isn't told which computer that is.
+                let line = self.lines.to(host).map_err(|_| format!("the computer with the folder for {} can't be reached now. Cell's settings of this app say why", self.name))?;
+                // A server may also say where something would be that isn't there.
+                match line.real(path).and_then(|real| Ok((real == *path, line.look(std::slice::from_ref(&real))?.pop().flatten()))) {
+                    Ok((true, Some(a))) if about_far("", &a).kind == "folder" => Ok(Root::There(Far { line, root: path.clone() })),
+                    Ok(_) | Err(Fault::None) => Err(gone()),
+                    Err(e) => Err(e.say(&format!("the folder for {}", self.name))),
+                }
+            }
+        }
     }
 
     /// The chosen folder, open, to read or to write in.
-    fn root(&self, write: bool) -> Result<(Chosen, OwnedFd), String> {
+    fn root(&self, write: bool) -> Result<(Chosen, Root), String> {
         let chosen = (self.chosen)().ok_or_else(|| format!("no folder is chosen for {}. Someone can do that in Cell, in this app's settings", self.name))?;
         if write && !self.asks.write {
             return Err(format!("the folder for {} is only to read. Writing needs \"write\": true in app.json", self.name));
@@ -264,14 +524,29 @@ impl Call<'_> {
 
     fn info(&self) -> Value {
         let Some(chosen) = (self.chosen)() else { return Value::Null };
-        // Its own name, and not where it is, which has the name of this computer's user in it.
-        let name = chosen.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // Its own name, and not where it is, which has the name of a computer's user in it.
+        let path = match &chosen.place { FolderAt::Here(path) => path, FolderAt::There { path, .. } => Path::new(path) };
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         json!({ "name": name, "write": self.asks.write && chosen.write, "available": self.open(&chosen).is_ok() })
     }
 
     fn list(&self, path: &str, limit: usize, cursor: Option<&str>) -> Result<Value, String> {
         let (chosen, root) = self.root(false)?;
-        let Some(folder) = walk(root, &names(path)?, false)? else { return Ok(Value::Null) };
+        let (names, sweeps) = (names(path)?, self.asks.write && chosen.write);
+        let wanted = |name: &str| !matches!(name, "." | "..") && !name.starts_with(PART) && cursor.is_none_or(|c| name > c);
+        let root = match root {
+            Root::Here(root) => root,
+            Root::There(far) => {
+                let Some(all) = far.list(&names, sweeps)? else { return Ok(Value::Null) };
+                let mut all: Vec<_> = all.into_iter().filter(|e| wanted(&e.name)).collect();
+                all.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+                let more = all.len() > limit;
+                all.truncate(limit);
+                let next = all.last().filter(|_| more).map(|e| e.name.clone());
+                return Ok(json!({ "entries": all, "cursor": next }));
+            }
+        };
+        let Some(folder) = walk(root, &names, false)? else { return Ok(Value::Null) };
         let mut left = false;
         let at = |e| why(if path.is_empty() { "the folder" } else { path }, e);
         let mut all = Vec::new();
@@ -280,11 +555,11 @@ impl Call<'_> {
             // One that isn't text can't be asked for either.
             let Ok(name) = e.file_name().to_str() else { continue };
             left |= name.starts_with(PART);
-            if !matches!(name, "." | "..") && !name.starts_with(PART) && cursor.is_none_or(|c| name > c) {
+            if wanted(name) {
                 all.push(name.to_owned());
             }
         }
-        if left && self.asks.write && chosen.write {
+        if left && sweeps {
             sweep(&folder);
         }
         all.sort_unstable();
@@ -296,7 +571,10 @@ impl Call<'_> {
     }
 
     fn stat(&self, path: &str) -> Result<Value, String> {
-        let (_, root) = self.root(false)?;
+        let root = match self.root(false)?.1 {
+            Root::Here(root) => root,
+            Root::There(far) => return Ok(json!(far.stat(&names(path)?)?)),
+        };
         if path.is_empty() {
             return Ok(json!(about("", &fstat(&root).map_err(|e| why("the folder", e))?)));
         }
@@ -306,7 +584,11 @@ impl Call<'_> {
 
     fn read(&self, path: &str, range: Option<&str>, mut to: &Stream) -> Result<io::Result<()>, String> {
         let (chosen, root) = self.root(false)?;
-        let Some((mut file, about)) = Spot::find(root, path, false)?.map(|s| s.open()).transpose()?.flatten() else {
+        let found = match root {
+            Root::Here(root) => Spot::find(root, path, false)?.map(|s| s.open()).transpose()?.flatten().map(|(file, about)| (Opened::Here(file), about)),
+            Root::There(far) => far.open(path)?.map(|(file, about)| (Opened::There(file), about)),
+        };
+        let Some((file, about)) = found else {
             return Ok(answer(to, 404, &[], b"there is no such file"));
         };
         let size = about.size.unwrap_or(0);
@@ -320,14 +602,23 @@ impl Call<'_> {
         }
         head += &format!("ETag: {}\r\nConnection: close\r\n\r\n", about.etag.unwrap_or_default());
         Ok((|| {
-            file.seek(SeekFrom::Start(from))?;
             to.write_all(head.as_bytes())?;
-            pass(file.take(length), to, || self.still(&chosen))
+            match file {
+                Opened::Here(mut file) => {
+                    file.seek(SeekFrom::Start(from))?;
+                    pass(file.take(length), to, || self.still(&chosen))
+                }
+                Opened::There(file) => pass(file.reader(from, length), to, || self.still(&chosen)),
+            }
         })())
     }
 
     fn write(&self, path: &str, body: &mut impl Read) -> Result<Value, String> {
         let (chosen, root) = self.root(true)?;
+        let root = match root {
+            Root::Here(root) => root,
+            Root::There(far) => return far.write(path, body, || self.still(&chosen)),
+        };
         let spot = Spot::find(root, path, true)?.ok_or_else(|| format!("{path}: its folder was taken away meanwhile"))?;
         let before = spot.file()?;
         let mut part = Part { spot: &spot, name: format!("{PART}{}", &random_hex()?[..16]), done: false };
@@ -355,7 +646,10 @@ impl Call<'_> {
 
     /// Takes away a file, a link, or a folder with nothing in it. Says whether there was one.
     fn delete(&self, path: &str) -> Result<Value, String> {
-        let (_, root) = self.root(true)?;
+        let root = match self.root(true)?.1 {
+            Root::Here(root) => root,
+            Root::There(far) => return far.delete(path).map(Value::from),
+        };
         let Some(spot) = Spot::find(root, path, false)? else { return Ok(false.into()) };
         let Some(s) = spot.look()? else { return Ok(false.into()) };
         let how = if FileType::from_raw_mode(s.st_mode) == FileType::Directory { AtFlags::REMOVEDIR } else { AtFlags::empty() };
@@ -440,12 +734,12 @@ mod tests {
     }
 
     fn with<T>(root: &Path, write: (bool, bool), f: impl FnOnce(&Call) -> T) -> T {
-        let chosen = Chosen { path: root.to_owned(), write: write.1, refused: None };
-        f(&Call { name: "files", asks: &Folder { about: "x".into(), write: write.0 }, chosen: &|| Some(chosen.clone()) })
+        let chosen = Chosen { place: FolderAt::Here(root.to_owned()), write: write.1, refused: None };
+        f(&Call { name: "files", asks: &Folder { about: "x".into(), write: write.0 }, chosen: &|| Some(chosen.clone()), lines: &Lines::default() })
     }
 
     fn text(call: &Call, path: &str) -> Result<Option<String>, String> {
-        let (_, root) = call.root(false)?;
+        let Root::Here(root) = call.root(false)?.1 else { unreachable!() };
         Ok(Spot::find(root, path, false)?.map(|s| s.open()).transpose()?.flatten().map(|(f, _)| io::read_to_string(f).unwrap()))
     }
 

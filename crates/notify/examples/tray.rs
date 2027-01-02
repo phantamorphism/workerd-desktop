@@ -83,6 +83,10 @@ fn main() {
         icons.retain(|(name, path)| {
             let item = bus.with_proxy(name.clone(), path.clone(), SOON);
             let Ok(menu) = item.get::<dbus::Path>(ITEM, "Menu") else { return false };
+            // One that was taken away stays known, and isn't to be seen.
+            if item.get::<String>(ITEM, "Status").is_ok_and(|s| s == "Passive") {
+                return true;
+            }
             let title: String = item.get(ITEM, "XAyatanaLabel").unwrap_or_default();
             let icon: String = item.get(ITEM, "IconName").unwrap_or_default();
             let at = bus.with_proxy(name.clone(), menu.to_string(), SOON);

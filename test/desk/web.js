@@ -24,11 +24,14 @@ export default {
         const said = await env[binding][call](...await req.json());
         return Response.json(JSON.parse(JSON.stringify(said ?? null)));
       }
-      return new Response("<!doctype html><title>Desk</title><h1>Desk</h1>", { headers: { "content-type": "text/html" } });
+      if (binding === "list.csv") return new Response("a,b\n1,2\n", { headers: { "content-type": "text/csv", "content-disposition": "attachment" } });
+      return new Response(`<!doctype html><title>Desk</title><h1>Desk</h1><p><a id="get" href="/list.csv" download="List.csv" style="display:block;background:#36c;color:#fff;padding:60px;font-size:30px">Download</a>`, { headers: { "content-type": "text/html" } });
     } catch (e) { return Response.json({ threw: e.message }); }
   },
   async pressed(press, env, ctx) {
     await heard(env).add({ ...press, waits: typeof ctx?.waitUntil });
+    // What an app with an icon would do: the tick goes where it was chosen.
+    if (press.id === "pin") await env.MENUS.setMenu([{ label: "Note", items: [{ id: "pin", label: "Pinned now", checked: true }] }]);
     if (press.id === "deep") throw new Error("too deep");
   },
 };

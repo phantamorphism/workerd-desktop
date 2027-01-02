@@ -101,7 +101,7 @@ impl Events {
     }
 
     /// Asks the desktop window for something, and waits for its answer: this long, or for as long as the window is there.
-    /// Nothing without one. `what` gets a number in front, to answer with.
+    /// Nothing without one, or when it closes meanwhile. `what` gets a number in front, to answer with.
     pub fn of_window(&self, event: &str, mut what: Vec<Value>, patience: Option<Duration>) -> Answer<Option<Value>> {
         let (tx, rx) = mpsc::channel();
         let (n, window) = {
@@ -119,7 +119,7 @@ impl Events {
             match rx.recv_timeout(Duration::from_secs(1).min(patience.unwrap_or(Duration::MAX))) {
                 Ok(answer) => break answer.map(Some),
                 Err(_) if patience.is_some_and(|p| since.elapsed() >= p) => break Err("the window didn't answer".into()),
-                Err(_) if !self.0.lock().unwrap().watchers.iter().any(|w| w.id == window) => break Err("the window closed".into()),
+                Err(_) if !self.0.lock().unwrap().watchers.iter().any(|w| w.id == window) => break Ok(None),
                 Err(_) => {}
             }
         };

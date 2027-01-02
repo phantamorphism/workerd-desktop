@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 
@@ -42,6 +43,8 @@ pub struct Bar {
     windows: Arc<Windows>,
     presses: Box<dyn Presses>,
     shown: Mutex<Shown>,
+    /// How many icons there were.
+    icons: AtomicU64,
 }
 
 /// An app's id has no `/`, and what's behind the second one is the item's own.
@@ -132,7 +135,7 @@ fn menu_of(handle: &AppHandle, id: &str, menus: &[cell_host::native::Menu]) -> t
 
 impl Bar {
     pub fn new(handle: &AppHandle, windows: &Arc<Windows>, presses: impl Presses) -> Arc<Self> {
-        let bar = Arc::new(Self { handle: handle.clone(), windows: windows.clone(), presses: Box::new(presses), shown: Mutex::default() });
+        let bar = Arc::new(Self { handle: handle.clone(), windows: windows.clone(), presses: Box::new(presses), shown: Mutex::default(), icons: AtomicU64::new(0) });
         let weak = Arc::downgrade(&bar);
         handle.on_menu_event(move |_, event| {
             let Some(bar) = weak.upgrade() else { return };
@@ -272,7 +275,8 @@ impl Bar {
         if !has_tray() {
             return Err("libayatana-appindicator3 isn't here, which shows icons in a tray".into());
         }
-        let new = TrayIconBuilder::with_id(format!("cell/{id}"));
+        // It names a file on Linux. An icon that's gone keeps its name there, so a new one gets another.
+        let new = TrayIconBuilder::with_id(format!("cell-{id}-{}", self.icons.fetch_add(1, Ordering::Relaxed)));
         let mut new = if shape { new.icon_templated(picture) } else { new.icon(picture) }.tooltip(name).menu(&menu).show_menu_on_left_click(true);
         if let Some(title) = &tray.title {
             new = new.title(title);

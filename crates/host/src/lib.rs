@@ -28,6 +28,7 @@ pub mod programs;
 mod reach;
 pub mod secrets;
 mod service;
+mod sftp;
 pub mod sites;
 mod supervisor;
 mod swap;
@@ -61,7 +62,7 @@ pub use clock::{Ran, Shown as Schedule};
 pub use config::App;
 use engine::Engine;
 pub use engine::{Box as ContainerShown, Built, Image as ImageShown, Kept, Shown as Containers};
-pub use folders::Chosen;
+pub use folders::{Chosen, FolderAt};
 pub use native::Press;
 use jobs::Jobs;
 pub use jobs::{Run as JobRun, Shown as JobShown, State as JobState};
@@ -271,6 +272,8 @@ struct Inner {
     folders: OnceLock<Box<FolderHandler>>,
     native: OnceLock<Box<dyn native::Native>>,
     desk: native::Desk,
+    /// To other computers that have such folders.
+    lines: sftp::Lines,
     clock: Clock,
     jobs: Arc<Jobs>,
     engine: Arc<Engine>,
@@ -1261,7 +1264,7 @@ impl calls::Calls for Inner {
         let app = self.caller(pid);
         let name = head.target.split('/').nth(2).unwrap_or("");
         match app.as_ref().and_then(|app| Some((&app.id, app.folders.get(name)?))) {
-            Some((id, asks)) => folders::Call { name, asks, chosen: &|| self.folders.get().and_then(|f| f(id, name)) }.answer(head, from),
+            Some((id, asks)) => folders::Call { name, asks, chosen: &|| self.folders.get().and_then(|f| f(id, name)), lines: &self.lines }.answer(head, from),
             None => http::answer(*from.get_ref(), 403, &[], b"this process isn't a running app"),
         }
     }
@@ -1322,9 +1325,9 @@ impl calls::Calls for Inner {
         if head.method == "PUT" && !file.write {
             return http::answer(to, 400, &[], format!("{} was opened to read. To write there, ask where to save with save()", file.name).as_bytes());
         }
-        let chosen = Chosen { path: file.folder.clone(), write: file.write, refused: None };
+        let chosen = Chosen { place: FolderAt::Here(file.folder.clone()), write: file.write, refused: None };
         let asks = config::Folder { about: String::new(), write: file.write };
-        folders::Call { name: &file.name, asks: &asks, chosen: &|| Some(chosen.clone()) }.answer_one(&file.name, head, from)
+        folders::Call { name: &file.name, asks: &asks, chosen: &|| Some(chosen.clone()), lines: &self.lines }.answer_one(&file.name, head, from)
     }
 
     fn window(&self, pid: u32, call: WindowCall) -> Result<Value, String> {
@@ -1376,6 +1379,7 @@ impl Host {
             folders: OnceLock::new(),
             native: OnceLock::new(),
             desk: native::Desk::default(),
+            lines: sftp::Lines::default(),
             clock: Clock::default(),
             jobs: Jobs::new(
                 move |app, queue, what| tells.upgrade().ok_or_else(gone)?.send(app, queue, &what),
@@ -1440,6 +1444,16 @@ impl Host {
     /// worker hears of it. An error says that it's no longer there to press.
     pub fn press(&self, id: &str, press: Press) -> Result<(), String> {
         self.inner.press(id, press)
+    }
+
+    /// Looks for a folder on another computer, over SSH. Gives back where it really is, and the home folder there.
+    pub fn look_there(&self, host: &str, path: &str) -> Result<(String, String), String> {
+        folders::look_there(&self.inner.lines, host, path)
+    }
+
+    /// Ends the lines to all computers but these.
+    pub fn keep_lines(&self, hosts: &[String]) {
+        self.inner.lines.keep(hosts);
     }
 
     /// The app as it was when it last started.
@@ -1707,6 +1721,7 @@ impl Host {
         drop(self.inner.orders.lock().unwrap().take());
         let _ = self.supervisor.lock().unwrap().wait();
         self.inner.engine.close();
+        self.inner.lines.keep(&[]);
     }
 }
 
