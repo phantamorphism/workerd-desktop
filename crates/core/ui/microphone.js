@@ -39,4 +39,4 @@ export const draw = (app, set) => h("section", { id: "microphone" }, h("h3", {},
   oneOf("Microphone", [["ask", "Ask me"], ["yes", "Allow"], ["no", "Don't allow"]], app.microphone == null ? "ask" : app.microphone ? "yes" : "no", (to) => set(to === "ask" ? null : to === "yes")),
   h("p", { class: "hint" }, desktop
     ? "For its own pages alone, and never the camera. If you change this, they load again. On a Mac, macOS also asks once, for all of Cell."
-    : "For its own pages alone, and never the camera. If you change this, they load again. Here in a browser Cell can't tell that an app wants to listen, so until you allow it here it can't. Your browser then asks too."));
+    : "For its own pages alone, and never the camera. If you change this, they load again. In a browser Cell can't ask you, so an app gets it only once you choose Allow here. Your browser then asks too."));

@@ -44,7 +44,7 @@ try {
   await show("Voice");
   await is("Voice", "nobody allowed it, so it gets nothing, whatever it says itself", no, await p.inside(() => listen()));
   await choose("yes");
-  check("the settings say that Cell can't ask here", await p.sees("Here in a browser Cell can't tell"));
+  check("the settings say that Cell can't ask here", await p.sees("In a browser Cell can't ask you"));
   await p.picture("microphone-page");
   await p.click("Back to Voice");
   await p.until("Voice", () => p.inside(() => p.sees("Voice", 300)).catch(() => false));
