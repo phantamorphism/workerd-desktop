@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use cell_host::KEPT;
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -84,11 +85,15 @@ impl Client {
         let mut env = hello.hand_on();
         let apps = running.up()?;
         crate::patience::during(&running, false, false, || running.quit(data, false))?;
-        Self::start(data, program, &env, &apps).map_err(|problem| {
+        let started = Self::start_after(data, program, &env, &apps).map(|(core, said)| {
+            said.inspect(|said| eprintln!("{said}"));
+            core
+        });
+        started.map_err(|problem| {
             // The old one is still there only when the new one is somewhere else.
             let Some(old) = hello.program.filter(|p| build_of(p).is_ok_and(|build| build == hello.build)) else { return problem };
             env.extend([("CELL_WORKERD", hello.workerd.to_string_lossy().into_owned()), ("CELL_ESBUILD", hello.esbuild.to_string_lossy().into_owned())]);
-            match Self::start(data, &old, &env, &apps) {
+            match Self::start_after(data, &old, &env, &apps) {
                 Ok(_) => format!("{problem} The one before runs again."),
                 Err(_) => problem,
             }
@@ -98,11 +103,15 @@ impl Client {
     /// Ends it, and waits until it has let go of its data. Until then no other core can start with that.
     /// With `now` it waits for no app that's in the middle of something.
     pub fn quit(&self, data: &Path, now: bool) -> Answer<()> {
-        self.ask::<Value>("quit", json!({ "now": now }))?;
+        let said = self.ask::<Value>("quit", json!({ "now": now }));
+        if said.as_ref().is_err_and(|e| e == KEPT) {
+            return said.map(drop);
+        }
+        // Any other error is from one that ended before it could answer, or that doesn't end at all.
         let end = Instant::now() + Duration::from_secs(60);
         while is_held(data) {
             if Instant::now() > end {
-                return Err("Cell didn't stop".into());
+                return Err(said.err().unwrap_or_else(|| "Cell didn't stop".into()));
             }
             thread::sleep(Duration::from_millis(50));
         }
@@ -118,6 +127,23 @@ impl Client {
         }
         let up = |status: &Value| matches!(status["state"].as_str(), Some("running" | "starting")) || status["again"].is_i64();
         Ok(self.ask::<Vec<Listed>>("apps", json!({}))?.into_iter().filter(|app| up(&app.status)).map(|app| app.dir).collect())
+    }
+
+    /// Starts one in place of another, as `start` does. Its address for a browser can be someone else's by now, and then it
+    /// starts without one. That's better than none at all. Gives back what there is to say about it, too.
+    pub(crate) fn start_after(data: &Path, program: &Path, env: &HashMap<&str, String>, apps: &[PathBuf]) -> Answer<(Self, Option<String>)> {
+        let why = match Self::start(data, program, env, apps) {
+            Ok(core) => return Ok((core, None)),
+            Err(e) => e,
+        };
+        if !env.contains_key("CELL_PORT") {
+            return Err(why);
+        }
+        // Empty, and not left out, since this process may have been started with them itself.
+        let mut less = env.clone();
+        less.extend(["CELL_PORT", "CELL_LISTEN"].map(|name| (name, String::new())));
+        // The first error says more about one that can't start either way.
+        Self::start(data, program, &less, apps).map(|core| (core, Some("It couldn't keep its address for a browser. Open in a browser gives it a new one.".into()))).map_err(|_| why)
     }
 
     pub(crate) fn start(data: &Path, program: &Path, env: &HashMap<&str, String>, apps: &[PathBuf]) -> Answer<Self> {

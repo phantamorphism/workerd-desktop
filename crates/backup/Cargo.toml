@@ -10,6 +10,6 @@ libc.workspace = true
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.11.3"
-ureq = { version = "3.6.1", default-features = false, features = ["rustls", "platform-verifier"] }
+sha2.workspace = true
+ureq.workspace = true
 zstd = "0.14.6"

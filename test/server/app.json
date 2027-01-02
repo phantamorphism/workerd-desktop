@@ -1,0 +1,15 @@
+{
+  "id": "dev.example.server",
+  "name": "Server",
+  "compatibilityDate": "2026-12-01",
+  "workers": {
+    "web": { "main": "web.js", "bindings": { "SERVER": { "service": "it" }, "KEY": { "key": "it" } }, "network": "none" }
+  },
+  "services": {
+    "it": {
+      "command": ["node", "{app}/server.mjs", "{socket}", "{data}/files/"],
+      "env": { "SERVER_KEY": "{key}", "SERVER_HOME": "{data}" }
+    }
+  },
+  "access": "local"
+}

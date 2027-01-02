@@ -3,6 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
+import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { app, ask, clone, count, data, env, git, hold, home, push, ruined, until } from "./clone.mjs";
 import { check, corePid, coreTree, finish, gone, temp } from "./lib.mjs";
@@ -119,8 +120,13 @@ try {
   check("and it can begin something else", await say("/begin?desk=two"));
   await ask("update");
   await waits();
+  // Meanwhile someone else takes Cell's port for a browser, as soon as it's free.
+  const taken = createServer(), port = +new URL((await ask("hello")).address).port;
+  taken.on("error", () => setTimeout(() => taken.listen(port, "127.0.0.1"), 2)).listen(port, "127.0.0.1");
   await say("/end"); await say("/end?desk=two");
   u = await over(was);
+  check("with its port taken, Cell runs without one and says so", taken.listening && (await ask("hello")).address === null && /address for a browser/.test(u.last.note), u.last.note);
+  taken.close();
   check("once it's done, the update goes on", u.commit === fourth.tagged.slice(0, 7) && u.last.done && head() === fourth.main && (await count()) === 7, JSON.stringify(u.last));
 
   // Tags of all sorts.
@@ -146,7 +152,11 @@ try {
   const apart = await new Promise((done) => request({ socketPath: socket, path: "/api/updates", method: "POST", headers: { host: "cell" } }, (r) => { let s = ""; r.on("data", (d) => (s += d)).on("end", () => done(JSON.parse(s))); }).end());
   check("one with data of its own doesn't look", apart.repo === null && apart.checked === null && apart.offer === null);
   spawnSync(join(clone, "target/debug/cell-core"), ["stop"], { env: other });
-} catch (e) { check("the test ran to its end", false, e.stack); }
+} catch (e) {
+  // What the switch and the core said last, since this folder goes.
+  const said = (name) => { try { return `${name}: ${readFileSync(join(data, name), "utf8").slice(-1500)}`; } catch { return ""; } };
+  check("the test ran to its end", false, [e.stack, said("update.log"), said("core.log")].join("\n"));
+}
 spawnSync(join(clone, "target/debug/cell-core"), ["stop"], { env });
 check("nothing is left running", !spawnSync("pgrep", ["-f", `${clone}|${home}`]).stdout.length);
 finish();

@@ -86,8 +86,8 @@ export function cell(name, more) {
 }
 
 /** What test/bucket says about its buckets, and whether that's what R2 does. */
-export async function buckets(origin) {
-  const r = await fetch(`${origin}/ask`), said = await r.text();
+export async function buckets(origin, long = 1024) {
+  const r = await fetch(`${origin}/ask?long=${long}`), said = await r.text();
   const got = r.ok ? JSON.parse(said) : { failed: said }, right = JSON.parse(readFileSync("test/bucket/expected.json"));
   return Object.keys({ ...right, ...got }).filter((k) => !isDeepStrictEqual(got[k], right[k])).map((k) => `${k} is ${JSON.stringify(got[k])}`);
 }

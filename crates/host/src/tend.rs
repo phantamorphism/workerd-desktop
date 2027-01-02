@@ -111,7 +111,7 @@ impl<'a> Errand<'a> {
                         out.push_str(&text);
                     }
                     // A program that counts up on one line starts it over each time.
-                    let line = scrub(text.trim_end().rsplit('\r').next().unwrap_or_default());
+                    let line = scrub(&uncolored(text.trim_end().rsplit('\r').next().unwrap_or_default()));
                     if !line.is_empty() {
                         if last.len() == LAST {
                             last.remove(0);
@@ -145,6 +145,13 @@ impl<'a> Errand<'a> {
         }
         Ok(Done { ok: status.success() && !late, out, last })
     }
+}
+
+/// Takes out what only a terminal understands, such as colours. Some programs print that anywhere.
+fn uncolored(line: &str) -> String {
+    let mut parts = line.split("\u{1b}[");
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |all, part| all + part.trim_start_matches(|c: char| c.is_ascii_digit() || ";?".contains(c)).get(1..).unwrap_or_default())
 }
 
 /// Takes what could be a password or a token out of any address in a line. Someone's Git settings can put one there.
@@ -243,6 +250,13 @@ fn end_strays() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colours_are_taken_out() {
+        assert_eq!(uncolored("\u{1b}[34m==>\u{1b}[0m \u{1b}[1;32mPouring\u{1b}[39m it"), "==> Pouring it");
+        assert_eq!(uncolored("plain [34m"), "plain [34m");
+        assert_eq!(uncolored("\u{1b}[34"), "");
+    }
 
     #[test]
     fn no_password_is_passed_on() {

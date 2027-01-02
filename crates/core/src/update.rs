@@ -574,12 +574,13 @@ pub fn switch(data: &Path, new: &Path) -> Answer<()> {
     let storage = settings["storage"].as_str().map(PathBuf::from).filter(|_| workerd_in(&old) != workerd_in(new));
     let copy = Copy::of(data, storage);
     let tried = copy.as_ref().map_err(Clone::clone).and_then(|_| {
-        let core = Client::start(data, &new.join("cell-core"), &env, &apps)?;
-        came_up(&core, apps.len())
+        let (core, said) = Client::start_after(data, &new.join("cell-core"), &env, &apps)?;
+        came_up(&core, apps.len()).map(|()| said)
     });
     let mut outcome = Outcome { done: tried.is_ok(), from: short(&was.commit), to: short(&will.commit), note: None };
     let now = match tried {
-        Ok(()) => {
+        Ok(said) => {
+            outcome.note = said;
             if let Ok(copy) = &copy {
                 copy.forget();
             }
@@ -599,8 +600,8 @@ pub fn switch(data: &Path, new: &Path) -> Answer<()> {
             if let Some(Err(e)) = copy.ok().map(|copy| copy.put_back()) {
                 note = format!("{note}. The data wasn't put back: {e}");
             }
-            Client::start(data, &old.join("cell-core"), &env, &apps)?;
-            outcome.note = Some(note);
+            let (_, said) = Client::start_after(data, &old.join("cell-core"), &env, &apps)?;
+            outcome.note = Some([note].into_iter().chain(said).collect::<Vec<_>>().join(". "));
             &old
         }
     };

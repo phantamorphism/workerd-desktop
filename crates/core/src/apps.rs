@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use crate::clones::Origin;
 use crate::needs::Waits;
 use crate::display::Display;
+use crate::programs::{Needed, needs};
 use crate::{Answer, replace};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,6 +218,10 @@ pub struct Listed {
     waits: Option<String>,
     /// Whether its maker says that the newer one may ask something of whoever updates.
     large: bool,
+    /// The programs that it can't start without and that aren't here.
+    needs: Vec<Needed>,
+    /// What commands installed for it, by program. That stays when it goes.
+    installed: BTreeMap<String, String>,
 }
 
 impl Listed {
@@ -229,7 +234,9 @@ impl Listed {
         let (at, newer) = entry.git.as_ref().map_or((None, None), |g| (Some(g.at.label()), g.newer.as_ref().map(crate::git::At::label)));
         let large = entry.git.as_ref().is_some_and(|g| g.newer.as_ref().and_then(crate::git::At::version).zip(g.at.version()).is_some_and(|(to, from)| to.is_large(&from)));
         let waits = entry.git.as_ref().and_then(|g| g.waits.as_ref()).filter(|w| w.still()).map(Waits::say);
-        Self { status, at, newer, waits, large, links: app.map(Links::of).unwrap_or_default(), entry }
+        // What an app says nothing about may not be needed at once.
+        let needs = app.as_ref().map(|a| needs(a, &entry.dir).into_iter().filter(|n| n.sure).collect()).unwrap_or_default();
+        Self { status, at, newer, waits, large, needs, installed: cell_host::programs::installed(&entry.id), links: app.map(Links::of).unwrap_or_default(), entry }
     }
 }
 
@@ -252,6 +259,8 @@ pub struct Found {
     /// Other sites whose frames its windows can show.
     frames: Vec<String>,
     services: Vec<String>,
+    /// The programs that it needs and that aren't on this computer yet.
+    pub needs: Vec<Needed>,
     /// Its own containers, each with what it gets, in words.
     beside: Vec<String>,
     /// Whether it can run code that isn't in its folder.
@@ -315,7 +324,6 @@ pub fn look(dir: &Path) -> Answer<Found> {
 fn found(dir: PathBuf, app: App) -> Found {
     let has = |n| app.workers.values().any(|w| w.network == n);
     Found {
-        dir,
         brings: Vec::new(),
         brings_broken: Vec::new(),
         description: app.description.clone(),
@@ -326,13 +334,15 @@ fn found(dir: PathBuf, app: App) -> Found {
         network: if has(Network::All) { Network::All } else if has(Network::Public) { Network::Public } else { Network::None },
         public: app.public.clone(),
         frames: app.frames.clone(),
-        services: app.programs().into_iter().map(|c| plain(&c.join(" "))).collect(),
+        services: app.commands().into_iter().map(|c| plain(&c.join(" "))).collect(),
+        needs: needs(&app, &dir),
         beside: app.standing().into_iter().map(|(name, s)| plain(&gets(name, s))).collect(),
         loads: app.loads_code(),
         fuse: app.containers().iter().any(|(_, _, c)| c.fuse),
         open: app.access == Access::Local,
         secrets: app.secrets(),
         links: Links::of(app),
+        dir,
     }
 }
 
