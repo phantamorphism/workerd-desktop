@@ -24,6 +24,7 @@ mod jobs;
 pub mod keeper;
 pub mod package;
 pub mod programs;
+mod reach;
 pub mod secrets;
 mod service;
 pub mod sites;
@@ -33,7 +34,7 @@ pub mod tend;
 pub mod versions;
 mod waits;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -217,6 +218,10 @@ pub struct Start {
     /// Whether it counts as started only once its first window's page has an answer that isn't an error. Until then
     /// no schedule of it runs. For a new version, which may have to give way to the old one.
     pub proves: bool,
+    /// What it may not ask of other apps, although it has a binding to it, as in that binding.
+    pub silent: BTreeSet<String>,
+    /// Addresses in the house that it uses in place of those in its bindings.
+    pub moved: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -741,6 +746,24 @@ impl Inner {
         route
     }
 
+    fn ask_app(&self, app: &App, to: &str, what: &str, path: &str) -> Route {
+        if !app.asks().contains(&(to, what)) {
+            return Route::Refuse(403, format!("{} has no binding to {to}/{what}", app.id));
+        }
+        if self.apps().get(&app.id).and_then(|a| a.from.as_ref()).is_some_and(|f| f.silent.contains(&format!("{to}/{what}"))) {
+            return Route::Refuse(403, format!("someone switched off in Cell that {} asks {to} for {what}", app.id));
+        }
+        // It may be starting with the manager.
+        self.wait(to, START, |s| *s != Status::Starting);
+        let Some(by) = self.way_to(to).and_then(|_| self.apps().get(to)?.app.clone()) else {
+            return Route::Refuse(503, format!("{to} isn't running"));
+        };
+        match by.offers.get(what).filter(|o| o.is_shared()) {
+            Some(offer) => self.pass_on(to, offer.worker(), path, &app.id),
+            None => Route::Refuse(403, format!("{to} doesn't offer {what} to other apps")),
+        }
+    }
+
     /// Waits until an app's status is one of these, and gives it back.
     fn wait(&self, id: &str, limit: Duration, done: impl Fn(&Status) -> bool) -> Option<Status> {
         let end = Instant::now() + limit;
@@ -816,6 +839,10 @@ impl Inner {
     fn run(&self, from: &Start, after: Option<u64>) -> Result<String, String> {
         let dir = from.dir.canonicalize().map_err(|e| format!("{}: {e}", from.dir.display()))?;
         let mut app = App::load(&dir)?;
+        // A published app's config is made already.
+        if from.programs.is_none() {
+            app.move_addresses(&from.moved);
+        }
         let id = app.id.clone();
         {
             let mut apps = self.apps();
@@ -898,7 +925,12 @@ impl Inner {
             });
         }
         // A secret that only a container needs stays away from the workers.
-        let mut vars: BTreeMap<_, _> = vars.into_iter().filter(|(name, _)| asked.contains(name)).map(|(name, value)| (build::secret_variable(&name), value)).collect();
+        let given = std::mem::take(&mut vars).into_iter().filter(|(name, _)| asked.contains(name));
+        for (name, value) in given {
+            // Another one at each start, so that nobody can write it into what the app sends.
+            vars.insert(build::stand_in_variable(&name), format!("key_{name}_{}", &random_hex()?[..16]));
+            vars.insert(build::secret_variable(&name), value);
+        }
         vars.insert("HOST_TOKEN".into(), token.clone());
         self.apps().get_mut(&app.id).unwrap().token = token;
         let port = choose_port(&state, app.port)?;
@@ -933,7 +965,7 @@ impl Inner {
             has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
             has_buckets: !app.buckets().is_empty(),
             has_queues: app.has_queues(),
-            experimental: !assets.is_empty() || !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.loads_code() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
+            experimental: app.kept().iter().any(|(_, k)| !k.seen) || !assets.is_empty() || !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.loads_code() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
             assets,
             containers: gate.map(|g| g.session),
             env: vars,
@@ -1050,9 +1082,19 @@ impl calls::Calls for Inner {
                     return Route::Refuse(503, format!("{} isn't running", extends.app));
                 };
                 match to.offers.get(name) {
-                    Some(worker) => self.pass_on(&extends.app, worker, path, &app.id),
+                    Some(offer) => self.pass_on(&extends.app, offer.worker(), path, &app.id),
                     None => Route::Refuse(403, format!("{} doesn't offer {name}", extends.app)),
                 }
+            }
+            // An app asks another only what it has a binding to, and only what that one offers to every app.
+            ("app", Some(rest)) => {
+                let (what, path) = rest.split_once('/').unwrap_or((rest, ""));
+                let (to, what) = (name, what.split('?').next().unwrap_or(what));
+                let route = self.ask_app(&app, to, what, path);
+                if let Route::Refuse(_, why) = &route {
+                    self.log(&app.id, "host", why.clone());
+                }
+                route
             }
             // An app reaches only what it has a binding to, by the name in that binding.
             ("added", Some(rest)) => {
@@ -1108,7 +1150,14 @@ impl calls::Calls for Inner {
                 let args = serde_json::from_str(&asked("args").unwrap_or_default()).unwrap_or_default();
                 say(jobs.create(id, job, asked("id"), args, &params).map(Value::from))
             }
-            ("PUT", [job, run, "files", name]) => done(jobs.put(id, job, run, name, head.stream(from))),
+            ("PUT", [job, run, "files", name]) => match head.whole(head.stream(from)) {
+                Ok(mut body) => {
+                    done(jobs.put(id, job, run, name, &mut body))?;
+                    // Closing with some of it unread would cut off the answer.
+                    std::io::copy(&mut body, &mut std::io::sink()).map(drop)
+                }
+                Err(e) => say(Err(e)),
+            },
             ("GET", [job, run, "files", name]) => match jobs.open(id, job, run, name) {
                 Ok(Some(file)) => http::send_file(to, file),
                 Ok(None) => http::answer(to, 404, &[], b"there is no such file"),
@@ -1295,6 +1344,13 @@ impl Host {
     }
 
     /// Stops an app and waits for it. The other apps go on as they were.
+    /// Switches off, or on again, what an app may ask of other apps. It counts at once.
+    pub fn silence(&self, id: &str, silent: BTreeSet<String>) {
+        if let Some(from) = self.inner.apps().get_mut(id).and_then(|a| a.from.as_mut()) {
+            from.silent = silent;
+        }
+    }
+
     pub fn stop(&self, id: &str) {
         self.inner.stop(id);
     }

@@ -41,7 +41,7 @@ try {
 
   // An app, from its card.
   await p.click("Install Notes");
-  check("installing says what an app can reach first", await p.sees("Install Notes?") && await p.sees("notes-vault. A native program can do anything") && await p.sees("Secrets: AUTHOR"));
+  check("installing says what an app can reach first", await p.sees("Install Notes?") && await p.sees("notes-vault. A native program can do anything") && await p.sees("AUTHOR: its code can read it"));
   shot("market-ask");
   await p.click("Cancel");
   check("saying no leaves it out", (await listed()).length === 0);

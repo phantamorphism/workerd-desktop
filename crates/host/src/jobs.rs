@@ -547,7 +547,11 @@ impl Jobs {
             fs::create_dir_all(path.parent().expect("in a folder"))?;
             io::copy(&mut from, &mut File::create(&path)?).map(drop)
         };
-        write().map_err(|e| format!("{name}: {e}"))
+        write().map_err(|e| {
+            // Half of a file is worse than none.
+            let _ = fs::remove_file(&path);
+            format!("{name}: {e}")
+        })
     }
 }
 

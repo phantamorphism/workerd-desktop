@@ -48,7 +48,7 @@ try {
   await p.click("Cancel");
 
   await look(p, chat);
-  check("an app says what it can reach first", await p.sees("Add Chat?") && /Network\s+None/.test(await p.text()));
+  check("an app says what it can reach first", await p.sees("Add Chat?") && /Sites\s+None\. That holds for its workers, and its pages can load from any site/.test(await p.text()));
   shot("add");
   await p.click("Add and start");
   check("then it runs", await p.sees("1 running"));
@@ -120,7 +120,7 @@ try {
   await p.click(`css:.choose[data-key='${kind}']`);
   check("each kind of binding says what it is", await p.run(() => {
     const all = [...document.querySelectorAll(".choices:popover-open [data-value]")];
-    return all.length === 16 && all.every((o) => o.querySelector("small").textContent.length > 20);
+    return all.length === 18 && all.every((o) => o.querySelector("small").textContent.length > 20);
   }) && await focused() === "Value");
   shot("kinds");
   const all = () => p.run(() => {
