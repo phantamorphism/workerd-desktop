@@ -1,0 +1,19 @@
+name: try on a Mac
+on:
+  push:
+    branches: [claude/native-desktop-x12mij]
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm run build
+      - run: mkdir -p "$HOME/Library/Application Support/cell-try" && TMPDIR="$HOME/Library/Application Support/cell-try" node test/mac.tmp.mjs
