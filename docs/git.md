@@ -13,9 +13,10 @@ app in a repository, and describes what Cell looks for there. Nothing has to be 
    "build": ["npm ci", "npm run build"]
    ```
 
-   Each line goes to `sh` in the app's folder, one after the other. Without `build`, Cell runs `npm ci` when there is a
-   `package-lock.json` beside `app.json`, and nothing otherwise. `"build": []` says that it needs nothing. Cell bundles
-   the workers itself, so an app without packages has no use for this.
+   Each line goes to `sh` in the app's folder, one after the other. Cell bundles the workers itself, so many apps have no use for
+   this. Without `build`, Cell gets the [npm packages](../README.md#npm-packages) that the workers import, and runs no
+   script of theirs. If `package-lock.json` has packages that come with an install script, it runs `npm ci` instead, with
+   those. Both are shown first. `"build": []` says that the app needs nothing.
 3. **A tag for each version,** such as `v1.2.0`:
 
    ```sh

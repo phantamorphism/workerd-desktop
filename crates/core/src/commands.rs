@@ -101,7 +101,7 @@ impl Core {
             // --- The list of apps ---
             "apps" => {
                 let host = self.host();
-                say(registry.all().into_iter().map(|e| { let status = host.status(&e.id); Listed::of(e, status) }).collect::<Vec<_>>())
+                say(registry.all().into_iter().map(|e| { let status = host.status(&e.id); let stays = self.saves.stays(&e.id, &status); Listed::of(e, status, stays) }).collect::<Vec<_>>())
             }
             "look" => with!(args, |dir: PathBuf| say(apps::look(&dir)?)),
             // Gets what a folder's app needs on this computer. `agreed` is what its `needs` said, as someone read it.
@@ -166,6 +166,8 @@ impl Core {
             }),
             // With the extensions of it that run. A mistake in its new code leaves it as it was.
             "restart" => with!(args, |id: String| say(self.restart(&id)?)),
+            // Whether it also does by itself, when its code is saved.
+            "reload_on_save" => with!(args, |id: String, on: bool| say(self.reload_on_save(&id, on)?)),
             // The apps that are about to stop, and what they're in the middle of.
             "waiting" => say(self.host().waiting()),
             "stop_now" => with!(args, |id: Option<String>| { self.host().stop_now(id.as_deref()); say(()) }),

@@ -18,6 +18,10 @@ try {
   r = await h.start(nodeApp("typo", (_, put) => put("web.js", 'import "evnts"; import "fs"; export default {}')));
   check("a name that nobody has is still a mistake", /Could not resolve "evnts"/.test(r.error) && !/resolve "fs"/.test(r.error), r.error);
 
+  const react = nodeApp("react", (a, put) => { delete a.workers.web.compatibilityFlags; put("web.js", 'export default { fetch: () => Response.json(process.env.NODE_ENV === "production") }'); });
+  r = await h.start(react);
+  check("a package that asks whether it's in production is told that it is", r.error === undefined && (await says("dev.example.react")) === true, r.error);
+
   // One file, made elsewhere.
   const made = (app, out) => execFileSync(esbuild, [join(app, "web.ts"), "--bundle", "--format=esm", "--external:node:*", "--external:cloudflare:*", "--sourcemap=inline", `--outfile=${join(app, out)}`, "--log-level=error"]);
   const ready = (name, change = () => {}) => nodeApp(name, (a, put) => {

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cell_backup::Why;
 use cell_host::config::{self, Access, Container, FILE, Network};
+use cell_host::packages;
 use cell_host::programs::{self, Step};
 use cell_host::sites::covered;
 use cell_host::tend::{Cancel, Errand};
@@ -289,7 +290,7 @@ fn within(app: &App, dir: &Path, clone: &Path) -> Option<PathBuf> {
 const LOADS: &str = "It can run code that isn't in its repository, such as a plugin that it gets later. You aren't asked each time";
 
 /// What `new` can do that `old` can't. Without an old one, that's all that it can do.
-fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<String> {
+pub(crate) fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<String> {
     let old_app = old.map(|(app, _)| app);
     let widest = |app: &App| Network::widest(app.workers.values().map(|w| &w.network));
     let mut all = Vec::new();
@@ -297,7 +298,9 @@ fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<Strin
     if !steps.is_empty() {
         all.push(format!("It runs this on your computer to get ready: {}", steps.join(", then ")));
     }
-    all.extend(programs::steps(new, new_dir).unwrap_or_default().iter().map(words));
+    // Other packages from where the old version had its own are what an update is for.
+    let same = old.is_some_and(|(app, dir)| packages::from(new, new_dir).is_subset(&packages::from(app, dir)));
+    all.extend(programs::steps(new, new_dir).unwrap_or_default().iter().filter(|step| !(same && matches!(step, Step::Packages { .. }))).map(words));
     let commands: Vec<_> = new.commands().into_iter().filter(|p| !old_app.is_some_and(|o| o.commands().contains(p))).map(|p| p.join(" ")).collect();
     if !commands.is_empty() {
         all.push(format!("It runs {}. A native program can do anything that you can on this computer", commands.join(", ")));
@@ -612,10 +615,7 @@ impl Core {
         // The build may have written app.json.
         let app = App::load(dir)?;
         can(&app, dir)?;
-        self.host().try_build(dir, within(&app, dir, clone).as_deref()).map_err(|e| {
-            let hint = if steps.is_empty() && e.contains("Could not resolve") { format!("\n\nIf it needs packages, its {FILE} has to say how to get them, in \"build\".") } else { String::new() };
-            format!("{} can't be built.\n\n{e}{hint}", app.name)
-        })?;
+        self.host().try_build(dir, within(&app, dir, clone).as_deref()).map_err(|e| format!("{} can't be built.\n\n{e}", app.name))?;
         // The version before it goes on while this takes its time.
         self.host().build_images(dir, within(&app, dir, clone).as_deref(), cancel, &tell)?;
         // From here on there's nothing that takes long, so nothing to cancel.

@@ -16,6 +16,7 @@ use crate::needs::Waits;
 use crate::display::Display;
 use crate::folders::Picked;
 use crate::programs::{Needed, needs};
+use crate::reload::Stays;
 use crate::{Answer, replace};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +36,9 @@ pub struct Entry {
     /// What someone switched off of what it asks of other apps, as in its bindings: `<app>/<offer>`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub silent: BTreeSet<String>,
+    /// Whether someone wants it to start again only when they say so, and not when its code is saved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
     /// Addresses in the house that someone gave it in place of those in its app.json.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub moved: BTreeMap<String, String>,
@@ -163,7 +167,7 @@ impl Registry {
                     format!("{} has the same id, {}. Two apps with one id would share their data.", same.dir.display(), app.id)
                 });
             }
-            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), picked: BTreeMap::new(), silent: BTreeSet::new(), moved: BTreeMap::new(), microphone: None, display: Display::default(), git, others: Map::new() });
+            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), picked: BTreeMap::new(), silent: BTreeSet::new(), by_hand: false, moved: BTreeMap::new(), microphone: None, display: Display::default(), git, others: Map::new() });
             Ok(app.id)
         })
     }
@@ -273,14 +277,16 @@ pub struct Listed {
     waits: Option<String>,
     /// Whether its maker says that the newer one may ask something of whoever updates.
     large: bool,
-    /// The programs that it can't start without and that aren't here.
+    /// Why it goes on with the code that it had, when someone saved newer.
+    stays: Option<Stays>,
+    /// The packages and programs that it can't start without and that aren't here.
     needs: Vec<Needed>,
     /// What commands installed for it, by program. That stays when it goes.
     installed: BTreeMap<String, String>,
 }
 
 impl Listed {
-    pub fn of(mut entry: Entry, status: Status) -> Self {
+    pub fn of(mut entry: Entry, status: Status, stays: Option<Stays>) -> Self {
         let app = entry.app().ok();
         // Someone may have edited the file since it was added.
         if let Some(app) = &app {
@@ -291,7 +297,7 @@ impl Listed {
         let waits = entry.git.as_ref().and_then(|g| g.waits.as_ref()).filter(|w| w.still()).map(Waits::say);
         // What an app says nothing about may not be needed at once.
         let needs = app.as_ref().map(|a| needs(a, &entry.dir).into_iter().filter(|n| n.sure).collect()).unwrap_or_default();
-        Self { status, at, newer, waits, large, needs, installed: cell_host::programs::installed(&entry.id), links: app.map(Links::of).unwrap_or_default(), entry }
+        Self { status, stays, at, newer, waits, large, needs, installed: cell_host::programs::installed(&entry.id), links: app.map(Links::of).unwrap_or_default(), entry }
     }
 }
 

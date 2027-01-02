@@ -23,6 +23,7 @@ pub mod http;
 mod jobs;
 pub mod keeper;
 pub mod package;
+pub mod packages;
 pub mod programs;
 mod reach;
 pub mod secrets;
@@ -47,7 +48,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{env, thread};
 
 use serde::{Deserialize, Serialize};
@@ -207,6 +208,19 @@ pub enum Event {
     Waiting,
 }
 
+/// What an app that runs was made of, to tell when someone saves another version of that.
+#[derive(Debug, Clone)]
+pub struct Sources {
+    /// Its process, which is another one after each start.
+    pub pid: u32,
+    /// When it began to be made.
+    pub began: SystemTime,
+    /// The files of its own that are in its workers.
+    pub files: Vec<PathBuf>,
+    /// The app, as its app.json said it then.
+    pub app: Arc<App>,
+}
+
 /// What to start, and on what terms.
 #[derive(Debug, Clone, Default)]
 pub struct Start {
@@ -237,6 +251,8 @@ struct Running {
     lines: u64,
     /// How it last started.
     from: Option<Start>,
+    /// What it was made of.
+    sources: Option<Sources>,
     /// Why it was told to stop, when it wasn't by someone who wanted that.
     refused: Option<String>,
     /// Counts starts and stops, so that whoever waits to start it again can tell that someone else did something.
@@ -841,7 +857,9 @@ impl Inner {
     /// With `after`, only if nobody has started or stopped it since that turn. If someone has, there's nothing to do.
     fn run(&self, from: &Start, after: Option<u64>) -> Result<String, String> {
         let dir = from.dir.canonicalize().map_err(|e| format!("{}: {e}", from.dir.display()))?;
+        let began = SystemTime::now();
         let mut app = App::load(&dir)?;
+        let said = Arc::new(app.clone());
         // A published app's config is made already.
         if from.programs.is_none() {
             app.move_addresses(&from.moved);
@@ -863,6 +881,7 @@ impl Inner {
             running.wait.anew();
             running.from = Some(Start { dir: dir.clone(), ..from.clone() });
             running.refused = None;
+            running.sources = Some(Sources { pid: 0, began, files: Vec::new(), app: said });
             running.app = Some(Arc::new(app.clone()));
         }
         self.set(&id, Status::Starting);
@@ -914,7 +933,13 @@ impl Inner {
             true => Some(self.engine.open(app, dir, from.within.as_deref(), &vars)?),
         };
         let config = match &from.programs {
-            None => build::build(app, dir, &state.join("build"), &self.tools.esbuild, from.within.as_deref(), gate.as_ref())?,
+            None => {
+                let (config, files) = build::build(app, dir, &state.join("build"), &self.tools.esbuild, from.within.as_deref(), gate.as_ref())?;
+                if let Some(sources) = self.apps().get_mut(&app.id).and_then(|a| a.sources.as_mut()) {
+                    sources.files = files;
+                }
+                config
+            }
             Some(_) => {
                 fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
                 dir.join(package::BUILD).join(build::CONFIG)
@@ -1313,6 +1338,36 @@ impl Host {
         let made = App::load(dir).and_then(|app| build::build(&app, dir, &out, &self.inner.tools.esbuild, within, None));
         let _ = fs::remove_dir_all(&out);
         made.map(drop)
+    }
+
+    /// What an app that runs was made of.
+    pub fn sources(&self, id: &str) -> Option<Sources> {
+        let apps = self.inner.apps();
+        let app = apps.get(id)?;
+        let Some(Status::Running { pid, .. }) = app.status else { return None };
+        app.sources.clone().map(|sources| Sources { pid, ..sources })
+    }
+
+    /// Whether the app in a folder would be another one than what runs, if it started now. An error says why it can't
+    /// be built. Comments and the like make no difference.
+    pub fn is_new(&self, id: &str, from: &Start) -> Result<bool, String> {
+        let Some(had) = self.sources(id) else { return Ok(false) };
+        let app = App::load(&from.dir)?;
+        let out = socket_dir()?;
+        let made = build::build(&app, &from.dir, &out, &self.inner.tools.esbuild, from.within.as_deref(), None);
+        let same = |worker: &String| {
+            let file = format!("{worker}.js");
+            matches!((fs::read(out.join(&file)), fs::read(self.state_dir(id).join("build").join(&file))), (Ok(new), Ok(old)) if new == old)
+        };
+        let value = |app: &App| serde_json::to_value(app).ok();
+        let new = made.map(|_| value(&app) != value(&had.app) || !app.workers.iter().filter(|(_, w)| !w.main.is_empty()).all(|(name, _)| same(name)));
+        let _ = fs::remove_dir_all(&out);
+        new
+    }
+
+    /// Says something in an app's log.
+    pub fn note(&self, id: &str, text: &str) {
+        text.lines().filter(|line| !line.is_empty()).for_each(|line| self.inner.log(id, "host", line.to_owned()));
     }
 
     /// Whether an app that runs gives its first window a page that isn't an error.
