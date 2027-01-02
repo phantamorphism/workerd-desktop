@@ -23,6 +23,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tauri::ipc::{InvokeResponseBody, Response};
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
@@ -440,6 +441,8 @@ fn open(app: &AppHandle, client: Client) -> Setup<()> {
         .title(hello.name.map_or("Cell".into(), |name| format!("{name} · Cell")))
         .inner_size(1080.0, 720.0)
         .min_inner_size(760.0, 480.0)
+        // This page never listens, and a Mac would let it without asking.
+        .on_permission_request(|_, kind| if matches!(kind, PermissionKind::Microphone | PermissionKind::Camera) { PermissionResponse::Deny } else { PermissionResponse::Default })
         .build()?;
     let (closing, fits) = (handle.clone(), windows.clone());
     main.on_window_event(move |event| match event {
