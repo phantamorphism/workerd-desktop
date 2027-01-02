@@ -23,11 +23,12 @@ ui-shell.covered { --ui-space-2: var(--gap) 0 0; --ui-round-card: var(--round) 0
 #side .ui-is-off { display: none } #side footer { padding-top: var(--ui-space-2) } #side .ui-item > ui-icon:first-child { margin: 0 2px }
 #total { display: block; padding: 4px 8px 6px; color: var(--ui-faint); font-size: var(--ui-size-small); font-variant-numeric: tabular-nums } #total:empty { display: none }
 .ui-dot { width: 7px; height: 7px; border: 0; background: var(--ui-mark) }
+#side .note { color: var(--ui-accent) } .note + .ui-dot { display: none; background: var(--ui-accent) }
 /* Folded, it's a strip of icons. */
 [data-side=strip] #side { padding-inline: 8px } [data-side=strip] #side header { flex-direction: column-reverse; padding: 4px 0 8px }
 [data-side=strip] #side .ui-item { min-height: 40px } [data-side=strip] #side ui-avatar { --ui-avatar: 26px }
 [data-side=strip] #side .extension { min-height: 30px; padding: 0 } [data-side=strip] #side .extension ui-avatar { --ui-avatar: 18px }
-[data-side=strip] #side nav { scrollbar-width: none } [data-side=strip] #side .ui-item > ui-icon:is([name=out], [name=globe]) { display: none }
+[data-side=strip] #side nav { scrollbar-width: none } [data-side=strip] .note + .ui-dot { display: block } [data-side=strip] #side .ui-item > ui-icon:is([name=out], [name=globe]) { display: none }
 [data-side=strip] #side .ui-item > .ui-dot { position: absolute; inset: auto 5px 5px auto; width: 9px; height: 9px; box-shadow: 0 0 0 2px var(--ui-surface) } [data-side=strip] #side .extension > .ui-dot { inset: auto 9px 4px auto; width: 8px; height: 8px }
 /* A group's name is over its apps. Folded, a line stands for it. */
 #side .group { margin-top: var(--ui-space-3) } #side .group:first-child { margin-top: 0 } #side .group h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }

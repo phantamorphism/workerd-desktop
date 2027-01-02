@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::update::repo_of;
 use crate::{Answer, home, replace};
 
 /// What the core needs to know that only the one who starts it can say.
@@ -75,10 +76,12 @@ impl Login {
         Ok(())
     }
 
-    /// Names this program in the file, when the one there has gone. An update can put it somewhere else.
+    /// Names this program in the file, when the one there has gone or is another version of the same Cell.
     pub fn refresh(&self) {
         let named = fs::read_to_string(&self.file).ok().and_then(|text| program_in(&text));
-        if self.on() && named.is_some_and(|p| !p.exists()) {
+        let this = std::env::current_exe().ok();
+        let moved = |p: &PathBuf| !p.exists() || Some(p) != this.as_ref() && repo_of(p).is_some_and(|repo| this.as_deref().and_then(repo_of) == Some(repo));
+        if self.on() && named.as_ref().is_some_and(moved) {
             let _ = self.set(true);
         }
     }

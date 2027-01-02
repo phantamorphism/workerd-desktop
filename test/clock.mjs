@@ -10,6 +10,10 @@ let h = await host(state);
 const shown = async (worker, cron) => (await h.ask(`schedules ${C}`)).find((s) => s.worker === worker && s.cron === cron);
 const ended = (worker, cron, than = 0) => until(async () => { const s = await shown(worker, cron); return !s.running && s.last?.started > than && s; });
 
+// One of them runs on the minute, and the checks before that one take a few seconds.
+const left = MIN - (Date.now() % MIN);
+if (left < 15_000) await sleep(left + 1000);
+
 try {
   let r = await h.start("test/clock");
   check("an app with schedules starts", r.status?.state === "running", r.error);
