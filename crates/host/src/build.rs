@@ -1,8 +1,9 @@
 //! Turns an app into what workerd runs: bundled workers and a workerd config.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -79,28 +80,41 @@ pub(crate) struct Made {
     requires_node: bool,
     /// Every file in it, from the app's folder.
     inputs: Vec<String>,
+    /// The `.wasm` files that go beside it, by the names that it imports them by.
+    pub(crate) wasm: Vec<String>,
+    /// Whether it imports any of them with `?module` behind that.
+    asks_for_module: bool,
 }
 
 impl Made {
     fn read(meta: &Path) -> Option<Self> {
         let told: Value = serde_json::from_slice(&fs::read(meta).ok()?).ok()?;
         let _ = fs::remove_file(meta);
-        let output = told["outputs"].as_object()?.values().next()?;
+        let outputs = told["outputs"].as_object()?;
+        let output = outputs.values().find(|o| o["entryPoint"].is_string())?;
+        let name = |path: &String| Some(Path::new(path).file_name()?.to_str()?.to_owned());
         let imports: Vec<_> = output["imports"].as_array()?.iter().filter(|i| i["external"] == true).collect();
         let path = |i: &Value| i["path"].as_str().unwrap_or_default().to_owned();
         Some(Self {
             exports: output["exports"].as_array()?.iter().filter_map(|e| e.as_str().map(str::to_owned)).collect(),
             requires_node: imports.iter().any(|i| i["kind"] == "require-call" && is_node(&path(i))),
             imports: imports.into_iter().map(path).collect(),
-            inputs: told["inputs"].as_object()?.keys().cloned().collect(),
+            inputs: told["inputs"].as_object()?.keys().map(|file| file.strip_suffix(MODULE).unwrap_or(file).to_owned()).collect(),
+            wasm: outputs.keys().filter(|path| path.ends_with(".wasm")).filter_map(name).collect(),
+            asks_for_module: output["imports"].as_array()?.iter().any(|i| i["external"] != true && path(i).ends_with(MODULE)),
         })
     }
 }
 
+/// Some import a `.wasm` file with this behind it, as Cloudflare takes it too.
+const MODULE: &str = "?module";
+
 /// How every worker is bundled: for workerd, with Cloudflare's own modules and Node's left to it. Packages that
 /// ask whether they're in production, as React does, are, as they are on Cloudflare.
-pub(crate) const BUNDLE: [&str; 12] = ["--bundle", "--define:process.env.NODE_ENV=\"production\"", "--conditions=workerd,worker,browser", "--main-fields=module,main", "--external:cloudflare:*", "--external:node:*",
-    "--loader:.html=text", "--loader:.txt=text", "--loader:.css=text", "--loader:.md=text", "--loader:.sql=text", "--loader:.svg=text"];
+pub(crate) const BUNDLE: [&str; 13] = ["--bundle", "--define:process.env.NODE_ENV=\"production\"", "--conditions=workerd,worker,browser", "--main-fields=module,main", "--external:cloudflare:*", "--external:node:*",
+    "--loader:.html=text", "--loader:.txt=text", "--loader:.css=text", "--loader:.md=text", "--loader:.sql=text", "--loader:.svg=text",
+    // workerd makes a module of it. Its name gets a part that goes by what's in it, so two workers can have one each.
+    "--loader:.wasm=copy"];
 
 pub(crate) fn esbuild(program: &Path, dir: &Path, entry: &Path, out: &Path, more: &[String]) -> Result<Made, String> {
     let meta = out.with_extension("json");
@@ -119,6 +133,24 @@ pub(crate) fn esbuild(program: &Path, dir: &Path, entry: &Path, out: &Path, more
     Made::read(&meta).ok_or_else(|| "esbuild didn't say what it made".into())
 }
 
+/// The name of a file that a script in one piece imports from beside it, and where that is.
+fn beside(import: &str, script: &Path) -> Option<(String, PathBuf)> {
+    let name = import.strip_prefix("./").filter(|n| Path::new(n).components().all(|c| matches!(c, Component::Normal(_))))?;
+    let file = [name, name.strip_suffix(MODULE).unwrap_or(name)].into_iter().map(|n| script.with_file_name(n)).find(|f| f.is_file())?;
+    Some((name.to_owned(), file))
+}
+
+/// Takes away the `.wasm` files of the last time. Their names change with what's in them.
+pub(crate) fn clear_wasm(out: &Path) {
+    for file in fs::read_dir(out).into_iter().flatten().flatten().filter(|f| is_wasm(&f.file_name().to_string_lossy())) {
+        let _ = fs::remove_file(file.path());
+    }
+}
+
+fn is_wasm(name: &str) -> bool {
+    name.strip_suffix(MODULE).unwrap_or(name).ends_with(".wasm")
+}
+
 /// Bundles one worker with esbuild: TypeScript, npm packages, and text files as strings. Gives back what's in it. With `within`, every file in it has to be in that folder: what someone else wrote
 /// could name a file of yours, and carry it off in the bundle.
 pub(crate) fn bundle(program: &Path, app: &App, w: &Worker, dir: &Path, out: &Path, within: Option<&Path>) -> Result<Made, String> {
@@ -133,9 +165,27 @@ pub(crate) fn bundle(program: &Path, app: &App, w: &Worker, dir: &Path, out: &Pa
             return Err(outside(main));
         }
         // Only to read what's in it: what runs is the file itself.
-        let made = esbuild(program, dir, &entry, out, &[])?;
-        if let Some(other) = made.imports.iter().find(|i| !is_node(i) && !i.starts_with("cloudflare:")) {
+        let mut made = esbuild(program, dir, &entry, out, &[])?;
+        let (wasm, others): (Vec<_>, Vec<_>) = made.imports.iter().partition(|i| is_wasm(i));
+        if let Some(other) = others.iter().find(|i| !is_node(i) && !i.starts_with("cloudflare:")) {
             return Err(format!("{main}: it's said to be bundled, and it still imports {other}"));
+        }
+        let wasm: BTreeSet<_> = wasm.into_iter().cloned().collect();
+        for import in wasm {
+            let (name, file) = beside(&import, &entry).ok_or_else(|| format!("{main}: there is no {import} beside it"))?;
+            let file = file.strip_prefix(dir).unwrap_or(&file).to_string_lossy().into_owned();
+            if !inside(&file) {
+                return Err(outside(&file));
+            }
+            let (from, to) = (dir.join(&file), out.with_file_name(&name));
+            let same = |a: &Path, b: &Path| matches!((fs::read(a), fs::read(b)), (Ok(a), Ok(b)) if a == b);
+            if to.exists() && !same(&from, &to) {
+                return Err(format!("{main}: another worker of this app has another {name}. Give one of them another name"));
+            }
+            let io = |e: std::io::Error| format!("{}: {e}", to.display());
+            to.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::copy(&from, &to)).map_err(io)?;
+            made.inputs.push(file);
+            made.wasm.push(name);
         }
         return fs::copy(&entry, out).map(|_| made).map_err(|e| format!("{}: {e}", out.display()));
     }
@@ -164,25 +214,36 @@ pub(crate) fn bundle(program: &Path, app: &App, w: &Worker, dir: &Path, out: &Pa
         let _ = fs::remove_file(out);
         return Err(outside(other));
     }
+    let io = |e: std::io::Error| format!("{}: {e}", out.display());
     if has_node && made.requires_node {
-        let io = |e: std::io::Error| format!("{}: {e}", out.display());
         let script = fs::read_to_string(out).map_err(io)?;
         fs::write(out, format!("{REQUIRE}{script}")).map_err(io)?;
+    }
+    // There's one module for each file, so it has one name.
+    if made.asks_for_module {
+        let script = made.wasm.iter().fold(fs::read_to_string(out).map_err(io)?, |script, name| script.replace(&format!("./{name}{MODULE}\""), &format!("./{name}\"")));
+        fs::write(out, script).map_err(io)?;
     }
     Ok(made)
 }
 
-/// Bundles one of an app's workers, and checks that it exports its Durable Object classes. Gives back the files of the
-/// app's own that are in it.
-pub(crate) fn worker(app: &App, dir: &Path, name: &str, out: &Path, esbuild: &Path, within: Option<&Path>) -> Result<Vec<PathBuf>, String> {
+/// A worker that's bundled.
+pub(crate) struct Bundled {
+    /// The files of the app's own that are in it.
+    pub(crate) sources: Vec<PathBuf>,
+    pub(crate) wasm: Vec<String>,
+}
+
+/// Bundles one of an app's workers, and checks that it exports its Durable Object classes.
+pub(crate) fn worker(app: &App, dir: &Path, name: &str, out: &Path, esbuild: &Path, within: Option<&Path>) -> Result<Bundled, String> {
     let w = &app.workers[name];
-    let Made { exports, inputs, .. } = bundle(esbuild, app, w, dir, out, within)?;
+    let Made { exports, inputs, wasm, .. } = bundle(esbuild, app, w, dir, out, within)?;
     if let Some((class, _)) = w.former().find(|(class, o)| o.state == State::Deleted && exports.contains(class)) {
         return Err(format!("{}, workers.{name}.objects.{class}: its state is \"deleted\", and {} still exports it. Take it out of the code first", crate::config::FILE, w.main));
     }
     match w.classes().map(|(class, _)| class).find(|class| !exports.contains(class)) {
         Some(class) => Err(format!("{}, workers.{name}.objects.{class}: {} doesn't export this class", crate::config::FILE, w.main)),
-        None => Ok(inputs.iter().filter(|f| !f.starts_with("(disabled):") && !f.contains("node_modules/")).map(|f| dir.join(f)).collect()),
+        None => Ok(Bundled { sources: inputs.iter().filter(|f| !f.starts_with("(disabled):") && !f.contains("node_modules/")).map(|f| dir.join(f)).collect(), wasm }),
     }
 }
 
@@ -200,9 +261,12 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path, within: Option<&
     for i in app.images() {
         engine::places(&i, dir, within)?;
     }
-    let mut sources = Vec::new();
+    clear_wasm(out);
+    let (mut sources, mut wasm) = (Vec::new(), BTreeMap::new());
     for (name, _) in app.workers.iter().filter(|(_, w)| !w.main.is_empty()) {
-        sources.extend(worker(app, dir, name, &out.join(format!("{name}.js")), esbuild, within)?);
+        let made = worker(app, dir, name, &out.join(format!("{name}.js")), esbuild, within)?;
+        sources.extend(made.sources);
+        wasm.insert(name.as_str(), made.wasm);
     }
     sources.sort();
     sources.dedup();
@@ -221,7 +285,7 @@ pub fn build(app: &App, dir: &Path, out: &Path, esbuild: &Path, within: Option<&
     fs::write(out.join(".folders.js"), include_str!("../../../packages/sdk/folders.desktop.js")).map_err(io)?;
     fs::write(out.join(".whole.js"), include_str!("../../../packages/sdk/whole.desktop.js")).map_err(io)?;
     let file = out.join(CONFIG);
-    fs::write(&file, config(app, dir, gate)?).map_err(io)?;
+    fs::write(&file, config(app, dir, gate, &wasm)?).map_err(io)?;
     Ok((file, sources))
 }
 
@@ -402,7 +466,7 @@ fn network(w: &Worker) -> &'static str {
 const SIGNALS: &str = "enable_abortsignal_rpc";
 
 /// The workerd config. Addresses and folders are left out: they are given when workerd starts.
-fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> {
+fn config(app: &App, dir: &Path, gate: Option<&Gate>, wasm: &BTreeMap<&str, Vec<String>>) -> Result<String, String> {
     let date = quote(&app.compatibility_date);
     let mut s = String::from("# Made from app.json. Changes here are lost.\nusing Workerd = import \"/workerd/workerd.capnp\";\n\n");
     s += "const config :Workerd.Config = (\n  services = [\n";
@@ -427,7 +491,10 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
             }
         }
         writeln!(s, "    (name = {}, worker = (", quote(&format!("worker/{name}"))).unwrap();
-        writeln!(s, "      modules = [(name = {0}, esModule = embed {0})],", quote(&format!("{name}.js"))).unwrap();
+        // The first one is the worker itself.
+        let script = quote(&format!("{name}.js"));
+        let others = wasm.get(name.as_str()).into_iter().flatten().map(|file| format!("(name = {0}, wasm = embed {0})", quote(file)));
+        writeln!(s, "      modules = {},", list(std::iter::once(format!("(name = {script}, esModule = embed {script})")).chain(others))).unwrap();
         writeln!(s, "      compatibilityDate = {date},").unwrap();
         let mut flags = w.compatibility_flags.clone();
         // So that call() can take a signal. A worker that says something about that flag itself keeps its word.

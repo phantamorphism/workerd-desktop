@@ -16,6 +16,7 @@ use crate::{Tools, data_folder, service, socket_dir};
 
 const LIST: &str = "package.json";
 const LOCK: &str = "package-lock.json";
+const NOTE: &str = "node_modules/.package-lock.json";
 const NPM: &str = "registry.npmjs.org";
 /// The scripts of a project that npm runs when it installs what that needs.
 const OWN: [&str; 7] = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"];
@@ -58,6 +59,11 @@ struct Locked {
     version: Option<String>,
     resolved: Option<String>,
     link: bool,
+    /// Whether an install can do without it.
+    dev: bool,
+    optional: bool,
+    dev_optional: bool,
+    peer: bool,
     has_install_script: bool,
     os: Vec<String>,
     cpu: Vec<String>,
@@ -216,6 +222,26 @@ fn servers(home: &Path, lock: Option<&Lock>) -> BTreeSet<String> {
     all
 }
 
+/// The files that say which packages a project wants, and the one where npm notes what it put there.
+pub fn lists(home: &Path) -> [PathBuf; 3] {
+    [home.join(LIST), home.join(LOCK), home.join(NOTE)]
+}
+
+/// Whether npm is done with a project where it has been before. It takes its note away first, and writes it last.
+pub fn is_noted(home: &Path) -> bool {
+    !home.join(LOCK).is_file() || home.join(NOTE).is_file()
+}
+
+/// Whether `package-lock.json` wants something else than npm put there, as after a `git pull`.
+pub fn is_behind(home: &Path) -> bool {
+    let (Some(lock), Some(note)) = (read::<Lock>(&home.join(LOCK)), read::<Lock>(&home.join(NOTE))) else { return false };
+    let has = note.packages.unwrap_or_default();
+    lock.all().any(|(at, one)| match has.get(at) {
+        Some(had) => had.version != one.version,
+        None => !(one.dev || one.optional || one.dev_optional || one.peer),
+    })
+}
+
 /// The servers that the packages of an app come from, if it lists any.
 pub fn from(app: &App, dir: &Path) -> BTreeSet<String> {
     let Some(home) = home(app, dir) else { return BTreeSet::new() };
@@ -301,9 +327,6 @@ fn way(app: &App, home: &Path, clone: bool) -> Result<(), String> {
 
 /// Adds to what esbuild says what to do about a package that isn't there.
 pub(crate) fn explain(app: &App, dir: &Path, said: String) -> String {
-    if said.contains("No loader is configured for \".wasm\"") {
-        return format!("{said}\n\nCell can't take a .wasm file into a worker yet, so packages that come with one don't work in it.");
-    }
     let missing: BTreeSet<_> = said.lines().filter_map(|l| package(l.split_once("Could not resolve \"")?.1.split_once('"')?.0)).collect();
     if missing.is_empty() {
         return said;

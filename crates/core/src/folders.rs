@@ -33,7 +33,7 @@ pub struct There {
 }
 
 impl Where {
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         match self {
             Self::Here { folder } => folder,
             Self::There { ssh } => Path::new(&ssh.folder),

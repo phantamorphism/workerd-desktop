@@ -67,10 +67,14 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
             None => Ok(()),
         }
     };
+    build::clear_wasm(out);
+    // By the script that imports them.
+    let mut wasm: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, w) in &app.workers {
         let script_name = script(name);
         if !w.main.is_empty() {
-            build::worker(&app, dir, name, &out.join(format!("{script_name}.js")), esbuild, None)?;
+            let made = build::worker(&app, dir, name, &out.join(format!("{script_name}.js")), esbuild, None)?;
+            wasm.insert(script_name.clone(), made.wasm);
         }
         for (class, _) in w.classes() {
             let key = app.storage_key(name, class);
@@ -114,7 +118,8 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
             return Err(format!("{FILE}, services.{name}: a native program or a container of its own can't run there. Add \"cloudflare\", a worker that takes its place"));
         };
         let script_name = script(name);
-        build::bundle(esbuild, &app, w, dir, &out.join(format!("{script_name}.js")), None)?;
+        let made = build::bundle(esbuild, &app, w, dir, &out.join(format!("{script_name}.js")), None)?;
+        wasm.insert(script_name.clone(), made.wasm);
         add(script_name.clone(), config(&app, name, w, &script_name, &script, &host))?;
         notes.push(format!("{} answers in place of the native service {name}.", w.main));
     }
@@ -200,6 +205,12 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     }
 
     let mut secrets = BTreeMap::new();
+    // Wrangler would put every .wasm file in this folder into each of them.
+    if wasm.values().any(|files| !files.is_empty()) {
+        for (name, s) in &mut scripts {
+            s.config["rules"] = json!([{ "type": "CompiledWasm", "globs": wasm.get(name).cloned().unwrap_or_default(), "fallthrough": false }]);
+        }
+    }
     for (name, s) in &scripts {
         fs::write(out.join(format!("{name}.jsonc")), format!("{:#}\n", s.config)).map_err(io)?;
         if let Some(names) = s.config["secrets"]["required"].as_array().filter(|n| !n.is_empty()) {

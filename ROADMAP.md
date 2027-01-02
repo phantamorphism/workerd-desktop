@@ -295,12 +295,13 @@ the same computer.
 
 ## 31. npm packages, and code that was saved
 
-A worker imports an npm package that the app lists, with no bundler to set up, and an app from a folder starts again when its
+A worker imports an npm package that the app lists, also one with a `.wasm` file, with no bundler to set up, and an app from a folder starts again when its
 code is saved.
 
 **Works when** an app without `node_modules` says what it gets before it gets it, and no script of a package runs unless someone
 agreed to that; the same app gives the same answer on Cloudflare; an app with its own build stays as it was; and a save keeps the
-data, waits for an app that's busy, leaves the app as it was if the new code has a mistake, and gives it nothing more by itself.
+data, waits for an app that's busy, leaves the app as it was if the new code has a mistake, and gives it nothing more by itself; a `git pull`, `npm ci` and a build
+are one restart; and an app that writes into its own folder doesn't start itself again and again.
 Tested on Linux, with npm 10 and 12.
 
 ## 32. The microphone
@@ -347,7 +348,6 @@ where it can tell what there isn't. Done on Linux, and tried on a Mac up to its 
 
 ## Later
 
-- A `.wasm` file in a worker, and npm packages that come with one
 - Window events to workers, such as one that moves or closes
 - A published app that asks for its secrets, and says so when it's already open
 - Updates for published apps, signing and notarizing
