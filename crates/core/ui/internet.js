@@ -1,4 +1,5 @@
 // Apps on the internet: what's shared, through which tunnel, and who has a pass.
+import { lent } from "./connections.js";
 import { ask, button, code, facts, field, glyph, h, invoke, oneOf } from "./dom.js";
 import { shows } from "./folders.js";
 
@@ -38,7 +39,7 @@ function shareDialog(app, { act }) {
   const cloudflare = now.way === "cloudflare";
   ask({
     title: `Share ${app.name} on the internet?`, say: "Anyone can find its address, and only who has a pass gets in. It's there while Cell runs and this computer is awake.",
-    more: [h("p", {}, reach(app, app.outside)), shows(app) && h("p", {}, shows(app)), cloudflare && field("Its name at Cloudflare", host, "One that leads to your tunnel.")], yes: "Share",
+    more: [h("p", {}, reach(app, app.outside)), lent(app) && h("p", {}, lent(app)), shows(app) && h("p", {}, shows(app)), cloudflare && field("Its name at Cloudflare", host, "One that leads to your tunnel.")], yes: "Share",
     then: () => act(app.id, () => change("share", { id: app.id, host: cloudflare ? host.value : null })),
   });
 }
@@ -92,6 +93,7 @@ export function draw(app, does) {
   return h("div", { id: "internet" }, [
     h("h2", { class: "part" }, "On the internet"),
     h("p", { class: "hint" }, on ? reach(app, a.paths) : !isFor(app) ? [`Nobody outside this computer can reach ${app.name}, and it isn't made for that. An app that is says what's for others in its app.json, in `, code("outside"), "."] : `Nobody outside this computer can reach ${app.name}. You can share it through ${nameOf(now.way)}, for example with an agent in the cloud.`),
+    on && lent(app) && h("p", { class: "hint" }, lent(app)),
     on && h("div", { class: "ui-card sharing" },
       h("p", { class: "state" }, going(a)),
       a.tunnel?.state === "asks" && toCopy(a.tunnel.link, "the address to allow it at"),

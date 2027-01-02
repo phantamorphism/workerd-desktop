@@ -372,6 +372,9 @@ pub(crate) fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -
     if !freed.is_empty() {
         all.push(format!("Its code can read {}, and send it anywhere that it reaches", freed.join(", ")));
     }
+    for service in new.connections().into_iter().filter(|s| !old_app.is_some_and(|o| o.connections().contains(s))).filter_map(cell_host::connections::service) {
+        all.push(format!("It asks to use your {} account. It can't until you let it", service.name));
+    }
     let asks: Vec<_> = new.asks().into_iter().filter(|a| !old_app.is_some_and(|o| o.asks().contains(a))).map(|(id, what)| format!("{id} for {what}")).collect();
     if !asks.is_empty() {
         all.push(format!("It can ask {}", asks.join(", ")));

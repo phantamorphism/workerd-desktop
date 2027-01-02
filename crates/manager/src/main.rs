@@ -239,6 +239,15 @@ fn browse(core: State<Core>) -> Answer<()> {
     open_outside("the page", &[address.as_ref()])
 }
 
+/// Shows a page of another site in someone's own browser, such as the one at GitHub where they make a token.
+#[tauri::command(async)]
+fn visit(url: String) -> Answer<()> {
+    if !url.starts_with("https://") || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("that isn't the address of a site".into());
+    }
+    open_outside("that page", &[url.as_ref()])
+}
+
 // --- What the core says ---
 
 fn come_to_front(handle: &AppHandle) {
@@ -521,7 +530,7 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            core, stop, forget, move_storage, open_window, windows, show_window, picture, place_window, who_asks, answer_microphone, pick, reveal, browse
+            core, stop, forget, move_storage, open_window, windows, show_window, picture, place_window, who_asks, answer_microphone, pick, reveal, browse, visit
         ])
         .setup(|app| {
             if let Err(e) = setup(app.handle()) {
