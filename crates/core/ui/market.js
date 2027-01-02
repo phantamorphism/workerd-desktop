@@ -54,12 +54,15 @@ function asked(x) {
   }));
 }
 /** How it gets the programs and the data that it needs here. A command can do anything, so that stands apart. */
-export function needed(x) {
+export function needed(x, choice = false) {
   const steps = x.needs.map((n) => n.step).filter(Boolean), from = shelves.find((s) => s.items.includes(x));
   const gets = steps.filter((s) => s.how === "download"), sum = (of) => large(gets.reduce((n, s) => n + of(s), 0));
   return [facts(...gets.map((s) => ["Downloads", [`${s.name}, ${large(s.bytes)}, from `, code(s.url)]]),
     gets.length > 0 && ["Size", `${sum((s) => s.bytes)} to download, and ${sum((s) => s.unpacked ?? s.bytes)} on this computer. Cell checks that it's what ${x.name} names, and deletes it when no app needs it any more.`],
+    ...steps.filter((s) => s.how === "packages").map((s) => ["Packages", [`${and(s.names)}${s.count > s.names.length ? `, ${s.count} packages with all that they need` : ""}, from ${and(s.from)}. npm puts them in `, code(s.folder), s.scripts.length && !choice ? `. The install scripts of ${and(s.scripts)} don't run.` : "."]]),
     ...x.needs.filter((n) => n.why).map((n) => ["Needs", `${n.name}. ${n.why}.`, { class: "ui-bad" }])),
+  // Cell's own copy of a repository is made ready as the repository says, and nobody chooses for that.
+  ...steps.filter((s) => choice && s.how === "packages" && s.scripts.length && !x.build).map((s) => check(`scripts/${x.id}`, `Also run the install scripts of ${and(s.scripts)}`, s.run_scripts, (on) => { s.run_scripts = on; }, { hint: "They can do anything that you can on this computer. Most packages work without." })),
   ...steps.filter((s) => s.how === "run").map((s) => h("div", { class: "ui-stack runs", "data-gets": s.name },
     h("div", { class: "ui-notice ui-is-wait" }, icon("warn"), h("span", { class: "ui-grow" }, `It needs ${s.name}. To install that, this runs on your computer. The command comes from ${x.name}${from ? `, in ${from.name}` : ""}, and can do anything that you can. What it installs stays when you remove ${x.name}.`)),
     h("pre", { class: "ui-code" }, s.command)))];
@@ -68,7 +71,7 @@ export function needed(x) {
 export const runs = (x) => x.needs.some((n) => n.step?.how === "run");
 
 /** What it adds and what it can reach. `app` is the one it extends, if that's known. */
-export function reach(x, app) {
+export function reach(x, app, choice = false) {
   const adds = {};
   for (const a of x.extends?.adds ?? []) (adds[a.to] ??= []).push(called(a));
   const refused = (p) => app && !app.accepts.includes(p) ? ` (${app.name} doesn't accept this)` : "";
@@ -92,7 +95,7 @@ export function reach(x, app) {
     ...x.folders.map((f) => ["Asks for a folder", folders.wish(f)]),
     ...x.beside.map((b) => ["Runs in Docker", `${b}.`]),
     x.classes && ["Containers", `Runs Linux containers on this computer, with Docker. ${x.fuse ? "They can mount folders (FUSE). A program that wants to can get out of one with that, and then reach your files and your network." : "They can't get to your files."}`, { class: x.fuse ? "ui-bad" : null }],
-    x.services.length > 0 && ["Runs", `${list(x.services)}. A native program can do anything that you can on this computer.`, { class: "ui-bad" }]), needed(x)];
+    x.services.length > 0 && ["Runs", `${list(x.services)}. A native program can do anything that you can on this computer.`, { class: "ui-bad" }]), needed(x, choice)];
 }
 
 // --- Drawing. `does` is what the rest of the page can do ---
@@ -130,7 +133,7 @@ export function bringing(x, brings, does, more = () => null) {
     chosen: () => mine.filter((b) => !left.has(b)),
     draw: () => [mine.length > 0 && h("h3", { class: "ui-title" }, "Comes with"),
       ...mine.map((b) => h("div", { class: "ui-stack brought", "data-brings": b.id },
-        check(`brings/${b.id}`, b.name, true, (on) => { if (on) left.delete(b); else left.add(b); }, { hint: b.description }), reach(b, x), more(b))),
+        check(`brings/${b.id}`, b.name, true, (on) => { if (on) left.delete(b); else left.add(b); }, { hint: b.description }), reach(b, x, true), more(b))),
       x.brings_broken.length > 0 && h("details", { class: "ui-bad" }, h("summary", {}, "Some of what comes with it can't be used"), x.brings_broken.map((b) => h("pre", { class: "ui-code" }, b)))],
   };
 }
@@ -140,7 +143,7 @@ function askFirst(x, does) {
   ask({
     title: `Install ${x.name}${app ? ` in ${app.name}` : x.kinds.length ? " in Cell" : ""}?`,
     say: other ? `${other.name} isn't installed yet, so you get both.` : x.extends && !app ? `It extends ${x.extends.app}, which isn't here. It can run, but it adds nothing until that app is added.` : null,
-    more: [reach(x, app), other && [h("h3", { class: "ui-title" }, other.name), reach(other)], with_.draw()],
+    more: [reach(x, app, true), other && [h("h3", { class: "ui-title" }, other.name), reach(other, null, true)], with_.draw()],
     yes: runs(x) || (other && runs(other)) ? "Run this and install" : other ? "Install both" : "Install",
     then: () => install(x, does, with_.chosen()),
   });

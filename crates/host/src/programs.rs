@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{App, System, Way};
-use crate::{data_folder, service};
+use crate::{data_folder, packages, service};
 
 /// What ran to install a program for an app, so that another command isn't taken for done.
 const RAN: &str = "commands.json";
@@ -20,6 +20,8 @@ const RAN: &str = "commands.json";
 pub enum Kind {
     Program,
     File,
+    /// All that an app's workers import from npm.
+    Packages,
 }
 
 /// Something to do on this computer before an app can start, for someone to agree to.
@@ -30,6 +32,54 @@ pub enum Step {
     Download { name: String, url: String, sha256: String, bytes: u64, unpacked: Option<u64>, file: Option<String> },
     /// A command of whoever made the app, which can do anything.
     Run { name: String, command: String },
+    /// npm gets the packages that an app's `package.json` lists, into the folder of that.
+    Packages {
+        /// Those that its workers import and that aren't there.
+        names: Vec<String>,
+        command: String,
+        folder: PathBuf,
+        /// How many there are with all that those need, if a lock file says so.
+        count: Option<usize>,
+        /// The servers that they come from.
+        from: Vec<String>,
+        /// Those that want to run a script of their own when they're installed.
+        scripts: Vec<String>,
+        /// Whether those scripts run. Only whoever agrees to this can say so.
+        #[serde(default)]
+        run_scripts: bool,
+        /// Whether they're here in another version.
+        old: bool,
+    },
+}
+
+impl Step {
+    /// This step as someone agreed to it, if they did. Whether scripts of packages run is theirs to say. The folder may
+    /// be another one by now, as a clone moves to its own place.
+    pub fn agreed(&self, to: &[Self]) -> Option<Self> {
+        let bare = |one: &Self| {
+            let (mut it, mut scripts) = (one.clone(), false);
+            if let Self::Packages { run_scripts, folder, .. } = &mut it {
+                scripts = std::mem::take(run_scripts);
+                *folder = PathBuf::new();
+            }
+            (it, scripts)
+        };
+        let (_, scripts) = to.iter().map(bare).find(|(it, _)| *it == bare(self).0)?;
+        let mut it = self.clone();
+        if let Self::Packages { run_scripts, .. } = &mut it {
+            *run_scripts = scripts;
+        }
+        Some(it)
+    }
+
+    /// The same with the scripts of packages.
+    #[must_use]
+    pub fn with_scripts(mut self) -> Self {
+        if let Self::Packages { run_scripts, scripts, .. } = &mut self {
+            *run_scripts = !scripts.is_empty();
+        }
+        self
+    }
 }
 
 /// How it is with one of them.
@@ -94,6 +144,11 @@ pub fn note(folder: &Path, app: &str, ran_now: Option<(&str, &str)>) -> Result<(
 /// Where programs are looked for, as a command's PATH. Cell may have been started from the Dock, with a short one.
 pub fn path() -> String {
     std::env::join_paths(service::places()).unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// Where a program is, by its name.
+pub fn find(name: &str) -> Option<PathBuf> {
+    service::find(name)
 }
 
 /// What a command starts with, past any variables that it sets.
@@ -178,7 +233,9 @@ fn held_back(_: &Path) -> bool {
 
 /// All that an app needs, each once and how it is with it. A program with a path of its own in the app's folder is there.
 pub fn look(app: &App, dir: &Path) -> Result<Vec<Need>, String> {
-    Ok(look_from(app, dir, dir, &folder()?))
+    let mut all = look_from(app, dir, dir, &folder()?);
+    all.extend(packages::look(app, dir));
+    Ok(all)
 }
 
 fn look_from(app: &App, dir: &Path, programs: &Path, folder: &Path) -> Vec<Need> {
@@ -213,7 +270,7 @@ pub(crate) fn fill(app: &mut App, dir: &Path, programs: Option<&Path>) -> Result
                 commands.filter(|c| c.first() == Some(&name)).for_each(|c| c[0].clone_from(&at));
                 format!("{{program:{name}}}")
             }
-            Kind::File => format!("{{file:{name}}}"),
+            _ => format!("{{file:{name}}}"),
         };
         parts(app).filter(|part| part.contains(&stands)).for_each(|part| *part = part.replace(&stands, &at));
     }
