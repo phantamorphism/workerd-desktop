@@ -49,6 +49,8 @@ function lost() {
 const frames = h("div", { id: "frames" });
 /** Each app's open windows, by id and then by name. */
 const open = new Map();
+/** What was last asked to show. */
+let shown = null;
 
 /** Puts right which windows are open: those that open with an app that runs, and those that someone opened. */
 async function settle() {
@@ -56,8 +58,19 @@ async function settle() {
   for (const [id, windows] of open) if (!pages[id]) { for (const w of windows.values()) w.frame?.remove(); open.delete(id); }
   for (const [id, all] of Object.entries(pages)) {
     if (!open.has(id)) open.set(id, new Map(all.filter((w) => w.opens).map((w) => [w.name, w])));
-    // The app may be called something else since.
-    for (const w of all) if (open.get(id).has(w.name)) open.get(id).get(w.name).title = w.title;
+    for (const w of all) {
+      const had = open.get(id).get(w.name);
+      if (!had) continue;
+      // The app may be called something else since.
+      had.title = w.title;
+      // What a frame may do is settled when its page loads.
+      if (had.microphone !== w.microphone) {
+        had.microphone = w.microphone;
+        had.frame?.remove();
+        had.frame = null;
+        if (shown?.which?.[0] === id && shown.which[1] === w.name) await own.show_window({ ...shown, focus: false });
+      }
+    }
   }
   return pages;
 }
@@ -85,6 +98,7 @@ const own = {
     tab.location = await address(id, open.get(id).get(name).path);
   },
   async show_window({ which, margins, focus }) {
+    shown = { which, margins };
     const w = which && open.get(which[0])?.get(which[1]);
     for (const f of frames.children) f.classList.toggle("away", f !== w?.frame);
     if (!w) return;
@@ -93,7 +107,7 @@ const own = {
       w.frame = h("iframe", { title: w.title });
       // All but leading this page somewhere else.
       w.frame.sandbox = "allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-pointer-lock";
-      w.frame.allow = "clipboard-read; clipboard-write; fullscreen";
+      w.frame.allow = `clipboard-read; clipboard-write; fullscreen${w.microphone ? "; microphone; on-device-speech-recognition" : ""}`;
       w.frame.src = await address(which[0], w.path);
       frames.append(w.frame);
     }

@@ -119,6 +119,7 @@ try {
   r = await call("/echo?x=1", { pass, method: "POST", body: "hello" });
   check("with it, the call gets through", r.status === 200 && r.json.body === "hello" && r.json.method === "POST", r.text);
   check("the app sees its address on the internet", r.json.url === `https://${HOST}/echo?x=1`, r.json.url);
+  check("a browser there is told that its pages get no microphone, as nobody allowed it, and no camera", r.headers["permissions-policy"] === "camera=(), microphone=()", r.headers["permissions-policy"]);
   check("and who calls", isDeepStrictEqual(JSON.parse(r.json.headers["cell-caller"]), { pass: made.id, name: "Claude", in: "program" }), r.json.headers["cell-caller"]);
   check("but not the pass, the session or what the tunnel says", !r.text.includes(pass) && !Object.keys(r.json.headers).some((h) => /authorization|session|forwarded|tailscale/.test(h)), Object.keys(r.json.headers).join());
   r = await call("/echo", { headers: { "cell-pass": pass, authorization: "Bearer the-app-s-own" } });

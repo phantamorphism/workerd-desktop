@@ -8,6 +8,7 @@ rust-version.workspace = true
 cell-host.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tauri-plugin-dialog = "2"
 tauri.workspace = true
 
 # The versions that Tauri uses.
@@ -16,8 +17,8 @@ block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSBitmapImageRep", "NSImage", "NSImageRep", "NSResponder", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSData", "NSDictionary", "NSError", "NSString"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKPreferences", "WKSnapshotConfiguration", "WKWebView", "WKWebViewConfiguration"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKFrameInfo", "WKPreferences", "WKSecurityOrigin", "WKSnapshotConfiguration", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cairo-rs = { version = "0.22", features = ["png"] }
-webkit2gtk = "3.1"
+webkit2gtk = { version = "3.1", features = ["v2_24"] }
