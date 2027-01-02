@@ -5,7 +5,7 @@ import { createHmac } from "node:crypto";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { buckets, check, finish, nodeApp, nodeSays, queues, site, sleep, temp, until } from "./lib.mjs";
+import { buckets, check, finish, nodeApp, nodeSays, queues, site, sleep, temp, until, wasmApp, wasmSays } from "./lib.mjs";
 
 const wrangler = process.env.WRANGLER ? [process.env.WRANGLER] : ["npx", "--yes", "wrangler@4.177.0"];
 const env = { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" };
@@ -98,6 +98,12 @@ try {
   stops.push(nd.stop);
   const said = await (await fetch(nd.origin)).json();
   check("packages get Node's modules by their short names there", deploys(node) && isDeepStrictEqual(said, nodeSays), JSON.stringify(said));
+
+  const compiled = make("wasm", wasmApp());
+  const cd = await dev(compiled, 8897, "dev-example-wasm.jsonc");
+  stops.push(cd.stop);
+  const sums = await (await fetch(cd.origin)).json();
+  check("packages with a .wasm file work there too, and each Worker has its own", deploys(compiled) && isDeepStrictEqual(sums, wasmSays), JSON.stringify(sums));
 
   const loader = make("loader", "test/loader");
   check("an app that loads code passes a dry run, and it says what that needs", deploys(loader) && loader.said.includes("needs a paid Workers plan"));

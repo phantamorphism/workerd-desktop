@@ -288,16 +288,23 @@ There's no bundler to set up. `npm run cloudflare` puts the same packages in wha
 - **With a `build` in `app.json`,** the app sees to its packages there, and Cell leaves that alone.
 - **pnpm, Yarn, Bun and workspaces** work once you've run their own install. Cell doesn't run those, nor npm where the
   project's `.npmrc` could have it run another program. It says what to run instead.
-- **Not every package works.** One that needs a native program or a `.wasm` file doesn't, and one made for Node may need
-  the flag `nodejs_compat`.
+- **WebAssembly** works as on Cloudflare: `import it from "some-package/it.wasm"` gives a `WebAssembly.Module`, also with
+  `?module` behind it.
+- **Not every package works.** One that needs a native program doesn't, and one made for Node may need the flag
+  `nodejs_compat`.
 
 ## While you work on it
 
 An app from a folder starts again by itself when you save its code, its `app.json` or its packages. Its data stays, and its
-pages load again. Anything else in the folder doesn't count, and a save that changes nothing in the workers does nothing.
+pages load again. Anything else in the folder doesn't count, such as logs, and neither does `npm ci` or a build that gives the same workers.
 
+- **An update with Git is one save.** After a `git pull`, Cell waits for the rest of it: for `npm ci` if `package-lock.json`
+  changed, and for a build if the workers have files in them that Git ignores. The app goes on meanwhile, and then starts
+  again once. If the rest doesn't come, it starts again three minutes after the last change.
 - **With a mistake in the code,** the app goes on as it was. Cell shows the mistake above it until the next save.
 - **One that's [busy](#an-app-thats-in-the-middle-of-something)** gets to finish first, and so does a job.
+- **An app that changes its own code,** with a program of its own or in a folder that it may write in, starts again for that
+  three times at most. Then Cell says so and leaves those changes.
 - **If the new code can reach or run more,** or wants other packages, it waits for your click.
 - **To turn it off,** see **Start again when its code is saved** in the app's settings, under **Workers**.
 

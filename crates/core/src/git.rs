@@ -1,5 +1,6 @@
 //! Git, as the computer has it: its own sign-ins, and nothing of them kept or asked for here.
 
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -308,6 +309,13 @@ fn explain(last: &[String], url: &str) -> String {
         "Git couldn't do that."
     };
     format!("{what}\n\n{said}")
+}
+
+/// Which of these files a repository in `root` ignores, such as what its build makes. None if Git can't tell.
+pub fn ignored(root: &Path, files: &[PathBuf]) -> BTreeSet<PathBuf> {
+    let names = files.iter().filter_map(|f| f.to_str());
+    let args: Vec<_> = ["-c", "core.quotePath=false", "check-ignore", "--"].into_iter().chain(names).collect();
+    git(root, &args, LOOK, &Cancel::default(), None).unwrap_or_default().lines().map(PathBuf::from).collect()
 }
 
 /// Which branches and tags there are.
