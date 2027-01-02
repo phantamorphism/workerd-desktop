@@ -31,6 +31,9 @@ Apps in the manager go on when its window closes.
   cell secret <app>            lists the passwords and keys that an app asks for
   cell secret <app> <name>     sets one. It asks for the value without showing it, or reads
                                it from another program: cell secret notes KEY < key.txt
+  cell set <app>               lists the settings of an app that aren't secret, such as an address
+  cell set <app> <name> <value>    fills one in, for this computer. With --default in place of the
+                               value, it's the app's own again
   cell backup [app]            copies the data of one app, or of all, to the place for backups
   cell backup --to <place>     says where that is from now on: a folder, s3://<bucket>,
                                r2://<account>/<bucket>, or off
@@ -171,7 +174,7 @@ function installed() {
 const flag = { type: "boolean" }, text = { type: "string" };
 let args;
 try {
-  args = parseArgs({ allowPositionals: true, options: { standalone: flag, headless: flag, yes: flag, now: flag, scripts: flag, delete: flag, no: flag, port: text, listen: text, data: text, name: text, to: text, endpoint: text, region: text, every: text, days: text, help: { ...flag, short: "h" }, version: { ...flag, short: "v" } } });
+  args = parseArgs({ allowPositionals: true, options: { standalone: flag, headless: flag, yes: flag, now: flag, scripts: flag, delete: flag, no: flag, default: flag, port: text, listen: text, data: text, name: text, to: text, endpoint: text, region: text, every: text, days: text, help: { ...flag, short: "h" }, version: { ...flag, short: "v" } } });
 } catch (e) { stop(`${e.message}\n\n${HELP}`); }
 const { values, positionals } = args;
 if (values.help) { console.log(HELP); process.exit(0); }
@@ -181,12 +184,13 @@ for (const [option, variable] of [["port", "CELL_PORT"], ["listen", "CELL_LISTEN
 if (values.data) process.env.CELL_DATA = resolve(values.data);
 
 if (values.no && positionals[0] !== "allow") stop("--no goes with cell allow <app> <service>.");
+if (values.default && positionals[0] !== "set") stop("--default goes with cell set <app> <name>.");
 
-// What's on the internet has commands of its own, and so do accounts. They name an app in Cell's list.
-if (["connect", "disconnect", "allow", "share", "unshare", "pass", "end-pass", "tunnel"].includes(positionals[0])) {
+// What's on the internet has commands of its own, and so do accounts and an app's settings. They name an app in Cell's list.
+if (["set", "connect", "disconnect", "allow", "share", "unshare", "pass", "end-pass", "tunnel"].includes(positionals[0])) {
   if (positionals.length > 4) stop("That's more than it takes. `cell --help` shows how.");
   if (values.standalone || values.headless) stop(`cell ${positionals[0]} is for the manager's apps.`);
-  const { bin, env } = programs("nothing"), { status, error } = spawnSync(join(bin, "cell-core"), [...positionals, ...(values.no ? ["--no"] : [])], { stdio: "inherit", env: { ...process.env, ...env } });
+  const { bin, env } = programs("nothing"), { status, error } = spawnSync(join(bin, "cell-core"), [...positionals, ...(values.no ? ["--no"] : []), ...(values.default ? ["--default"] : [])], { stdio: "inherit", env: { ...process.env, ...env } });
   if (error) stop(error.message, 1);
   process.exit(status ?? 1);
 }

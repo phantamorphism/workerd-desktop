@@ -16,19 +16,20 @@ use crate::build;
 pub(crate) const BUILD: &str = "build";
 
 /// The config of a published app. It was made with the app, so where a class has data that had another name here before, this
-/// makes one with that key, beside links to the rest.
-pub(crate) fn config(made: &Path, out: &Path, moved: &BTreeMap<String, String>) -> Result<PathBuf, String> {
+/// makes one with that key, beside links to the rest. `settle` puts in what holds on this computer.
+pub(crate) fn config(made: &Path, out: &Path, moved: &BTreeMap<String, String>, settle: impl FnOnce(&str) -> String) -> Result<PathBuf, String> {
     let plain = made.join(build::CONFIG);
-    if moved.is_empty() {
+    let at = |path: &Path| { let path = path.display().to_string(); move |e: std::io::Error| format!("{path}: {e}") };
+    let before = fs::read_to_string(&plain).map_err(at(&plain))?;
+    let text = settle(&before);
+    if moved.is_empty() && text == before {
         return Ok(plain);
     }
-    let at = |path: &Path| { let path = path.display().to_string(); move |e: std::io::Error| format!("{path}: {e}") };
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out).map_err(at(out))?;
     for file in fs::read_dir(made).map_err(at(made))?.flatten().filter(|f| f.file_name() != build::CONFIG) {
         symlink(file.path(), out.join(file.file_name())).map_err(at(out))?;
     }
-    let text = fs::read_to_string(&plain).map_err(at(&plain))?;
     let mut parts = text.split(build::KEY);
     let mut new = parts.next().unwrap_or_default().to_owned();
     for part in parts {

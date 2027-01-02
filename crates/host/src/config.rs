@@ -75,6 +75,10 @@ pub struct App {
     /// nothing until they choose. So this says what each is for, and never where it is.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub folders: BTreeMap<String, Folder>,
+    /// What can differ from one computer to the next and isn't secret, such as the address of a server or how much to do at
+    /// once. Whoever uses the app fills these in, and until then each has its default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, ToFill>,
     /// A fixed port. Without one, the app gets a free port and keeps it between runs if it can.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
@@ -144,6 +148,62 @@ pub struct Folder {
     /// Whether the app also wants to change and delete what's in it. Otherwise it only reads.
     #[serde(default, skip_serializing_if = "is_no")]
     pub write: bool,
+}
+
+/// A setting that someone fills in for the app, on the computer that Cell runs on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ToFill {
+    /// What it is, in a few words, such as "The address of your music server". Whoever fills it in reads this.
+    pub about: String,
+    /// What the worker gets while nobody filled it in. Without one, the name isn't in `env` until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Value>,
+    /// Text, a number, or a switch that's on or off. Only needed without a default, and text if left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Sort>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Sort {
+    Text,
+    Number,
+    Switch,
+}
+
+impl Sort {
+    fn of(value: &Value) -> Option<Self> {
+        match value {
+            Value::String(_) => Some(Self::Text),
+            Value::Number(_) => Some(Self::Number),
+            Value::Bool(_) => Some(Self::Switch),
+            _ => None,
+        }
+    }
+
+    /// What someone typed, as this kind of value.
+    pub fn read(self, text: &str) -> Result<Value, String> {
+        match self {
+            Self::Text => Ok(text.into()),
+            Self::Number => serde_json::from_str(text.trim()).ok().filter(Value::is_number).ok_or_else(|| format!("{text} isn't a number")),
+            Self::Switch => match text.trim() {
+                "on" | "true" => Ok(true.into()),
+                "off" | "false" => Ok(false.into()),
+                _ => Err(format!("it's on or off, and not {text}")),
+            },
+        }
+    }
+}
+
+impl ToFill {
+    pub fn kind(&self) -> Sort {
+        self.kind.or_else(|| self.default.as_ref().and_then(Sort::of)).unwrap_or(Sort::Text)
+    }
+
+    pub fn fits(&self, value: &Value) -> bool {
+        Sort::of(value) == Some(self.kind())
+    }
 }
 
 /// A queue. Its settings are Cloudflare's, and so is what they are when left out.
@@ -602,6 +662,8 @@ pub enum Binding {
     Added(Added),
     /// A secret, by the name it is stored under.
     Secret(Secret),
+    /// One of this app's `settings`: text, a number, or `true` or `false`.
+    Setting(String),
     /// An account that someone linked with Cell, `github` or `cloudflare`, once they let this app use it. The worker gets
     /// something that stands in for the key, and Cell puts the key in its place on the way to that service.
     Connection(String),
@@ -1481,6 +1543,17 @@ impl App {
                 return err(format!("folders.{name}.about"), "say what the app wants it for. People choose a folder by that".into());
             }
         }
+        for (name, s) in &self.settings {
+            if !is_name(name) {
+                return err(format!("settings.{name}"), "use letters, digits, - and _ in the name".into());
+            }
+            if s.about.trim().is_empty() {
+                return err(format!("settings.{name}.about"), "say what it is. People fill it in by that".into());
+            }
+            if s.default.as_ref().is_some_and(|v| !s.fits(v)) {
+                return err(format!("settings.{name}.default"), if s.kind.is_some() { "this isn't of the kind that \"kind\" says".into() } else { "give text, a number, true or false".into() });
+            }
+        }
         for (name, t) in &self.topics {
             if !is_name(name) {
                 return err(format!("topics.{name}"), "use letters, digits, - and _ in a topic's name".into());
@@ -1662,6 +1735,9 @@ impl App {
                 Binding::Job(t) if !self.jobs.contains_key(t) => return err(at, format!("there is no job \"{t}\"")),
                 Binding::Folder(t) if !self.folders.contains_key(t) => {
                     return err(at, format!("there is no folder \"{t}\". Add it to \"folders\", with what it's for. Which one it is, someone chooses in Cell"));
+                }
+                Binding::Setting(t) if !self.settings.contains_key(t) => {
+                    return err(at, format!("there is no setting \"{t}\". Add it to \"settings\", with what it is"));
                 }
                 Binding::Queue(t) if !self.queues.contains_key(t) => {
                     return err(at, format!("there is no queue \"{t}\". Add it to \"queues\""));
@@ -1854,6 +1930,11 @@ mod tests {
             (r#"{"workers":{"web":{"bindings":{"F":{"folder":"/Users/me/Pictures"}}}}}"#, "app.json, workers.web.bindings.F: there is no folder \"/Users/me/Pictures\""),
             (r#"{"folders":{"../up":{"about":"x"}}}"#, "app.json, folders.../up: use letters"),
             (r#"{"folders":{"photos":{"about":" "}}}"#, "app.json, folders.photos.about: say what"),
+            (r#"{"settings":{"../up":{"about":"x"}}}"#, "app.json, settings.../up: use letters"),
+            (r#"{"settings":{"server":{"about":" "}}}"#, "app.json, settings.server.about: say what"),
+            (r#"{"settings":{"server":{"about":"x","default":["a"]}}}"#, "app.json, settings.server.default: give text, a number"),
+            (r#"{"settings":{"server":{"about":"x","default":"a","kind":"number"}}}"#, "app.json, settings.server.default: this isn't of the kind"),
+            (r#"{"workers":{"web":{"bindings":{"SERVER":{"setting":"server"}}}}}"#, "app.json, workers.web.bindings.SERVER: there is no setting \"server\""),
             (r#"{"folders":{"photos":{"about":"x","path":"/Users/me"}}}"#, "app.json, folders.photos.path: unknown field"),
             (r#"{"services":{"db":{}}}"#, "app.json, services.db.command: name the program to start, or give it a container"),
             (r#"{"workers":{"web":{"objects":{"Box":{"container":{"image":{"dockerfile":"Dockerfile"},"network":"none"}}}}}}"#, "app.json, workers.web.objects.Box.container.network: use \"public\" or \"all\""),

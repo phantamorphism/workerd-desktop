@@ -134,6 +134,13 @@ export function renameFolder(app, from, to) {
   return true;
 }
 
+/** What someone filled in is filed under its name too, so after this they fill it in again. */
+export function renameSetting(app, from, to) {
+  if (!renameKey(app.settings, from, to)) return false;
+  for (const { b } of bindings(app)) if (b.setting === from) b.setting = to;
+  return true;
+}
+
 /** Renames a point where extensions add things. */
 export function renamePoint(app, from, to) {
   if (!to || from === to || app.accepts.includes(to)) return false;
@@ -211,7 +218,7 @@ export function tidy(app) {
   for (const [name, o] of Object.entries(app.offers ?? {})) if (typeof o === "object" && !o.shared) app.offers[name] = o.worker;
   if (app.extends) drop(app.extends, "adds", empty);
   for (const a of app.extends?.adds ?? []) drop(a, "info", (v) => v == null || v === "");
-  for (const k of ["services", "windows", "jobs", "queues", "topics", "folders", "port", "public", "frames", "accepts", "offers", "brings"]) drop(app, k, empty);
+  for (const k of ["services", "windows", "jobs", "queues", "topics", "folders", "settings", "port", "public", "frames", "accepts", "offers", "brings"]) drop(app, k, empty);
   drop(app, "access", (v) => v === "windows");
   return app;
 }

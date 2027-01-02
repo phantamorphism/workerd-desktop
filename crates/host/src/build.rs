@@ -32,6 +32,43 @@ pub fn connection_variable(service: &str) -> String {
 /// What Cell's own part of a worker's way out says to get such a key.
 pub const ASKS_KEYS: &str = "CONNECTION_ASKS";
 
+/// What stands in the config for a setting of the app, until `settle` puts its value there.
+fn setting_variable(name: &str) -> String {
+    format!("SETTING_{name}")
+}
+
+/// Puts what someone filled in for the app's settings into a config that was made without it. What isn't there, a setting or
+/// a secret that isn't in the environment, leaves no name in the worker's `env` either, as on Cloudflare.
+pub fn settle(config: &str, app: &App, filled: &BTreeMap<String, Value>, unset: &BTreeSet<String>) -> String {
+    let from = ", fromEnvironment = \"";
+    let mut out = String::with_capacity(config.len());
+    for line in config.split_inclusive('\n') {
+        // Each binding of a worker has a line to itself. Those of Cell's own workers don't.
+        let found = line.strip_prefix(BINDING).and_then(|l| l.trim_end().strip_suffix("\"),")?.rsplit_once(from));
+        match found {
+            Some((_, variable)) if unset.contains(variable) => {}
+            Some((name, variable)) if let Some((to, s)) = variable.strip_prefix("SETTING_").and_then(|to| app.settings.get_key_value(to)) => {
+                if let Some(value) = filled.get(to).filter(|v| s.fits(v)).or(s.default.as_ref()) {
+                    writeln!(out, "{BINDING}{name}, {}),", plain(value)).unwrap();
+                }
+            }
+            _ => out += line,
+        }
+    }
+    out
+}
+
+/// How each binding of a worker begins in the config.
+const BINDING: &str = "        (name = ";
+
+/// A value that a worker finds in its `env`.
+fn plain(value: &Value) -> String {
+    match value {
+        Value::String(s) => format!("text = {}", quote(s)),
+        v => format!("json = {}", quote(&v.to_string())),
+    }
+}
+
 /// The same for the key of a service.
 pub fn key_variable(service: &str) -> String {
     format!("KEY_{service}")
@@ -405,8 +442,8 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
         Binding::App(to) => format!("service = {}", quote(&format!("host/app/{to}"))),
         Binding::Local(at) => format!("service = {}", quote(&format!("local/{at}"))),
         Binding::Key(service) => format!("fromEnvironment = {}", quote(&key_variable(service))),
-        Binding::Value(Value::String(s)) => format!("text = {}", quote(s)),
-        Binding::Value(v) => format!("json = {}", quote(&v.to_string())),
+        Binding::Setting(name) => format!("fromEnvironment = {}", quote(&setting_variable(name))),
+        Binding::Value(v) => plain(v),
     };
     format!("(name = {}, {value})", quote(name))
 }
@@ -414,12 +451,12 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
 /// What a list of sites and a worker's secrets need on the way out: a worker of Cell's own, if there is anything to do.
 fn way_out(name: &str, w: &Worker) -> Option<String> {
     let parsed = |all: &[String]| all.iter().map(|s| Site::parse(s).expect("checked")).collect::<Vec<_>>();
-    let mut keys: std::collections::BTreeMap<&str, Vec<Site>> = Default::default();
+    let mut keys: BTreeMap<&str, Vec<Site>> = Default::default();
     for k in w.bindings.values().filter_map(|b| if let Binding::Secret(s) = b { s.hidden() } else { None }) {
         keys.entry(&k.name).or_default().extend(parsed(&k.sites));
     }
     let sites = if let Network::Sites(all) = &w.network { Some(parsed(all)) } else { None };
-    let links: std::collections::BTreeSet<_> = w.bindings.values().filter_map(|b| if let Binding::Connection(to) = b { connections::service(to) } else { None }).map(|s| s.id).collect();
+    let links: BTreeSet<_> = w.bindings.values().filter_map(|b| if let Binding::Connection(to) = b { connections::service(to) } else { None }).map(|s| s.id).collect();
     if keys.is_empty() && links.is_empty() && sites.is_none() {
         return None;
     }
@@ -566,7 +603,7 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>, wasm: &BTreeMap<&str, Vec<
     // Only with this can one worker call another's scheduled().
     host("gate", ".gate.js", if app.handlers().is_empty() { &[] } else { &["service_binding_extra_handlers"] }, gate);
     let added = app.added();
-    for a in added.iter().map(|(a, _)| a).collect::<std::collections::BTreeSet<_>>() {
+    for a in added.iter().map(|(a, _)| a).collect::<BTreeSet<_>>() {
         host(&format!("host/added/{}", at(a)), ".added.js", &[], vec![service("HOST", "host"), text("AT", &at(a))]);
     }
     if app.uses_windows() {
@@ -594,7 +631,7 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>, wasm: &BTreeMap<&str, Vec<
         writeln!(s, "    (name = {}, external = (address = {}, {how})),", quote(&format!("local/{text}")), quote(&format!("{}:{}", at.host, at.port))).unwrap();
     }
     if app.has_queues() {
-        let mut bindings: Vec<_> = app.queues.values().filter_map(|q| q.consumer.as_ref()).collect::<std::collections::BTreeSet<_>>().into_iter().map(|w| service(&format!("on/{w}"), &format!("worker/{w}"))).collect();
+        let mut bindings: Vec<_> = app.queues.values().filter_map(|q| q.consumer.as_ref()).collect::<BTreeSet<_>>().into_iter().map(|w| service(&format!("on/{w}"), &format!("worker/{w}"))).collect();
         if app.calls_host() {
             bindings.push(service("HOST", "host"));
         }

@@ -10,6 +10,7 @@ mod commands;
 mod connections;
 mod display;
 mod events;
+mod filled;
 mod folders;
 mod git;
 mod login;

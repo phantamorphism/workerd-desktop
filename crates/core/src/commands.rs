@@ -245,6 +245,9 @@ impl Core {
                 registry.find(&id)?;
                 say(secrets::delete(&id, &name)?)
             }),
+            // --- What isn't secret, and someone fills in for this computer ---
+            "filled" => with!(args, |id: String| say(self.filled(&id)?)),
+            "fill_in" => with!(args, |id: String, name: String, value: Option<Value>| say(self.fill_in(&id, &name, value)?)),
             // --- Folders that someone chooses for an app ---
             "folders" => with!(args, |id: String| say(self.folders_of(&id)?)),
             "look_at_folder" => with!(args, |dir: PathBuf, host: Option<String>| say(self.look_at_folder(&dir, host.as_deref())?)),

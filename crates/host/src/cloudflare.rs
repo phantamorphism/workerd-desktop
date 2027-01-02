@@ -176,6 +176,12 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Project, String> 
     for (worker, key, to) in app.workers.iter().flat_map(|(worker, w)| w.bindings.iter().filter_map(move |(key, b)| if let Binding::Connection(to) = b { Some((worker, key, to)) } else { None })) {
         notes.push(format!("Cell's connections aren't there. Give {key} of {worker} a token of its own, made at {} for what the app does.", connections::service(to).expect("checked").name));
     }
+    for (worker, w) in &app.workers {
+        for (key, s) in w.bindings.iter().filter_map(|(key, b)| if let Binding::Setting(name) = b { Some((key, &app.settings[name])) } else { None }) {
+            let now = if s.default.is_some() { "has its default there, as a variable" } else { "isn't there until you add a variable" };
+            notes.push(format!("{key} of {worker} {now}: {}.", s.about.trim().trim_end_matches('.')));
+        }
+    }
     if app.workers.values().any(|w| w.network != Network::Public) {
         notes.push("\"network\" in app.json doesn't hold there: every Worker can reach the internet.".into());
     }
@@ -299,6 +305,9 @@ fn config(app: &App, name: &str, w: &Worker, script_name: &str, script: &impl Fn
             Binding::Offered(_) | Binding::Added(_) => unreachable!("refused before"),
             // The same name in env, so the code reads it the same way.
             Binding::Secret(_) | Binding::Connection(_) => secrets.push(key.clone()),
+            Binding::Setting(name) => if let Some(v) = &app.settings[name].default {
+                vars.insert(key.clone(), v.clone());
+            },
             // What takes the service's place there is another worker, and only this app reaches it.
             Binding::Key(_) => drop(vars.insert(key.clone(), "".into())),
             Binding::Value(v) => drop(vars.insert(key.clone(), v.clone())),

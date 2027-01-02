@@ -10,8 +10,8 @@ const FOLDER: &str = ".restore";
 const READY: &str = "new";
 const BEFORE: &str = "old-";
 /// What's in an app's folder and belongs to this computer, not to the data. It stays when the data goes: the port, who
-/// gets in, and on Linux what the app's pages keep in the webview.
-pub const STAYS: [&str; 3] = ["port", "access.json", "webview"];
+/// gets in, what someone filled in for its settings, and on Linux what the app's pages keep in the webview.
+pub const STAYS: [&str; 4] = ["port", "access.json", "webview", crate::settings::FILE];
 
 /// Data that other data took the place of.
 #[derive(Debug, Clone, PartialEq)]

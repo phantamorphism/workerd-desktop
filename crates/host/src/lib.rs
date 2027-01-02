@@ -29,6 +29,7 @@ pub mod packages;
 pub mod programs;
 mod reach;
 pub mod secrets;
+pub mod settings;
 mod service;
 mod sftp;
 pub mod sites;
@@ -932,7 +933,7 @@ impl Inner {
         let state = self.state.join(&app.id);
         let token = random_hex()?;
         let asked = app.worker_secrets();
-        let mut vars = BTreeMap::new();
+        let (mut vars, mut unset) = (BTreeMap::new(), BTreeSet::new());
         for name in app.secrets() {
             let value = secrets::get(&app.id, &name).map_err(|e| {
                 // Which one it was is for the app's own log.
@@ -941,11 +942,19 @@ impl Inner {
             })?;
             match value {
                 Some(value) => drop(vars.insert(name, value)),
-                None if asked.contains(&name) => self.log(&app.id, "host", format!("the secret {name} isn't set, so workers get null for it")),
+                None if asked.contains(&name) => {
+                    self.log(&app.id, "host", format!("the secret {name} isn't set, so it isn't in the workers' env"));
+                    unset.extend([build::secret_variable(&name), build::stand_in_variable(&name)]);
+                }
                 // Its container says so.
                 None => {}
             }
         }
+        let filled = match app.settings.is_empty() {
+            true => settings::Filled::new(),
+            false => settings::read(&state)?,
+        };
+        let settle = |config: &str| build::settle(config, app, &filled, &unset);
         let gate = match app.has_containers() {
             false => None,
             true => Some(self.engine.open(app, dir, from.within.as_deref(), &vars)?),
@@ -956,11 +965,13 @@ impl Inner {
                 if let Some(sources) = self.apps().get_mut(&app.id).and_then(|a| a.sources.as_mut()) {
                     sources.files = files;
                 }
+                let at = |e: std::io::Error| format!("{}: {e}", config.display());
+                fs::read_to_string(&config).and_then(|text| fs::write(&config, settle(&text))).map_err(at)?;
                 config
             }
             Some(_) => {
                 fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
-                package::config(&dir.join(package::BUILD), &state.join("build"), moved)?
+                package::config(&dir.join(package::BUILD), &state.join("build"), moved, settle)?
             }
         };
         let mut assets = BTreeMap::new();

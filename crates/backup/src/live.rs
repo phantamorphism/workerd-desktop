@@ -20,7 +20,7 @@ use crate::database::{self, LOG};
 use crate::{Answer, Work, at};
 
 /// What's in an app's folder and isn't its data: what Cell makes anew at each start, and what belongs to this computer.
-const LEFT_OUT: [&str; 5] = ["build", "lock", "port", "access.json", "webview"];
+const LEFT_OUT: [&str; 6] = ["build", "lock", "port", "access.json", "webview", "settings.json"];
 /// Two writes this close together can leave a file with the same time.
 const TICK: Duration = Duration::from_millis(100);
 /// The same where a disk keeps only whole seconds.
