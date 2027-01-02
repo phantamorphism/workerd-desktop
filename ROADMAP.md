@@ -293,6 +293,16 @@ Cell in is refused and the person hears what to do; one that goes away is out of
 and no `ssh` is left when no app has a folder there, or after Cell ends, however it ends. Tested with a real server on
 the same computer.
 
+## 31. New versions that change their classes
+
+An app says what became of a Durable Object class that it renamed, moved to another worker or dropped, in Cloudflare's words.
+
+**Works when** objects keep their data and their ids through a rename and a move, in Cell, in a published app and for someone who
+skips a version; going back to an older version, and a backup from before or after, have the data under the right name; what's
+deleted is shown with its size and stays until a yes; two classes that both have data are never mixed; a version that can't be
+built or fails on its first page leaves everything as it was; and the same `app.json` passes Wrangler's dry run. Nothing of it was
+deployed to a real Cloudflare account.
+
 ## Next
 
 - **Folders for an app that runs by itself,** and for a published one.
@@ -303,7 +313,7 @@ the same computer.
 - npm packages in workers (bundling), and reload on save
 - Window events to workers, menus, tray, file dialogs and notifications
 - A published app that asks for its secrets, and says so when it's already open
-- Updates, storage migrations, signing and notarizing
+- Updates for published apps, signing and notarizing
 - A hardened sandbox for apps you don't trust
 - Windows, the operating system
 

@@ -18,7 +18,7 @@ use cell_host::config::{self, Access, Container, FILE, Network};
 use cell_host::programs::{self, Step};
 use cell_host::sites::covered;
 use cell_host::tend::{Cancel, Errand};
-use cell_host::{App, Host, STOPPED, Start, StopsFor, secrets};
+use cell_host::{App, Class, Host, Now, STOPPED, Start, StopsFor, secrets};
 use crate::apps;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -76,6 +76,9 @@ pub struct Before {
     showed: bool,
     #[serde(default)]
     made: Vec<String>,
+    /// The classes whose data goes once the new version has started, as someone agreed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deletes: Vec<String>,
 }
 
 impl Before {
@@ -180,6 +183,10 @@ pub struct Change {
     grown: Vec<String>,
     /// What this one keeps that the new version has no name for.
     lost: Vec<String>,
+    /// What it deletes of what this one stored, for good.
+    deletes: Vec<String>,
+    #[serde(skip)]
+    classes: Vec<String>,
     /// The files in the clone that someone changed here. They go.
     changed: Vec<String>,
 }
@@ -389,12 +396,11 @@ fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -> Vec<Strin
     all.iter().map(|line| plain(line)).collect()
 }
 
-/// What an app's data is filed under: the folder, and how to say it. All its queues share a folder.
+/// What an app's data is filed under, apart from its classes: the folder, and how to say it. All its queues share a folder.
 fn kept_as(app: &App) -> Vec<(PathBuf, String)> {
-    let objects = app.workers.iter().flat_map(|(worker, w)| w.objects.keys().map(move |class| app.storage_key(worker, class)));
     let buckets = app.buckets().into_iter().map(str::to_owned);
     let lists = app.queues.keys().map(|q| format!("the queue {q}")).chain(app.topics.keys().map(|t| format!("the topic {t}")));
-    objects.map(|k| (Path::new("objects").join(&k), k)).chain(buckets.map(|b| (Path::new("buckets").join(&b), format!("the bucket {b}")))).chain(lists.map(|l| (PathBuf::from("queues"), l))).chain(app.jobs.keys().map(|j| (Path::new("jobs").join(j), format!("the runs of {j}")))).collect()
+    buckets.map(|b| (Path::new("buckets").join(&b), format!("the bucket {b}"))).chain(lists.map(|l| (PathBuf::from("queues"), l))).chain(app.jobs.keys().map(|j| (Path::new("jobs").join(j), format!("the runs of {j}")))).collect()
 }
 
 fn home(folder: &Path, id: &str, at: &At) -> PathBuf {
@@ -731,12 +737,17 @@ impl Core {
         let state = self.host().state_dir(&entry.id);
         let names = kept_as(&new);
         let has_data = |at: &Path| fs::read_dir(state.join(at)).is_ok_and(|mut d| d.next().is_some());
-        let lost = old.iter().flat_map(kept_as).filter(|k| !names.contains(k) && has_data(&k.0)).map(|(_, name)| name).collect();
+        self.host().check_classes(&new)?;
+        let gone: Vec<_> = self.host().classes(&new)?.into_iter().filter(|c| c.objects > 0).collect();
+        let say = |c: &Class| format!("{} ({} {}, {})", plain(&c.name), c.objects, if c.objects == 1 { "object" } else { "objects" }, programs::size(c.bytes));
+        let (deletes, classes) = gone.iter().filter(|c| c.now == Now::Deleted).map(|c| (say(c), c.name.clone())).unzip();
+        let left = gone.iter().filter(|c| c.now == Now::Left).map(say);
+        let lost = left.chain(old.iter().flat_map(kept_as).filter(|k| !names.contains(k) && has_data(&k.0)).map(|(_, name)| name)).collect();
         let grown = match &old {
             Some(old) => grown(Some((old, &entry.dir)), (&new, &new_dir)).into_iter().chain(self.more_outside(&entry.id, old, &new)).collect(),
             None => vec![format!("The {FILE} here can't be read, so what's new in it isn't known")],
         };
-        Ok(Change { from: origin.at.label(), to: stage.at.label(), app, grown, lost, changed: self.own_work(&entry.id, origin) })
+        Ok(Change { from: origin.at.label(), to: stage.at.label(), app, grown, lost, deletes, classes, changed: self.own_work(&entry.id, origin) })
     }
 
     /// Puts a new version in the place of the one that's here. It's made ready while the old one runs. The old one
@@ -756,7 +767,7 @@ impl Core {
         let _hold = self.clones.hold(format!("app {id}"), "This app is being updated already.")?;
         let (entry, origin) = self.origin(id)?;
         let change = self.change(&entry, &origin, stage)?;
-        if !agreed && !(change.grown.is_empty() && change.lost.is_empty() && change.changed.is_empty()) {
+        if !agreed && !(change.grown.is_empty() && change.lost.is_empty() && change.deletes.is_empty() && change.changed.is_empty()) {
             return Err(format!("{} changes what {} can do here, so someone has to agree first.", change.to, entry.name));
         }
         if origin.at.commit == stage.at.commit {
@@ -797,7 +808,8 @@ impl Core {
         let up = self.is_up(id) || self.comes_back(id);
         let showed = !up || self.host().shows(id);
         let name = App::load(&dir).ok().map(|a| a.name);
-        let old = was.clone().unwrap_or(Before { dir: entry.dir.clone(), at: origin.at.clone(), showed, made: origin.made.clone() });
+        let old = was.clone().unwrap_or(Before { dir: entry.dir.clone(), at: origin.at.clone(), showed, made: origin.made.clone(), deletes: Vec::new() });
+        let old = Before { deletes: change.classes, ..old };
         let made = changed(&home, &stage.at.commit).unwrap_or_default();
         let listed = (if was.is_none() { copies.drop() } else { Ok(()) }).and_then(|()| {
             self.registry.edit(id, |e| {
@@ -879,6 +891,12 @@ impl Core {
                 }
                 let old = App::load(&before.dir);
                 self.registry.edit(id, |e| if let Some(g) = &mut e.git { g.before = None })?;
+                // Nothing goes back to the old version from here on.
+                for name in &before.deletes {
+                    if let Err(e) = self.delete_gone(entry, name) {
+                        eprintln!("{}: {e}", entry.name);
+                    }
+                }
                 old.iter().for_each(|old| self.spare(old));
                 if now.is_none_or(|at| at.commit != before.at.commit) {
                     clear(&self.clones.home(id, &before.at));
@@ -913,6 +931,12 @@ impl Core {
                 Err(problem)
             }
         }
+    }
+
+    /// Deletes what a class stored, if app.json still says that it's gone.
+    fn delete_gone(&self, entry: &Entry, name: &str) -> Answer<()> {
+        let (host, app) = (self.host(), App::load(&entry.dir)?);
+        if host.classes(&app)?.iter().any(|c| c.name == name && c.now == Now::Deleted) { host.delete_class(&app, name) } else { Ok(()) }
     }
 
     /// Takes an app out of the list. Its data stays, and so does its folder, unless that's a clone of Cell's own.
@@ -1036,7 +1060,6 @@ mod tests {
         assert_eq!(said.len(), 8);
         assert!(grown(Some((&new, here)), (&old, here)).is_empty() && grown(Some((&old, here)), (&old, here)).is_empty());
         assert_eq!(grown(None, (&old, here)).len(), 2);
-        assert_eq!(kept_as(&old)[0].1, "web.Room");
 
         let boxes = |more: &str| app(&format!(r#","workers":{{"web":{{"main":"a.js","objects":{{"Room":{{"container":{{"image":{{"dockerfile":"Dockerfile"}}{more}}}}}}}}}}}"#));
         let (plain, mounts) = (boxes(""), boxes(r#","fuse":true"#));

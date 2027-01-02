@@ -270,6 +270,11 @@ impl Backups {
         Busy { _occupied: self.occupied(), turn, work }
     }
 
+    /// Whether a copy of this app is being made or put back right now.
+    pub fn works_on(&self, id: &str) -> bool {
+        self.turn(id).work.lock().unwrap().is_some()
+    }
+
     fn occupied(&self) -> Occupied<'_> {
         self.busy.fetch_add(1, Ordering::SeqCst);
         Occupied(&self.busy)

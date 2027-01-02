@@ -7,7 +7,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::config::{Access, Added, Address, App, Assets, Binding, Bucket, Gives, Network, Protocol, Worker};
+use crate::config::{Access, Added, Address, App, Assets, Binding, Bucket, Gives, Network, Protocol, State, Worker};
 use crate::engine::{self, Gate};
 use crate::sites::Site;
 
@@ -163,7 +163,10 @@ pub(crate) fn bundle(program: &Path, app: &App, w: &Worker, dir: &Path, out: &Pa
 pub(crate) fn worker(app: &App, dir: &Path, name: &str, out: &Path, esbuild: &Path, within: Option<&Path>) -> Result<(), String> {
     let w = &app.workers[name];
     let exports = bundle(esbuild, app, w, dir, out, within)?;
-    match w.objects.keys().find(|class| !exports.contains(class)) {
+    if let Some((class, _)) = w.former().find(|(class, o)| o.state == State::Deleted && exports.contains(class)) {
+        return Err(format!("{}, workers.{name}.objects.{class}: its state is \"deleted\", and {} still exports it. Take it out of the code first", crate::config::FILE, w.main));
+    }
+    match w.classes().map(|(class, _)| class).find(|class| !exports.contains(class)) {
         Some(class) => Err(format!("{}, workers.{name}.objects.{class}: {} doesn't export this class", crate::config::FILE, w.main)),
         None => Ok(()),
     }
@@ -171,6 +174,8 @@ pub(crate) fn worker(app: &App, dir: &Path, name: &str, out: &Path, esbuild: &Pa
 
 /// Where a built app's config is, in the folder that `build` wrote.
 pub(crate) const CONFIG: &str = "workerd.capnp";
+/// What's in front of the key that a class files its data under, which is letters, digits, dots, - and _.
+pub(crate) const KEY: &str = "uniqueKey = \"";
 
 /// Writes the workers and the workerd config into `out`, and returns the config's path.
 /// `gate` is where workerd finds the container engine. Without one the workers are only tried out.
@@ -404,19 +409,19 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
             writeln!(s, "        {},", binding(app, name, key, b)).unwrap();
         }
         writeln!(s, "      ],").unwrap();
-        if !w.objects.is_empty() {
-            let spaces = w.objects.iter().map(|(class, o)| {
+        if w.classes().next().is_some() {
+            let spaces = w.classes().map(|(class, o)| {
                 let container = o.container.as_ref().map_or(String::new(), |c| {
                     let tag = |image| quote(&engine::tag(&app.id, name, class, image));
                     let images = c.images.keys().map(|i| format!("(name = {}, image = {})", quote(i), tag(Some(i))));
                     let usual = c.image.as_ref().map_or(String::new(), |_| format!("imageName = {}, ", tag(None)));
                     format!(", container = ({usual}images = {})", list(images))
                 });
-                format!("(className = {}, uniqueKey = {}, enableSql = true{container})", quote(class), quote(&app.storage_key(name, class)))
+                format!("(className = {}, {KEY}{}\", enableSql = true{container})", quote(class), app.storage_key(name, class))
             });
             writeln!(s, "      durableObjectNamespaces = {},", list(spaces)).unwrap();
             writeln!(s, "      durableObjectStorage = (localDisk = \"objects\"),").unwrap();
-            if let Some(Gate { socket, session, .. }) = gate.filter(|_| w.objects.values().any(|o| o.container.is_some())) {
+            if let Some(Gate { socket, session, .. }) = gate.filter(|_| w.classes().any(|(_, o)| o.container.is_some())) {
                 writeln!(
                     s,
                     "      containerEngine = (localDocker = (socketPath = {}, sessionId = {}, containerEgressInterceptorImage = {})),",
@@ -549,7 +554,7 @@ fn config(app: &App, dir: &Path, gate: Option<&Gate>) -> Result<String, String> 
     // Not a network that allows nobody: workerd looks a name up before it turns the address away, and that alone can carry
     // something out.
     s += "    (name = \"network/none\", worker = (\n      modules = [(name = \"none.js\", esModule = \"export default { fetch() { throw new Error('this worker has no network') } }\")],\n      compatibilityDate = \"2026-12-01\",\n    )),\n";
-    if app.workers.values().any(|w| !w.objects.is_empty()) {
+    if app.has_objects() {
         s += "    (name = \"objects\", disk = (writable = true)),\n";
     }
     s += "  ],\n  sockets = [(name = \"main\", http = (), service = \"gate\")],\n";

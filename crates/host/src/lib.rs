@@ -13,6 +13,7 @@
 
 mod build;
 mod calls;
+mod classes;
 mod clock;
 pub mod cloudflare;
 pub mod config;
@@ -56,6 +57,7 @@ use serde_json::{Value, json};
 use calls::Route;
 use config::Gives;
 pub use calls::WindowCall;
+pub use classes::{Class, Now};
 use clock::{Clock, Run};
 pub use clock::{Ran, Shown as Schedule};
 pub use config::App;
@@ -271,6 +273,8 @@ struct Inner {
     clock: Clock,
     jobs: Arc<Jobs>,
     engine: Arc<Engine>,
+    /// Whoever notes which class has which data, or deletes some.
+    classes: Mutex<()>,
     /// Wakes the thread that looks at the clock.
     look: (Mutex<bool>, Condvar),
     closing: AtomicBool,
@@ -868,9 +872,17 @@ impl Inner {
         self.set(&id, Status::Starting);
         let filled = programs::fill(&mut app, &dir, from.programs.as_deref());
         let spec = filled.and_then(|()| {
+            let settled = {
+                let _alone = self.classes.lock().unwrap();
+                classes::settle(&mut app, &self.state.join(&id))?
+            };
             // Its jobs start from this one.
             self.apps().get_mut(&id).unwrap().app = Some(Arc::new(app.clone()));
-            self.prepare(&app, &dir, from)
+            let spec = self.prepare(&app, &dir, from, &settled.moved)?;
+            // Only now that this version can be built.
+            settled.note(&self.state.join(&id))?;
+            settled.said.into_iter().for_each(|line| self.log(&id, "host", line));
+            Ok(spec)
         });
         let spec = spec.and_then(|spec| self.order(&Order::Start(Box::new(spec))));
         if let Err(reason) = spec {
@@ -891,7 +903,7 @@ impl Inner {
         }
     }
 
-    fn prepare(&self, app: &App, dir: &Path, from: &Start) -> Result<Spec, String> {
+    fn prepare(&self, app: &App, dir: &Path, from: &Start, moved: &BTreeMap<String, String>) -> Result<Spec, String> {
         let state = self.state.join(&app.id);
         let token = random_hex()?;
         let asked = app.worker_secrets();
@@ -917,7 +929,7 @@ impl Inner {
             None => build::build(app, dir, &state.join("build"), &self.tools.esbuild, from.within.as_deref(), gate.as_ref())?,
             Some(_) => {
                 fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
-                dir.join(package::BUILD).join(build::CONFIG)
+                package::config(&dir.join(package::BUILD), &state.join("build"), moved)?
             }
         };
         let mut assets = BTreeMap::new();
@@ -965,7 +977,7 @@ impl Inner {
             services,
             servers,
             doors: gate.as_ref().map(|g| g.doors.clone()).unwrap_or_default(),
-            has_objects: app.workers.values().any(|w| !w.objects.is_empty()),
+            has_objects: app.has_objects(),
             has_buckets: !app.buckets().is_empty(),
             has_queues: app.has_queues(),
             experimental: app.kept().iter().any(|(_, k)| !k.seen) || !assets.is_empty() || !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.loads_code() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
@@ -1248,6 +1260,7 @@ impl Host {
                     (inner.on_event)(Event::Waiting);
                 },
             ),
+            classes: Mutex::default(),
             look: (Mutex::new(false), Condvar::new()),
             closing: AtomicBool::new(false),
             tools,
@@ -1530,6 +1543,32 @@ impl Host {
     /// whoever has checked who is asking.
     pub fn gate(&self, id: &str) -> Option<(u16, String)> {
         self.inner.way_to(id)
+    }
+
+    /// What each Durable Object class of an app has, with this app.json: its own classes, and what's left of others.
+    pub fn classes(&self, app: &App) -> Result<Vec<Class>, String> {
+        classes::show(app, &self.state_dir(&app.id))
+    }
+
+    /// Whether the app gives the data of one class to another from its next start.
+    pub fn moves_classes(&self, app: &App) -> bool {
+        classes::moves(app, &self.state_dir(&app.id))
+    }
+
+    /// Why the app couldn't start with the data that's here, if its classes don't fit that.
+    pub fn check_classes(&self, app: &App) -> Result<(), String> {
+        classes::check(app, &self.state_dir(&app.id))
+    }
+
+    /// Deletes what a class stored, for good. The app has to be stopped if it has that class.
+    pub fn delete_class(&self, app: &App, name: &str) -> Result<(), String> {
+        let _alone = self.inner.classes.lock().unwrap();
+        let used = |app: &App| name.split_once('.').is_some_and(|(worker, class)| app.object(worker, class).is_some());
+        let runs = !matches!(self.status(&app.id), Status::Stopped | Status::Failed { again: None, .. });
+        if runs && (used(app) || self.app(&app.id).is_none_or(|app| used(&app))) {
+            return Err(format!("{} uses {name}. Stop it first", app.name));
+        }
+        classes::delete(app, &self.state_dir(&app.id), name)
     }
 
     /// An app's own folder of data. Its Durable Objects are in `objects`, and

@@ -185,10 +185,11 @@ export function update(app, does) {
         run: () => invoke("git_update", { job, id: app.id, agreed: true }),
         then: async () => { close(); await does.changed(app.id); },
       });
-      if (![change.grown, change.lost, change.changed].some((l) => l.length)) return go();
+      if (![change.grown, change.lost, change.deletes, change.changed].some((l) => l.length)) return go();
       show(`Update ${app.name} to ${change.to}?`, { no: () => drop(job), submit: go },
         change.grown.length > 0 && [h("p", {}, "This version does more than the one you have:"), lines(change.grown)],
         change.lost.length > 0 && [h("p", {}, "It has no name for some of what's saved now. That stays on the disk, and the app won't see it:"), lines(change.lost)],
+        change.deletes.length > 0 && [h("p", {}, "It deletes this for good, once it has started. Backups from before still have it:"), lines(change.deletes)],
         change.changed.length > 0 && [h("p", {}, "You changed these files in Cell's copy. The new version's take their place:"), lines(change.changed)],
         h("footer", {}, button("Cancel", () => { drop(job); close(); }), main("Update")));
     },

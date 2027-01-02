@@ -89,8 +89,10 @@ So for an app that people update:
 
 - **Changing how data is stored is the app's own job,** when it starts or when it first reads something old. Keep it in
   one transaction where you can. A new version can meet data from any version before it.
-- **Keep the names of Durable Object classes and workers.** Data is filed under them. To rename one, set `storageKey`
-  to the old `<worker>.<Class>`, or the new one starts empty. Cell warns about this, but can't fix it.
+- **Say what became of a Durable Object class** that's renamed, moved or gone, [in `objects`](../README.md#when-a-class-gets-another-name),
+  and leave that in for those who skip versions. Without it a renamed class starts empty. Cell warns about that.
+- **Data of a class that's `deleted`** is shown with its size first, and goes once the new version has started.
+- **Keep the names of workers,** or set `storageKey` to the old `<worker>.<Class>`.
 - **Keep the `id`.** With another one it's another app, and Cell refuses it as an update.
 - **Let the first page fail if something is wrong.** A page that answers and then shows an error counts as started.
 - **Expect alarms and messages twice.** Schedules wait until the new version has started. workerd runs an alarm that's
