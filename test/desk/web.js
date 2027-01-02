@@ -29,6 +29,7 @@ export default {
     } catch (e) { return Response.json({ threw: e.message }); }
   },
   async pressed(press, env, ctx) {
+    console.log(`heard ${press.on} ${press.id} ${press.window ?? ""}`);
     await heard(env).add({ ...press, waits: typeof ctx?.waitUntil });
     // What an app with an icon would do: the tick goes where it was chosen.
     if (press.id === "pin") await env.MENUS.setMenu([{ label: "Note", items: [{ id: "pin", label: "Pinned now", checked: true }] }]);
