@@ -52,10 +52,12 @@ try {
   // A limit, and another class that gets one.
   await p.fill("[data-key='c/web/Box/memory']", "256");
   await p.fill("[data-key='c/web/Box/grace']", "30");
+  await p.choose("[data-key='c/web/Box/network']", "all");
+  await p.choose("[data-key='c/web/Box/network']", "public");
   const pid = async () => (await c.ask("apps"))[0].status.pid, before = await pid();
   await p.click("Save and restart");
   const wrote = await until(() => { const it = JSON.parse(readFileSync(file)).workers.web.objects.Box.container; return it.memory && it; }, 50) ?? {};
-  check("limits go into app.json", wrote.memory === 256 && wrote.grace === 30 && !("cpus" in wrote) && !("fuse" in wrote), JSON.stringify(wrote));
+  check("limits go into app.json", wrote.memory === 256 && wrote.grace === 30 && !("cpus" in wrote) && !("fuse" in wrote) && !("network" in wrote), JSON.stringify(wrote));
   await until(async () => ![before, undefined].includes(await pid()));
   await (await c.app(B))("/box/one/look", { method: "POST", body: "" });
   const id = docker("ps", "-q", "--filter", `label=dev.cell.app=${B}`, "--filter", "label=dev.cell.class")[0], most = docker("inspect", id, "--format", "{{.HostConfig.Memory}}")[0];
@@ -97,9 +99,9 @@ try {
   got = await look("git_look_update", { n: 2, id: F });
   let r = await c.ask("git_update", { job: got.job, id: F, agreed: true });
   check("a Dockerfile outside of its repository is refused", /there is no|leads out of/.test(r?.error), r?.error);
-  put(3, { container: { image: { dockerfile: "Dockerfile" } } }, { Dockerfile: "FROM node:22-alpine\nRUN exit 3\n" });
+  put(3, { container: { image: { dockerfile: "Dockerfile" }, network: "all" } }, { Dockerfile: "FROM node:22-alpine\nRUN exit 3\n" });
   got = await look("git_look_update", { n: 3, id: F });
-  check("an update that brings containers says so", got.grown?.length === 1 && got.grown[0].startsWith("It runs Linux containers on this computer, with Docker."), got.grown ?? got.error);
+  check("an update that brings containers says so", got.grown?.[0].startsWith("It runs Linux containers on this computer, with Docker.") && got.grown[1]?.startsWith("Its containers can reach this computer and your local network"), got.grown ?? got.error);
   r = await c.ask("git_update", { job: got.job, id: F, agreed: false });
   check("and waits for a yes", /has to agree first/.test(r?.error), r?.error);
   got = await look("git_look_update", { n: 4, id: F });

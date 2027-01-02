@@ -54,11 +54,11 @@ export function live(now, { id, act, when, ask }) {
 }
 
 export function draw(app, now, does) {
-  const { input, edit, remove } = does, some = classes(app).some((c) => c.container);
+  const { input, edit, pick, remove } = does, some = classes(app).some((c) => c.container);
   return [
     standing(app).map(([name, c]) => own(app, name, c, does)),
     h("section", {}, button("Add container", () => edit(add), { class: "add" })),
-    some && h("p", { class: "hint" }, "Each Durable Object of a class here can have a Linux container of its own, which its code starts with ctx.container, as on Cloudflare. They stop with the app. They reach the internet only as far as the code lets them, and this computer's network only when the worker may."),
+    some && h("p", { class: "hint" }, "Each Durable Object of a class here can have a Linux container of its own, which its code starts with ctx.container, as on Cloudflare. They stop with the app. They reach the internet only as far as the code lets them, and this computer and its network only if that's chosen here, whatever its worker may."),
     classes(app).filter((c) => c.container).map(({ worker, name, container: c }) => {
       const at = (a) => a.workers[worker].objects[name].container, key = (k) => `c/${worker}/${name}/${k}`;
       const limit = (label, k, usual, hint) => field(label, input(key(k), c[k], (a, v) => { at(a)[k] = number(v); }, { placeholder: usual }), hint);
@@ -73,6 +73,7 @@ export function draw(app, now, does) {
           Object.entries(c.images ?? {}).map(([n, i]) => file(i, (a) => at(a).images[n], n, `Dockerfile of ${n}`)),
           limit("Memory, in MB", "memory", "Any amount"), limit("Processors", "cpus", "All of them"),
           limit("Seconds to finish in", "grace", "None"),
+          field("What it can reach", pick(key("network"), c.network ?? "public", [["public", "The internet"], ["all", "The internet, this computer and its network"]], (a, v) => { at(a).network = v; })),
           check(key("fuse"), "Can mount folders (FUSE)", c.fuse, (on) => edit((a) => { at(a).fuse = on; }), { hint: "A program in it can then get out, if it wants to" })));
     }),
     h("section", {}, h("h3", {}, "On this computer"), live(now, does)),

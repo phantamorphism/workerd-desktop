@@ -14,13 +14,17 @@
         "Agent": { "object": "Agent" },
         "Online": { "object": "Online" },
         "Mounts": { "object": "Mounts" },
-        "Near": { "object": "near.Near" }
+        "Near": { "object": "near.Near" },
+        "Beside": { "object": "near.Beside" }
       }
     },
     "near": {
       "main": "src/near.js",
       "network": "all",
-      "objects": { "Near": { "container": { "image": { "dockerfile": "image/Dockerfile" } } } }
+      "objects": {
+        "Near": { "container": { "image": { "dockerfile": "image/Dockerfile" }, "network": "all" } },
+        "Beside": { "container": { "image": { "dockerfile": "image/Dockerfile" } } }
+      }
     }
   },
   "entry": "web",

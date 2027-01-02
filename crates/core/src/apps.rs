@@ -272,7 +272,7 @@ impl Links {
         let connects = app.connections().into_iter().map(str::to_owned).collect();
         let open_offers = app.open_offers().map(str::to_owned).collect();
         let addresses = app.addresses().into_iter().map(str::to_owned).collect();
-        let network = Network::widest(app.workers.values().map(|w| &w.network).chain(app.standing().into_iter().map(|(_, s)| &s.network)));
+        let network = Network::widest(app.workers.values().map(|w| &w.network).chain(app.standing().into_iter().map(|(_, s)| &s.network)).chain(app.containers().into_iter().map(|(_, _, c)| &c.network)));
         Self { containers: app.has_containers(), classes: !app.containers().is_empty(), network, asks, connects, open_offers, addresses, topics, follows, folders, uses, kinds, shares, icon: app.icon.is_some(), frames: app.frames, outside: app.outside, accepts: app.accepts, extends: app.extends }
     }
 }
@@ -338,6 +338,8 @@ pub struct Found {
     loads: bool,
     /// Whether its containers can mount folders, which makes their walls weaker.
     fuse: bool,
+    /// Whether its containers can reach this computer and its network.
+    near: bool,
     /// Whether anything on this computer can call it.
     open: bool,
     secrets: Vec<String>,
@@ -424,6 +426,7 @@ fn found(dir: PathBuf, app: App) -> Found {
         beside: app.standing().into_iter().map(|(name, s)| plain(&gets(name, s))).collect(),
         loads: app.loads_code(),
         fuse: app.containers().iter().any(|(_, _, c)| c.fuse),
+        near: app.containers().iter().any(|(_, _, c)| c.network == Network::All),
         open: app.access == Access::Local,
         secrets: app.secrets(),
         links: Links::of(app),

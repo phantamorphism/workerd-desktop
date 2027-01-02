@@ -323,6 +323,9 @@ pub(crate) fn grown(old: Option<(&App, &Path)>, (new, new_dir): (&App, &Path)) -
     if has(new, |c| c.fuse) && !old_app.is_some_and(|o| has(o, |c| c.fuse)) {
         all.push("Its containers can mount folders (FUSE). A program that wants to can get out of one with that, and then reach your files and your network".into());
     }
+    if has(new, |c| c.network == Network::All) && !old_app.is_some_and(|o| has(o, |c| c.network == Network::All)) {
+        all.push("Its containers can reach this computer and your local network, and what answers there without a password".into());
+    }
     for (name, now) in new.standing() {
         let before = old_app.and_then(|o| o.services.get(name)?.container.as_ref());
         if before.is_none_or(|before| apps::gets_more(before, now)) {

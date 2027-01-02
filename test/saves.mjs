@@ -178,6 +178,14 @@ try {
   await calm();
   const runs = (await c.ask("logs", { id })).filter((l) => /its code was saved/.test(l.text)).length;
   check("many saves in a row are one", r?.said === 30 && (await pid()) === r.pid, `${JSON.stringify(r)}, ${runs} in all`);
+  const both = [];
+  for (let i = 0; i < 12; i++) {
+    save("src/web.ts", web(40 + i));
+    await sleep(450 + i * 50);
+    both.push((await c.ask("restart", { id })).error, (await get()).said === 40 + i ? undefined : "other code");
+    await sleep(900);
+  }
+  check("a restart by hand in the same moment doesn't get in its way", both.every((e) => e === undefined) && (await listed()).status.state === "running", both.filter(Boolean).join());
   void readFileSync; void rmSync;
 } finally {
   await c.stop();

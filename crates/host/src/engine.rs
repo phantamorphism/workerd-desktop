@@ -37,6 +37,8 @@ const WALLS: &str = include_str!("walls.sh");
 /// What the walls say once they are up, and what they end with when they can't be.
 const UP: &str = "cell: walls are up";
 const NO_WALLS: i64 = 97;
+/// Where app.json would let a class's containers out.
+const WHERE: &str = "for the container of that class";
 /// Every address that isn't on the public internet.
 const CLOSED: &str = "0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4";
 /// The label that workerd puts on all that it makes in a session.
@@ -806,7 +808,7 @@ impl Engine {
         let _ = io::copy(&mut answer, &mut back);
         drop(making);
         if let Some(name) = sidecar {
-            let _ = self.walls(run, &docker, &name, "the worker");
+            let _ = self.walls(run, &docker, &name, WHERE);
         }
         let _ = back.shutdown(Shutdown::Both);
         let _ = up.join();
@@ -829,7 +831,7 @@ impl Engine {
         }
         settings["Labels"][APP] = run.app.id.clone().into();
         if image == SIDECAR {
-            let closed = run.app.workers[worker].network != Network::All;
+            let closed = spec.network != Network::All;
             put_walls(settings, closed.then(own_addresses).as_deref());
             return need(SIDECAR).map(drop);
         }
@@ -846,7 +848,7 @@ impl Engine {
         }
         settings["Labels"][CLASS] = format!("{worker}.{class}").into();
         limit(settings, spec);
-        self.walls(run, &self.docker()?, &format!("{name}-proxy"), "the worker")
+        self.walls(run, &self.docker()?, &format!("{name}-proxy"), WHERE)
     }
 
     /// Waits until the walls around an app's container are up. Without them it doesn't start.
@@ -860,7 +862,7 @@ impl Engine {
             let now = docker.get(&format!("/containers/{sidecar}/json"))?;
             if now["State"]["Running"] != true && now["State"]["ExitCode"] == NO_WALLS {
                 let why = said.ok().and_then(|(_, text)| text.split("no walls: ").nth(1).map(|t| t.trim().to_owned())).unwrap_or_default();
-                let why = format!("Its containers could get to this computer and its network, because Docker here can't keep them in: {why}. So they don't start. To allow it, set \"network\" to \"all\" for {whose}.");
+                let why = format!("Its containers could get to this computer and its network, because Docker here can't keep them in: {why}. So they don't start. To allow it, set \"network\" to \"all\" {whose}.");
                 self.tell(run, &why);
                 return Err(why);
             }
