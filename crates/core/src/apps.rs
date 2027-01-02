@@ -42,6 +42,10 @@ pub struct Entry {
     /// Addresses in the house that someone gave it in place of those in its app.json.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub moved: BTreeMap<String, String>,
+    /// The accounts linked with Cell that someone let it use, or not, by service. Nothing for one that they haven't
+    /// answered yet, and then it doesn't get it either.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connections: BTreeMap<String, bool>,
     /// Whether someone let it use the microphone. Until someone says so, it asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub microphone: Option<bool>,
@@ -60,6 +64,13 @@ pub struct Entry {
 pub fn already(name: &str, dir: &str, address: Option<&str>) -> String {
     let from = address.map_or_else(|| format!("the folder {dir}"), str::to_owned);
     plain(&format!("{name} is in Cell already, from {from}. There's nothing to install, and nothing that you have to remove."))
+}
+
+impl Entry {
+    /// Whether it may use an account at this service.
+    pub fn may_use(&self, service: &str) -> bool {
+        self.connections.get(service) == Some(&true)
+    }
 }
 
 /// Those that this version of Cell can read.
@@ -167,7 +178,7 @@ impl Registry {
                     format!("{} has the same id, {}. Two apps with one id would share their data.", same.dir.display(), app.id)
                 });
             }
-            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), picked: BTreeMap::new(), silent: BTreeSet::new(), by_hand: false, moved: BTreeMap::new(), microphone: None, display: Display::default(), git, others: Map::new() });
+            all.push(Entry { dir, id: app.id.clone(), name: app.name, on: false, places: BTreeMap::new(), picked: BTreeMap::new(), silent: BTreeSet::new(), by_hand: false, moved: BTreeMap::new(), connections: BTreeMap::new(), microphone: None, display: Display::default(), git, others: Map::new() });
             Ok(app.id)
         })
     }
@@ -207,6 +218,8 @@ pub struct Links {
     /// What it offers to other apps, and what it asks of them, as `<app>/<offer>`.
     open_offers: Vec<String>,
     asks: Vec<String>,
+    /// The services at which it wants to use someone's account.
+    connects: Vec<String>,
     /// The widest reach that any of its workers or its own containers has.
     network: Network,
     /// Single addresses in the house that it can reach, as in app.json.
@@ -256,10 +269,11 @@ impl Links {
         let follows = app.follows().into_iter().map(|(id, topic)| format!("{id}/{topic}")).collect();
         let folders = Asked::all(&app);
         let asks = app.asks().into_iter().map(|(id, what)| format!("{id}/{what}")).collect();
+        let connects = app.connections().into_iter().map(str::to_owned).collect();
         let open_offers = app.open_offers().map(str::to_owned).collect();
         let addresses = app.addresses().into_iter().map(str::to_owned).collect();
         let network = Network::widest(app.workers.values().map(|w| &w.network).chain(app.standing().into_iter().map(|(_, s)| &s.network)));
-        Self { containers: app.has_containers(), classes: !app.containers().is_empty(), network, asks, open_offers, addresses, topics, follows, folders, uses, kinds, shares, icon: app.icon.is_some(), frames: app.frames, outside: app.outside, accepts: app.accepts, extends: app.extends }
+        Self { containers: app.has_containers(), classes: !app.containers().is_empty(), network, asks, connects, open_offers, addresses, topics, follows, folders, uses, kinds, shares, icon: app.icon.is_some(), frames: app.frames, outside: app.outside, accepts: app.accepts, extends: app.extends }
     }
 }
 

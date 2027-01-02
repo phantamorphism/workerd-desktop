@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use cell_host::tend::{Cancel, Errand};
@@ -265,14 +266,42 @@ impl Refs {
     }
 }
 
-/// Runs Git in `dir`.
+/// Gives a site, and the key with which to sign in there.
+type SignsIn = dyn Fn() -> Option<(String, String)> + Send + Sync;
+static SIGNS_IN: OnceLock<Box<SignsIn>> = OnceLock::new();
+
+/// Says what Git signs in with where it can't by itself. Only the first call counts.
+pub fn signs_in_with(f: impl Fn() -> Option<(String, String)> + Send + Sync + 'static) {
+    let _ = SIGNS_IN.set(Box::new(f));
+}
+
+/// What a server says to someone that it doesn't know, or that it doesn't show this to.
+const STRANGER: [&str; 9] = ["could not read Username", "Authentication failed", "Permission denied", "epository not found", "not found", "does not appear to be a git repository", "does not exist", "403", "401"];
+
+/// Runs Git in `dir`. Its own sign-in goes first. Where that isn't enough, an account that's linked with Cell may be.
 fn git(dir: &Path, args: &[&str], limit: Duration, cancel: &Cancel, about: Option<&str>) -> Answer<String> {
+    let url = about.unwrap_or_default();
+    let last = match once(dir, args, limit, cancel, url, None)? {
+        Ok(out) => return Ok(out),
+        Err(last) => last,
+    };
+    let stranger = { let said = last.join("\n"); STRANGER.iter().any(|p| said.contains(p)) };
+    let key = SIGNS_IN.get().filter(|_| stranger).and_then(|gives| gives()).filter(|(site, _)| url.starts_with(&format!("{site}/")));
+    let Some((site, key)) = key else { return Err(explain(&last, url)) };
+    once(dir, args, limit, cancel, url, Some((&site, &key)))?.map_err(|last| explain(&last, url))
+}
+
+/// One try. With a key, Git uses that at its site and nothing else, and keeps it nowhere. The inner error is what Git said.
+fn once(dir: &Path, args: &[&str], limit: Duration, cancel: &Cancel, url: &str, key: Option<(&str, &str)>) -> Answer<Result<String, Vec<String>>> {
     cancel.check()?;
     // No hook runs, of this user's or of the repository's, and a connection that says nothing for a minute is over.
     let always = ["core.hooksPath=/dev/null", "core.fsmonitor=false", "http.lowSpeedLimit=1", "http.lowSpeedTime=60", "gc.auto=0", "maintenance.auto=false"];
-    let args = always.iter().flat_map(|a| ["-c", a]).chain(args.iter().copied());
-    let http = about.is_some_and(|url| url.starts_with("http:"));
-    let env = [
+    // Without the first of these, the helpers that are set up here would hear of the key too, and keep it.
+    let helper = key.map(|(site, _)| format!("credential.{site}.helper=!f() {{ test \"$1\" = get && echo username=x-access-token && echo \"password=$CELL_GIT_KEY\"; }}; f"));
+    let signs_in = helper.iter().flat_map(|h| ["-c", "credential.helper=", "-c", h]);
+    let args = always.iter().flat_map(|a| ["-c", a]).chain(signs_in).chain(args.iter().copied());
+    let http = url.starts_with("http:");
+    let mut env = vec![
         ("LC_ALL", "C"),
         // Nobody is there to type a password, so it says that it can't sign in.
         ("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", ""), ("SSH_ASKPASS_REQUIRE", "never"), ("GCM_INTERACTIVE", "never"),
@@ -281,10 +310,11 @@ fn git(dir: &Path, args: &[&str], limit: Duration, cancel: &Cancel, about: Optio
         ("GIT_ALLOW_PROTOCOL", if http { "https:ssh:file:http" } else { "https:ssh:file" }),
         ("GIT_CEILING_DIRECTORIES", dir.parent().and_then(Path::to_str).unwrap_or("/")),
     ];
+    env.extend(key.map(|(_, key)| ("CELL_GIT_KEY", key)));
     let errand = Errand { env: &env, ..Errand::new("git", args, dir, limit) };
     let done = errand.run(cancel, &|_| {}).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { missing() } else { format!("git: {e}") })?;
     cancel.check()?;
-    if done.ok { Ok(done.out) } else { Err(explain(&done.last, about.unwrap_or_default())) }
+    Ok(if done.ok { Ok(done.out) } else { Err(done.last) })
 }
 
 fn missing() -> String {
@@ -303,8 +333,8 @@ fn explain(last: &[String], url: &str) -> String {
         "The server doesn't answer. Check the address and the connection."
     } else if has(&["Host key verification failed"]) {
         "This computer hasn't met that server over ssh yet. Connect to it once in a terminal with ssh, and then try again."
-    } else if has(&["could not read Username", "Authentication failed", "Permission denied", "epository not found", "not found", "does not appear to be a git repository", "does not exist", "403", "401"]) {
-        return format!("There's no such repository, or Git on this computer isn't signed in to see it. This works once the same does in a terminal: git ls-remote {url}\n\n{said}");
+    } else if has(&STRANGER) {
+        return format!("There's no such repository, or Git on this computer isn't signed in to see it. This works once the same does in a terminal: git ls-remote {url}{}\n\n{said}", if url.starts_with("https://github.com/") { "\nOr link an account that can see it, in Cell's Settings under Connections." } else { "" });
     } else {
         "Git couldn't do that."
     };

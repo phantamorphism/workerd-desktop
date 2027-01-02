@@ -47,7 +47,11 @@ async function drive(program, env, capabilities) {
       for (let i = 0; ; i++) {
         const el = await (what.startsWith("css:") ? page.css(what.slice(4)) : page.button(what));
         // The page may be drawn again between finding and clicking.
-        try { return await call("POST", `${s}/element/${el}/click`, {}); } catch (e) { if (i > 5) throw new Error(`can't click ${what}: ${e.message}`); await sleep(100); }
+        try {
+          // WebKit takes one that's half outside the window for one in sight, and clicks at its middle.
+          await page.run((e) => e.scrollIntoView({ block: "nearest" }), { [ELEMENT]: el });
+          return await call("POST", `${s}/element/${el}/click`, {});
+        } catch (e) { if (i > 5) throw new Error(`can't click ${what}: ${e.message}`); await sleep(100); }
       }
     },
     /** Opens the settings of the app that shows, at one of the tabs there. */

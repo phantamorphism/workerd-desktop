@@ -2,6 +2,7 @@ import * as art from "./art.js";
 import * as backups from "./backups.js";
 import { choose, opened, reopen } from "./choose.js";
 import * as cfg from "./config.js";
+import * as connections from "./connections.js";
 import * as containers from "./containers.js";
 import * as display from "./display.js";
 import { $, ask, bar, button, bytes, check, closeDialog, code, crumb, desktop, dialog, empty, facts, field, folderForm, glyph, h, icon, invoke, listen, oneOf, problem, title } from "./dom.js";
@@ -31,7 +32,7 @@ let setup = false;
 /** Whether the sidebar is only a strip of icons. */
 let folded = false;
 /** What isn't about one app has the whole of the main part. Each has load() and draw(). */
-const PAGES = { market: { load: market.load, draw: () => market.draw(shop) }, settings: { load: settings.load, draw: () => settings.draw(() => apps, renderSide) } };
+const PAGES = { market: { load: market.load, draw: () => market.draw(shop) }, settings: { load: settings.load, draw: () => settings.draw(() => apps, renderSide, waits) } };
 let page = null;
 /** What the core says about itself. */
 let hello = {};
@@ -272,6 +273,7 @@ const KINDS = {
   queue: { name: "Queue", says: "Sends messages to a queue from the Queues tab, for a worker to deal with later." },
   topic: { name: "Topic", says: "Tells everyone who follows a topic from the Queues tab that something happened." },
   secret: { name: "Secret", says: "A password or key. Type its name here, and its value under Secrets." },
+  connection: { name: "Your account", says: "An account at GitHub or Cloudflare, once someone lets the app use theirs. The worker never sees the key." },
   assets: { name: "Its own files", says: "The folder of files that this worker serves, to read one of them." },
   windows: { name: "App windows", says: "Lets the worker open, close and retitle this app's windows." },
   app: { name: "Another app", says: "Something that another app here offers, to ask it questions." },
@@ -331,6 +333,7 @@ function bindingRow(app, worker, name, b) {
         input(`${at}/for`, s.for.join(" "), (a, v) => { const all = v.split(/[\s,]+/).filter(Boolean); set(a, all.length ? { ...s, for: all } : s.name); }, { mono: true, placeholder: "Any site", "aria-label": `Sites that get ${s.name}` }),
         h("small", {}, s.for.length ? (s.seen ? "The worker sees it, because it signs with it." : "Only these sites get it. The worker never sees it.") : "To keep it to one site, name that here."));
     },
+    connection: () => pick(`${at}/to`, b.connection, [["github", "GitHub"], ["cloudflare", "Cloudflare"]], set, props),
     value: () => input(`${at}/to`, cfg.showValue(b.value), (a, v) => set(a, cfg.readValue(v)), props),
   }[fromAdded(b) ? "" : kind] ?? (fromAdded(b) && (() => sharedName(`${at}/to`, fromAdded(b), (a, v) => { fromAdded(a.workers[worker].bindings[name]).name = v; }, props)));
   const kinds = [...Object.entries(KINDS).filter(([value]) => value !== "key" || keyed.length || kind === "key").map(([value, k]) => ({ value, ...k })), ...newKinds().filter((k) => k.by.id !== app.id).map((k) => ({ value: k.from, name: k.name, says: k.about }))];
@@ -341,7 +344,7 @@ function bindingRow(app, worker, name, b) {
     if (!new_) return { [k]: k === "bucket" && had ? had : first[k] };
     return { [new_.gives === "bucket" ? "bucket" : "added"]: { from: k, name: had || "files" } };
   };
-  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", key: keyed[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", folder: Object.keys(app.folders ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, app: openOffers()[0] ?? "", local: "", assets: true, windows: true, busy: true, loader: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
+  const first = { object: objects[0] ?? "", worker: Object.keys(app.workers).find((w) => w !== worker) ?? "", service: Object.keys(app.services ?? {})[0] ?? "", key: keyed[0] ?? "", bucket: "files", job: Object.keys(app.jobs ?? {})[0] ?? "", folder: Object.keys(app.folders ?? {})[0] ?? "", queue: Object.keys(app.queues ?? {})[0] ?? "", topic: Object.keys(app.topics ?? {})[0] ?? "", secret: name, connection: "github", app: openOffers()[0] ?? "", local: "", assets: true, windows: true, busy: true, loader: true, extensions: app.accepts?.[0] ?? "", offered: "", value: "" };
   return h("div", { class: "row binding" },
     input(`${at}/name`, name, (a, v, el) => { if (cfg.renameKey(a.workers[worker].bindings, name, v)) open.get(current).blank.delete(b); else el.value = name; }, { mono: true, "aria-label": `Name of binding ${name}` }),
     choose(`${at}/kind`, kind, kinds, (k) => edit((a) => { a.workers[worker].bindings[name] = chosen(k); }), { label: `Kind of ${name}` }),
@@ -623,6 +626,7 @@ const views = {
       h("section", { id: "can-reach" }, h("h3", {}, `What ${x.name} can reach`), market.reach(x, apps.find((a) => a.id === x.extends?.app))),
       microphone.draw(own, (allow) => act(id, async () => { await invoke("set_microphone", { id, allow }); await refresh(); render(); })),
       (each.length > 1 || x.beside.length > 0) && h("section", {}, h("h3", {}, "Each of its workers"), h("dl", { class: "ui-facts" }, each.map(([name, w]) => [h("dt", {}, name), h("dd", {}, market.sites(w.network))]))),
+      x.connects.length > 0 && h("section", {}, h("h3", {}, "Your accounts"), connections.switches(own, aboutAccounts)),
       x.asks.length > 0 && h("section", {}, h("h3", {}, "Asks other apps"), x.asks.map((what) => { const [to, offer] = what.split("/"); return asking(own, what, `${named(to)}, for ${offer}`, apps.some((a) => a.id === to) ? (running(to) ? null : `${named(to)} isn't running`) : "That app isn't here"); })),
       by.length > 0 && h("section", {}, h("h3", {}, "Is asked by"), by.map(([a, what]) => asking(a, what, `${a.name}, for ${what.split("/")[1]}`))),
       x.addresses.length > 0 && h("section", {}, h("h3", {}, "Single addresses"), x.addresses.map((from) => {
@@ -743,6 +747,11 @@ function renderSide() {
   renderMemory();
 }
 
+function redrawAccounts() {
+  if (page === "settings") settings.redrawConnections();
+  else if (!page) setup && tab === "reach" ? render() : renderHead();
+}
+
 /** Draws a part of the page again, and gives the keyboard back to what had it there. */
 function keepFocus(at, draw) {
   const key = document.hasFocus() && at.contains(document.activeElement) && document.activeElement.dataset.key;
@@ -804,6 +813,12 @@ const does = {
   render: () => { view.wantFocus(); render(); },
 };
 
+/** What someone is asked about accounts needs of this page. */
+const aboutAccounts = {
+  act: async (id, what) => { await act(id, what); render(); },
+  settings: async () => { await turnTo("settings"); $("connections")?.scrollIntoView({ block: "start" }); },
+};
+
 function renderHead() {
   const app = apps.find((a) => a.id === current), doc = open.get(current);
   if (page || !app || !doc) return;
@@ -812,7 +827,7 @@ function renderHead() {
   keepFocus($("main"), () => $("bar").replaceWith(bar(art.keep("bar", app), setup
     ? [crumb(app.name, () => visit(id), { "aria-label": `Back to ${app.name}`, "data-key": "back" }), title("Settings")]
     : [title(app.name), h("div", { class: "ui-grow" }, view.strip(app, doc, does)), folders.chooseButton(app, doc, renderChosen, settle), git.updateButton(app, shop), view.out(app, doc, does)], sliders)));
-  if (!setup) return $("problem").replaceChildren(...[waiting.notice(id, when), newer(app), view.covers(app, doc) && problem(doc.notice), containers.trouble(troubles[id])].filter(Boolean));
+  if (!setup) return $("problem").replaceChildren(...[waiting.notice(id, when), newer(app), ...connections.notices(app, apps, aboutAccounts), view.covers(app, doc) && problem(doc.notice), containers.trouble(troubles[id])].filter(Boolean));
   const head = $("head");
   keepFocus(head, () => head.replaceChildren(...[
     h("div", { class: "top" }, h("h1", { class: "ui-head" }, app.name), h("div", { class: "ui-row" },
@@ -825,6 +840,7 @@ function renderHead() {
     h("p", { class: "where" }, dot(app), h("span", {}, s.state === "running" ? `Running on port ${s.port}` : LABEL[s.state]), h("code", { class: "ui-mono", title: app.dir }, app.git ? `${app.at} · ${git.shortly(app.git.address)}` : app.dir)),
     waiting.notice(id, when),
     newer(app),
+    ...connections.notices(app, apps, aboutAccounts),
     staying(id) && h("div", { class: "ui-row" }, h("span", { class: "ui-soft" }, staying(id).says), button("Stop that too", staying(id).end, { "data-key": "stop-kept" })),
     problem(wrong(app, doc)),
     tab !== "containers" && containers.trouble(troubles[id]),
@@ -1026,6 +1042,12 @@ const lookWaiting = async () => {
 };
 await listen("waiting", lookWaiting);
 // Something is shared, or no longer, or its tunnel has news.
+/** An account was linked or unlinked, or a sign-in goes on. */
+await listen("connections", async () => {
+  await connections.load();
+  if (waits(redrawAccounts)) return;
+  redrawAccounts();
+});
 await listen("outside", async () => {
   await internet.load();
   if (page === "settings") settings.redraw();
@@ -1086,7 +1108,7 @@ window.addEventListener("focus", reread);
 
 hello = await invoke("hello");
 if (hello.name) document.title = `${hello.name} · Cell`;
-await Promise.all([refresh(), internet.load(), microphone.load(), settings.loadUpdates()]);
+await Promise.all([refresh(), internet.load(), microphone.load(), settings.loadUpdates(), connections.load()]);
 await backups.load();
 $("shell").folded = folded = await invoke("folded");
 memory = await invoke("memory");
@@ -1111,7 +1133,7 @@ await listen("given", async ({ payload: id }) => {
 });
 await listen("updates", async () => { await settings.loadUpdates(); renderSide(); });
 // Some of what happened got lost.
-await listen("again", async () => { await Promise.all([refresh(), internet.load()]); await view.load(); await lookWaiting(); });
+await listen("again", async () => { await Promise.all([refresh(), internet.load(), connections.load()]); await view.load(); await lookWaiting(); });
 await select((apps.find((a) => a.id === location.hash.slice(1)) ?? apps[0])?.id ?? null);
 if (current) await offerBrought(current);
 await lookWaiting();

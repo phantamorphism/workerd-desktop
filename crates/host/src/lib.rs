@@ -17,6 +17,7 @@ mod classes;
 mod clock;
 pub mod cloudflare;
 pub mod config;
+pub mod connections;
 mod cron;
 mod engine;
 mod folders;
@@ -247,6 +248,8 @@ struct Running {
     app: Option<Arc<App>>,
     pid: u32,
     token: String,
+    /// What Cell's own part of its workers' way out says to get the key of a linked account.
+    asks_keys: String,
     /// What gets the host and the app's windows past its gate, for this launch.
     session: Option<String>,
     logs: VecDeque<LogLine>,
@@ -283,6 +286,7 @@ struct Inner {
     orders: Mutex<Option<ChildStdin>>,
     on_event: Box<dyn Fn(Event) + Send + Sync>,
     windows: OnceLock<Box<WindowHandler>>,
+    connections: OnceLock<Box<ConnectionHandler>>,
     folders: OnceLock<Box<FolderHandler>>,
     /// To other computers that have such folders.
     lines: sftp::Lines,
@@ -300,6 +304,8 @@ struct Inner {
 }
 
 type WindowHandler = dyn Fn(&App, WindowCall) -> Result<Value, String> + Send + Sync;
+/// Gives an app, by its id, the key of an account at a service, or says why it doesn't get that.
+type ConnectionHandler = dyn Fn(&str, &str) -> Result<String, String> + Send + Sync;
 type FolderHandler = dyn Fn(&str, &str) -> Option<Chosen> + Send + Sync;
 
 /// An app that's held still. Nothing of its data changes until this goes, whether it runs or not.
@@ -971,8 +977,19 @@ impl Inner {
             vars.insert(build::stand_in_variable(&name), format!("key_{name}_{}", &random_hex()?[..16]));
             vars.insert(build::secret_variable(&name), value);
         }
+        let asks_keys = random_hex()?;
+        for service in app.connections() {
+            vars.insert(build::connection_variable(service), format!("key_{service}_{}", &random_hex()?[..16]));
+        }
         vars.insert("HOST_TOKEN".into(), token.clone());
-        self.apps().get_mut(&app.id).unwrap().token = token;
+        if !app.connections().is_empty() {
+            vars.insert(build::ASKS_KEYS.into(), asks_keys.clone());
+        }
+        {
+            let mut apps = self.apps();
+            let running = apps.get_mut(&app.id).unwrap();
+            (running.token, running.asks_keys) = (token, asks_keys);
+        }
         let port = choose_port(&state, app.port)?;
         let sockets = socket_dir()?;
         let (mut services, mut servers, mut keys) = <(BTreeMap<_, _>, BTreeMap<_, _>, Vec<_>)>::default();
@@ -1005,7 +1022,7 @@ impl Inner {
             has_objects: app.has_objects(),
             has_buckets: !app.buckets().is_empty(),
             has_queues: app.has_queues(),
-            experimental: app.kept().iter().any(|(_, k)| !k.seen) || !assets.is_empty() || !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.loads_code() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
+            experimental: app.kept().iter().any(|(_, k)| !k.seen) || !app.connections().is_empty() || !assets.is_empty() || !app.buckets().is_empty() || !app.handlers().is_empty() || app.has_queues() || app.loads_code() || app.added().iter().any(|(_, gives)| *gives == Gives::Bucket),
             assets,
             containers: gate.map(|g| g.session),
             env: vars,
@@ -1135,6 +1152,18 @@ impl calls::Calls for Inner {
                     self.log(&app.id, "host", why.clone());
                 }
                 route
+            }
+            // Only what Cell puts on the way out of a worker asks for this, and it alone can say `cell-asks`. Code of the app that
+            // got hold of the way to the host still gets no key.
+            ("connection", None) if app.connections().contains(&name) => {
+                if !self.apps().get(&app.id).is_some_and(|a| !a.asks_keys.is_empty() && head.get("cell-asks") == Some(a.asks_keys.as_str())) {
+                    return Route::Refuse(403, "that isn't for the app's own code".into());
+                }
+                match self.connections.get().map(|gives| gives(&app.id, name)) {
+                    Some(Ok(key)) => Route::Json(json!({ "key": key })),
+                    Some(Err(why)) => Route::Refuse(403, why),
+                    None => Route::Refuse(403, "Accounts are linked in Cell's manager, and this app runs without it.".into()),
+                }
             }
             // An app reaches only what it has a binding to, by the name in that binding.
             ("added", Some(rest)) => {
@@ -1268,6 +1297,7 @@ impl Host {
             orders: Mutex::new(supervisor.stdin.take()),
             on_event: Box::new(on_event),
             windows: OnceLock::new(),
+            connections: OnceLock::new(),
             folders: OnceLock::new(),
             lines: sftp::Lines::default(),
             clock: Clock::default(),
@@ -1312,6 +1342,12 @@ impl Host {
     /// Says who carries out what workers ask of their app's windows. Only the first call counts.
     pub fn on_windows(&self, handler: impl Fn(&App, WindowCall) -> Result<Value, String> + Send + Sync + 'static) {
         let _ = self.inner.windows.set(Box::new(handler));
+    }
+
+    /// Says who gives an app the key of an account that's linked with Cell. It's asked each time that the app uses it. Only
+    /// the first call counts.
+    pub fn on_connections(&self, handler: impl Fn(&str, &str) -> Result<String, String> + Send + Sync + 'static) {
+        let _ = self.inner.connections.set(Box::new(handler));
     }
 
     /// Says which folder someone chose for an app, by the app's id and the folder's name in `app.json`. It's asked at

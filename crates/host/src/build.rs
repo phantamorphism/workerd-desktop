@@ -8,6 +8,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
+use crate::connections;
 use crate::config::{Access, Added, Address, App, Assets, Binding, Bucket, Gives, Network, Protocol, State, Worker};
 use crate::engine::{self, Gate};
 use crate::packages;
@@ -22,6 +23,14 @@ pub fn secret_variable(name: &str) -> String {
 pub fn stand_in_variable(name: &str) -> String {
     format!("STAND_IN_{name}")
 }
+
+/// What a worker gets in place of the key of an account that's linked with Cell. The key itself is in no environment.
+pub fn connection_variable(service: &str) -> String {
+    format!("CONNECTION_{service}")
+}
+
+/// What Cell's own part of a worker's way out says to get such a key.
+pub const ASKS_KEYS: &str = "CONNECTION_ASKS";
 
 /// The same for the key of a service.
 pub fn key_variable(service: &str) -> String {
@@ -392,6 +401,7 @@ fn binding(app: &App, worker: &str, name: &str, b: &Binding) -> String {
         // app names no outbound gets this worker's own network.
         Binding::Loader(_) => "workerLoader = ()".into(),
         Binding::Secret(s) => format!("fromEnvironment = {}", quote(&if s.hidden().is_some() { stand_in_variable(s.name()) } else { secret_variable(s.name()) })),
+        Binding::Connection(to) => format!("fromEnvironment = {}", quote(&connection_variable(to))),
         Binding::App(to) => format!("service = {}", quote(&format!("host/app/{to}"))),
         Binding::Local(at) => format!("service = {}", quote(&format!("local/{at}"))),
         Binding::Key(service) => format!("fromEnvironment = {}", quote(&key_variable(service))),
@@ -409,7 +419,8 @@ fn way_out(name: &str, w: &Worker) -> Option<String> {
         keys.entry(&k.name).or_default().extend(parsed(&k.sites));
     }
     let sites = if let Network::Sites(all) = &w.network { Some(parsed(all)) } else { None };
-    if keys.is_empty() && sites.is_none() {
+    let links: std::collections::BTreeSet<_> = w.bindings.values().filter_map(|b| if let Binding::Connection(to) = b { connections::service(to) } else { None }).map(|s| s.id).collect();
+    if keys.is_empty() && links.is_empty() && sites.is_none() {
         return None;
     }
     let net = network(w);
@@ -419,6 +430,12 @@ fn way_out(name: &str, w: &Worker) -> Option<String> {
     for name in keys.keys() {
         bindings.push(format!("(name = {}, fromEnvironment = {})", quote(&format!("IS_{name}")), quote(&secret_variable(name))));
         bindings.push(format!("(name = {}, fromEnvironment = {})", quote(&format!("STAND_{name}")), quote(&stand_in_variable(name))));
+    }
+    // The key of an account isn't in here. It's asked for each time, so that taking it away from an app counts at once.
+    if !links.is_empty() {
+        let all = links.iter().map(|id| { let s = connections::service(id).expect("checked"); json!({ "id": s.id, "name": s.name, "sites": s.parsed() }) }).collect();
+        bindings.extend([json("LINKS", all), "(name = \"HOST\", service = \"host\")".into(), format!("(name = \"ASKS\", fromEnvironment = {})", quote(ASKS_KEYS))]);
+        bindings.extend(links.iter().map(|id| format!("(name = {}, fromEnvironment = {})", quote(&format!("LINK_{id}")), quote(&connection_variable(id)))));
     }
     // What a worker opens with connect() names no site that could be looked up in a list.
     let flags: &[&str] = if sites.is_none() { &["connect_pass_through"] } else { &[] };
