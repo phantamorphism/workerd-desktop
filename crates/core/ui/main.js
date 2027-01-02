@@ -654,12 +654,12 @@ function renderSide() {
   const row = (a, i, all) => [groupOf(a) !== (i ? groupOf(all[i - 1]) : "") && over(groupOf(a)), h("li", {}, h("button", { type: "button", class: `ui-item ${a.status.state}${hosted(a) ? " extension" : ""}`, "aria-current": !page && a.id === current, "data-app": a.id, "data-key": `app/${a.id}`, title: says(a), onclick: () => visit(a.id) },
     art.keep("side", a), h("span", { class: "ui-item-text" }, a.name), view.windowsOf(a.id).some((w) => w.stays && w.place === "own") && icon("out"), internet.shared(a.id) && icon("globe"), h("small", { "data-memory": a.id }), dot(a)))];
   const behind = backups.late(apps).length > 0 && "Some backups fail";
-  const go = (name, drawing, label, wrong, count) => h("li", {}, h("button", { type: "button", class: "ui-item", "data-page": name, "data-key": `page/${name}`, "aria-current": page === name, title: [label, wrong].filter(Boolean).join(" · "), onclick: () => turnTo(name) }, icon(drawing), h("span", { class: "ui-item-text" }, label), wrong && h("i", { class: "ui-dot ui-is-wait", role: "img", "aria-label": wrong }), count));
-  const newer = apps.filter((a) => a.newer).length, news = newer === 1 ? "1 app has a new version" : `${newer} apps have a new version`;
+  const cell = settings.updates()?.offer, newer = apps.filter((a) => a.newer).length, news = newer === 1 ? "1 app has a new version" : `${newer} apps have a new version`;
+  const go = (name, drawing, label, wrong, note) => h("li", {}, h("button", { type: "button", class: "ui-item", "data-page": name, "data-key": `page/${name}`, "aria-current": page === name, title: [label, wrong, name === "settings" && cell && `Cell ${cell.version} is out`].filter(Boolean).join(" · "), onclick: () => turnTo(name) }, icon(drawing), h("span", { class: "ui-item-text" }, label), wrong && h("i", { class: "ui-dot ui-is-wait", role: "img", "aria-label": wrong }), note));
   keepFocus($("side"), () => $("side").replaceChildren(
     h("header", {}, h("h1", { class: "ui-title ui-grow ui-wide" }, hello.name ?? "Cell"), glyph("plus", "Add app", () => addDialog()), glyph("side", folded ? "Open the sidebar" : "Fold the sidebar", null, { "data-ui-fold": "", "data-key": "fold" })),
     h("nav", { "aria-label": "Apps" }, h("ul", { class: "ui-list" }, nested().map(row))),
-    h("footer", {}, h("small", { id: "total", class: "ui-wide" }), h("ul", { class: "ui-list" }, go("market", "shop", "Marketplace", null, newer > 0 && h("span", { class: "count", title: news, "aria-label": news, role: "img" }, newer)), go("settings", "gear", "Settings", behind)))));
+    h("footer", {}, h("small", { id: "total", class: "ui-wide" }), h("ul", { class: "ui-list" }, go("market", "shop", "Marketplace", null, newer > 0 && h("span", { class: "count", title: news, "aria-label": news, role: "img" }, newer)), go("settings", "gear", "Settings", behind, cell && [h("small", { class: "note" }, `${cell.version} is out`), !behind && h("i", { class: "ui-dot" })])))));
   renderMemory();
 }
 
@@ -999,7 +999,7 @@ window.addEventListener("focus", async () => {
 
 hello = await invoke("hello");
 if (hello.name) document.title = `${hello.name} · Cell`;
-await Promise.all([refresh(), internet.load()]);
+await Promise.all([refresh(), internet.load(), settings.loadUpdates()]);
 await backups.load();
 $("shell").folded = folded = await invoke("folded");
 memory = await invoke("memory");
@@ -1022,6 +1022,7 @@ await listen("given", async ({ payload: id }) => {
   await visit(id);
   await offerBrought(id);
 });
+await listen("updates", async () => { await settings.loadUpdates(); renderSide(); });
 // Some of what happened got lost.
 await listen("again", async () => { await Promise.all([refresh(), internet.load()]); await view.load(); await lookWaiting(); });
 await select((apps.find((a) => a.id === location.hash.slice(1)) ?? apps[0])?.id ?? null);
