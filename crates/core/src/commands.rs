@@ -232,8 +232,8 @@ impl Core {
             }),
             // --- Folders that someone chooses for an app ---
             "folders" => with!(args, |id: String| say(self.folders_of(&id)?)),
-            "look_at_folder" => with!(args, |dir: PathBuf| say(self.look_at_folder(&dir)?)),
-            "pick_folder" => with!(args, |id: String, name: String, dir: PathBuf, write: bool| say(self.pick_folder(&id, &name, &dir, write)?)),
+            "look_at_folder" => with!(args, |dir: PathBuf, host: Option<String>| say(self.look_at_folder(&dir, host.as_deref())?)),
+            "pick_folder" => with!(args, |id: String, name: String, dir: PathBuf, host: Option<String>, write: bool| say(self.pick_folder(&id, &name, &dir, host.as_deref(), write)?)),
             "drop_folder" => with!(args, |id: String, name: String| say(self.drop_folder(&id, &name)?)),
             // --- Backups ---
             "backup_settings" => say(store.get().backup),

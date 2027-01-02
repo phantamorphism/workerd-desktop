@@ -1,23 +1,27 @@
-// Folders that someone chose for an app: what a worker gets, and that nothing outside of them is in reach.
+// Folders that someone chose for an app: what a worker gets, and that nothing outside of them is in reach. With `ssh` after it
+// the folder is on another computer, as far as Cell knows, and everything has to be the same.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { join } from "node:path";
-import { check, finish, host, sleep, temp } from "./lib.mjs";
+import { check, finish, host, sleep, temp as made } from "./lib.mjs";
+import { computer } from "./sshd.mjs";
 
+// Where it really is, as on another computer there may be no link on the way.
+const temp = realpathSync(made), far = process.argv[2] === "ssh" && await computer();
 const F = "dev.example.folder", mine = join(temp, "mine"), root = join(mine, "Holiday");
 mkdirSync(join(root, "2026"), { recursive: true });
 writeFileSync(join(root, "a.txt"), "inside");
 writeFileSync(join(root, "2026/é ü#?%41.txt"), "odd name");
 writeFileSync(join(mine, "secret.txt"), "outside");
-const h = await host(join(temp, "folders"));
+const h = await host(join(temp, "folders"), far?.env);
 let w;
 const ask = (binding, call, ...args) => w.json(`/${binding}/${call}`, args);
 const at = (binding, call, path, more = "") => `/${binding}/${call}?path=${encodeURIComponent(path)}${more}`;
 const read = async (path, range, binding = "FILES") => { const r = await w.get(at(binding, "read", path), range ? { headers: { range } } : {}); return { status: r.status, text: await r.text(), type: r.headers.get("content-type"), range: r.headers.get("content-range"), etag: r.headers.get("etag") }; };
 const put = (path, body, binding = "FILES") => w.get(at(binding, "put", path), { method: "POST", body }).then((r) => r.json());
-const choose = (name, how, dir) => h.ask(`folder ${F} ${name}${dir ? ` ${how} ${dir}` : ""}`);
+const choose = (name, how, dir) => h.ask(`folder ${F} ${name}${dir ? ` ${how} ${far ? "studio:" : ""}${dir}` : ""}`);
 const says = (r, text) => r?.threw?.includes(text) || r?.text?.includes?.(text);
 
 try {
@@ -124,4 +128,5 @@ try {
   check("no surprises", false, e.stack);
 }
 await h.quit();
+await far?.stop?.();
 finish();

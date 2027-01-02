@@ -284,7 +284,16 @@ takes a folder's place at the wrong moment, lead nowhere; an app that asks for o
 it's installed or updated and gets nothing by itself; and the folder can be changed, held to reading and taken away while
 the app runs.
 
-## 30. Connections
+## 30. A folder on another computer
+
+The same, for a folder that's reached over SSH with the system's own `ssh`.
+
+**Works when** the tests of a folder here pass for one there as well; a computer that isn't known, has another key or doesn't let
+Cell in is refused and the person hears what to do; one that goes away is out of reach at once and comes back by itself;
+and no `ssh` is left when no app has a folder there, or after Cell ends, however it ends. Tested with a real server on
+the same computer.
+
+## 31. Connections
 
 Someone links their account at GitHub or Cloudflare once, and lets the apps that ask use it.
 
@@ -295,7 +304,6 @@ in for both services. Signing in on GitHub's own page is ready, and waits for an
 
 ## Next
 
-- **A folder on another computer,** over SSH. The app stays as it is, and whoever chooses its folder says where that is.
 - **Folders for an app that runs by itself,** and for a published one.
 - **More kinds from extensions of Cell:** a mounted folder.
 

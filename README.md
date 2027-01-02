@@ -764,7 +764,7 @@ To see it, install Files from the marketplace, or run `examples/files`.
 
 ## A folder of someone's own
 
-An app can ask for a folder on the computer, such as one with notes or pictures. It says what for, and never where:
+An app can ask for a folder of files, such as one with notes or pictures. It says what for, and never where:
 
 ```json
 "bindings": { "TEXTS": { "folder": "texts" } }
@@ -774,7 +774,8 @@ An app can ask for a folder on the computer, such as one with notes or pictures.
 ```
 
 Whoever uses the app chooses the folder, under **Choose folder** in the app's bar or in its settings under **Folders**,
-where they can also change it or take it away. All of that counts at once, with no restart.
+where they can also change it or take it away. All of that counts at once, with no restart. It can be on this computer or on
+[another one](#a-folder-on-another-computer), and the app's code is the same for both.
 
 ```ts
 const folder = await env.TEXTS.info();                   // { name, write, available }, or null if none is chosen
@@ -797,13 +798,30 @@ await env.TEXTS.delete("2026/june.md");                  // for good, or a folde
   in it or is in there, where they are now. Where other apps of Cell run from, an app that may write could change them, so Cell asks once more.
 - **A file's type isn't told.** `read()` always says `application/octet-stream`. Someone else may have made what's in
   there, so think before you show it as a page.
-- **It's on the computer that Cell runs on,** also when you use Cell from a browser somewhere else. In a container, only what's in
+- **This computer is the one that Cell runs on,** also when you use Cell from a browser somewhere else. In a container, only what's in
   there or in a volume can be chosen.
 - **Backups leave it out,** since it isn't the app's. Removing the app leaves it as it is, and forgets the choice.
 - **On Cloudflare** there are no such folders, so the same app gets what it gets here without one. Use a bucket for files there.
   An app that runs with `--standalone`, or that you publish, can't ask for its folders yet either.
 
 To see it, install Plain text from the marketplace, or run `cell examples/plain-text`.
+
+### A folder on another computer
+
+Under **Choose folder**, someone can also name another computer and a folder there. Cell reaches it over SSH:
+
+- **With your own `ssh`.** It uses the keys, the settings and the known computers that `ssh` has, so names from `~/.ssh/config`
+  work. Cell asks for no password and keeps no key. `ssh me@studio.local` has to work in a terminal without asking for
+  anything, and the first time you say there yourself that it's the right computer. One whose key has changed is refused.
+- **Files only.** The other computer needs SFTP, which comes with SSH nearly everywhere. Nothing is installed or run there.
+- **When it can't be reached,** `available` in `info()` is false and the other calls throw. Once it's back they work again. A
+  call waits for up to 30 seconds. The app isn't told which computer it is.
+- **Less tight than here.** Paths can't leave the folder and links aren't followed, as on this computer. But SFTP has no way
+  to hold on to a folder while it looks, so someone who can swap files for links there, at the right moment, could get an
+  app to read or write next to it. Where that matters, use an account there that reaches only that folder.
+- **An `etag` goes by size and time,** and times there are in seconds. Two changes of the same length in one second look the same.
+- **One line for each computer,** for all apps. It ends after five minutes without use, when no app has a folder there any
+  more, and with Cell.
 
 ## Pictures in a sandboxed frame
 

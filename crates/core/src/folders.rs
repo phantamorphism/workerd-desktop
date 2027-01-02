@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cell_host::{App, Chosen, secrets};
+use cell_host::{App, Chosen, FolderAt, secrets};
 use serde::{Deserialize, Serialize};
 
 use crate::apps::{Asked, Registry};
@@ -15,11 +15,37 @@ use crate::backup::To;
 use crate::settings::Store;
 use crate::{Answer, Core, home};
 
+/// Where a folder is that someone chose, with no link on the way. One on another computer has no `folder` of its own, since
+/// a Cell from before there were those would take that for one here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Where {
+    There { ssh: There },
+    Here { folder: PathBuf },
+}
+
+/// A folder on another computer, over SSH.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct There {
+    /// As someone writes it for `ssh`, such as `me@studio.local`.
+    pub host: String,
+    pub folder: String,
+}
+
+impl Where {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Here { folder } => folder,
+            Self::There { ssh } => Path::new(&ssh.folder),
+        }
+    }
+}
+
 /// What someone chose for one of an app's folders.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Picked {
-    /// Where it really is, with no link on the way.
-    pub folder: PathBuf,
+    #[serde(flatten)]
+    pub place: Where,
     /// Whether the app may change and delete what's in it. What's here is what someone agreed to, so an app that asks
     /// for more than before still only reads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -41,7 +67,8 @@ pub struct Shown {
 /// A folder that someone may choose.
 #[derive(Serialize)]
 pub struct Found {
-    folder: PathBuf,
+    #[serde(flatten)]
+    place: Where,
     programs: Vec<String>,
 }
 
@@ -55,10 +82,14 @@ pub(crate) struct Folders {
 impl Folders {
     /// What an app has for one of its folders now.
     pub fn chosen(&self, id: &str, name: &str) -> Option<Chosen> {
-        let Picked { folder, write } = self.registry.picked(id, name)?;
-        // Cell's data may have moved there since.
-        let refused = self.refused(&folder);
-        Some(Chosen { path: folder, write, refused })
+        let Picked { place, write } = self.registry.picked(id, name)?;
+        // Cell's data may have moved there since. The name of another computer can be this one's too, so that counts there as well.
+        let refused = self.refused(place.path());
+        let place = match place {
+            Where::Here { folder } => FolderAt::Here(folder),
+            Where::There { ssh: There { host, folder } } => FolderAt::There { host, path: folder },
+        };
+        Some(Chosen { place, write, refused })
     }
 
     /// Why no app can have this folder, if that's so. Whoever reads Cell's own data can act as its user in Cell, or as
@@ -87,7 +118,9 @@ impl Folders {
     }
 
     /// The apps that run from in there, and Cell. An app that can change those can run programs here.
-    fn programs(&self, folder: &Path) -> Vec<String> {
+    fn programs(&self, place: &Where) -> Vec<String> {
+        // What runs from a folder on another computer, nobody here knows.
+        let Where::Here { folder } = place else { return Vec::new() };
         let cell = std::env::current_exe().and_then(|p| p.canonicalize()).is_ok_and(|p| p.starts_with(folder));
         let apps = self.registry.all().into_iter().filter(|e| e.dir.starts_with(folder) || folder.starts_with(&e.dir)).map(|e| e.name);
         cell.then(|| "Cell itself".to_owned()).into_iter().chain(apps).collect()
@@ -127,14 +160,25 @@ impl Core {
         let entry = self.registry.find(id)?;
         let show = |asked: Asked| {
             let picked = entry.picked.get(&asked.name).cloned();
-            let at = picked.as_ref().map(|p| p.folder.as_path());
-            Shown { problem: at.and_then(|at| self.folders.refused(at).or_else(|| problem(at))), programs: at.map(|at| self.folders.programs(at)).unwrap_or_default(), asked, picked }
+            let at = picked.as_ref().map(|p| &p.place);
+            let problem = |at: &Where| match at {
+                Where::Here { folder } => problem(folder),
+                Where::There { ssh } => match self.host().look_there(&ssh.host, &ssh.folder) {
+                    Ok((real, _)) if real == ssh.folder => None,
+                    Ok(_) => Some("Its path there has a link in it now. Choose it again".into()),
+                    Err(e) => Some(e),
+                },
+            };
+            Shown { problem: at.and_then(|at| self.folders.refused(at.path()).or_else(|| problem(at))), programs: at.map(|at| self.folders.programs(at)).unwrap_or_default(), asked, picked }
         };
         Ok(Asked::all(&App::load(&entry.dir)?).into_iter().map(show).collect())
     }
 
-    /// Whether an app can have this folder, and what to know first.
-    pub(crate) fn look_at_folder(&self, dir: &Path) -> Answer<Found> {
+    /// Whether an app can have this folder, on this computer or on `host`, and what to know first.
+    pub(crate) fn look_at_folder(&self, dir: &Path, host: Option<&str>) -> Answer<Found> {
+        if let Some(host) = host {
+            return self.look_there(host.trim(), dir.to_str().ok_or("its path isn't text")?);
+        }
         if !dir.is_absolute() {
             return Err("give the whole path of the folder".into());
         }
@@ -144,15 +188,42 @@ impl Core {
         }
         match self.folders.refused(&folder) {
             Some(why) => Err(why),
-            None => Ok(Found { programs: self.folders.programs(&folder), folder }),
+            None => {
+                let place = Where::Here { folder };
+                Ok(Found { programs: self.folders.programs(&place), place })
+            }
         }
     }
 
+    fn look_there(&self, host: &str, dir: &str) -> Answer<Found> {
+        let (folder, home) = self.host().look_there(host, dir)?;
+        if Path::new(&home).starts_with(&folder) {
+            return Err(format!("{folder} has your whole home folder on {host} in it. Choose a folder in there instead"));
+        }
+        match self.folders.refused(Path::new(&folder)) {
+            Some(why) => Err(why),
+            None => Ok(Found { place: Where::There { ssh: There { host: host.to_owned(), folder } }, programs: Vec::new() }),
+        }
+    }
+
+    /// Ends the lines to computers that no app has a folder on any more.
+    fn settle_lines(&self) {
+        let hosts: Vec<_> = self.registry.all().into_iter().flat_map(|e| e.picked.into_values()).filter_map(|p| match p.place { Where::There { ssh } => Some(ssh.host), Where::Here { .. } => None }).collect();
+        self.host().keep_lines(&hosts);
+    }
+
     /// Gives an app a folder, in place of the one that it had.
-    pub(crate) fn pick_folder(&self, id: &str, name: &str, dir: &Path, write: bool) -> Answer<()> {
+    pub(crate) fn pick_folder(&self, id: &str, name: &str, dir: &Path, host: Option<&str>, write: bool) -> Answer<()> {
         let asked = self.asked(id, name)?;
-        let picked = Picked { folder: self.look_at_folder(dir)?.folder, write: write && asked.write };
+        let same = |p: &Picked| matches!(&p.place, Where::There { ssh } if Some(&*ssh.host) == host && Path::new(&ssh.folder) == dir);
+        let place = match self.registry.picked(id, name).filter(same) {
+            // It can be held to reading also while it's out of reach.
+            Some(had) => had.place,
+            None => self.look_at_folder(dir, host)?.place,
+        };
+        let picked = Picked { place, write: write && asked.write };
         self.registry.edit(id, |e| drop(e.picked.insert(name.to_owned(), picked.clone())))?;
+        self.settle_lines();
         self.events.tell("apps", ());
         Ok(())
     }
@@ -160,6 +231,7 @@ impl Core {
     /// Takes it away again. What's in it stays as it is.
     pub(crate) fn drop_folder(&self, id: &str, name: &str) -> Answer<()> {
         self.registry.edit(id, |e| drop(e.picked.remove(name)))?;
+        self.settle_lines();
         self.events.tell("apps", ());
         Ok(())
     }
@@ -184,6 +256,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_was_chosen_is_kept_as_it_is() {
+        for kept in [r#"{"folder":"/a/b","write":true}"#, r#"{"ssh":{"host":"me@studio","folder":"/a/b"},"write":true}"#, r#"{"folder":"/a/b"}"#] {
+            assert_eq!(serde_json::to_string(&serde_json::from_str::<Picked>(kept).unwrap()).unwrap(), kept);
+        }
+        // What a later Cell may add to it isn't taken for a folder here.
+        assert!(serde_json::from_str::<Picked>(r#"{"cloud":{"folder":"/a/b"}}"#).is_err());
+    }
+
+    #[test]
     fn no_app_gets_what_cell_keeps_for_itself() {
         let temp = std::env::temp_dir().join(format!("wdt-picks-{}", std::process::id()));
         for dir in ["data/apps", "mine/photos", "mine/app", "disk/backups", "data-too"] {
@@ -200,16 +281,16 @@ mod tests {
             assert_eq!(folders.refused(&temp.join(dir)).is_none(), ok, "{dir}");
         }
         assert!(folders.refused(Path::new("/")).is_some() && ["/System", "/System/Volumes/Data", "/System/Volumes/Data/Users"].iter().all(|p| folders.refused(Path::new(p)).is_some()) && folders.refused(&home().unwrap()).is_some());
-        assert_eq!((folders.programs(&temp.join("mine")), folders.programs(&temp.join("mine/photos"))), (vec!["A".to_owned()], vec![]));
+        assert_eq!((folders.programs(&Where::Here { folder: temp.join("mine") }), folders.programs(&Where::Here { folder: temp.join("mine/photos") })), (vec!["A".to_owned()], vec![]));
 
         // What was fine when it was chosen may not be later.
-        registry.edit("a.b", |e| drop(e.picked.insert("photos".into(), Picked { folder: temp.join("mine/photos"), write: true }))).unwrap();
+        registry.edit("a.b", |e| drop(e.picked.insert("photos".into(), Picked { place: Where::Here { folder: temp.join("mine/photos") }, write: true }))).unwrap();
         assert_eq!(folders.chosen("a.b", "photos").unwrap().refused, None);
         store.change(|s| s.backup.to = Some(To::Folder(temp.join("mine/photos/backups")))).unwrap();
         assert!(folders.chosen("a.b", "photos").unwrap().refused.is_some());
         assert_eq!((folders.chosen("a.b", "other"), folders.chosen("a.c", "photos")), (None, None));
         // It stays with the app in the list, and goes with it.
-        assert_eq!(Registry::load(temp.join("data/apps.json")).unwrap().picked("a.b", "photos").unwrap().folder, temp.join("mine/photos"));
+        assert_eq!(Registry::load(temp.join("data/apps.json")).unwrap().picked("a.b", "photos").unwrap().place.path(), temp.join("mine/photos"));
         fs::remove_dir_all(temp).unwrap();
     }
 }
