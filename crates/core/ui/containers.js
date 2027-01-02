@@ -1,9 +1,9 @@
 // The containers of an app: those of its Durable Objects and its own, what Docker has of them, and what they left.
-import { renameKey, free, renameService } from "./config.js";
+import { classes as kept, renameKey, free, renameService } from "./config.js";
 import { button, bytes, check, code, field, glyph, h, icon, invoke } from "./dom.js";
 
 const number = (v) => (/^\d+(\.\d+)?$/.test(v) ? +v : v || undefined);
-const classes = (app) => Object.entries(app.workers).flatMap(([worker, w]) => Object.entries(w.objects ?? {}).map(([name, o]) => ({ worker, name, container: o.container })));
+const classes = (app) => Object.entries(app.workers).flatMap(([worker, w]) => kept(w).map(([name, o]) => ({ worker, name, container: o.container })));
 /** What a class gets first. */
 export const first = () => ({ image: { dockerfile: "Dockerfile" } });
 const standing = (app) => Object.entries(app.services ?? {}).filter(([, s]) => s.container).map(([name, s]) => [name, s.container]);

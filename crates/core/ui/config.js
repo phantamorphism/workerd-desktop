@@ -29,6 +29,14 @@ export function renameKey(object, from, to) {
 }
 
 const bindings = (app) => Object.entries(app.workers).flatMap(([worker, w]) => Object.values(w.bindings ?? {}).map((b) => ({ worker, b })));
+/** The classes that a worker has, without those that are only named for what became of them. */
+export const classes = (w) => Object.entries(w.objects ?? {}).filter(([, o]) => !o.state || o.state === "created");
+/** What a class was called before, as far as app.json says. */
+export function former(app, worker, cls) {
+  const said = Object.entries(app.workers).flatMap(([w, x]) => Object.entries(x.objects ?? {}).filter(([c, o]) => (w === worker && o.renamedTo === cls) || (o.transferredTo === worker && c === cls)).map(([c]) => (w === worker ? c : `${w}.${c}`)));
+  const key = app.workers[worker].objects[cls].storageKey;
+  return key && key !== `${worker}.${cls}` ? [...said, key] : said;
+}
 const storageKey = (app, worker, cls) => app.workers[worker].objects[cls].storageKey ?? `${worker}.${cls}`;
 /** The worker and class that an object binding means. */
 export const target = (worker, object) => (object.includes(".") ? object.split(/\.(.*)/s).slice(0, 2) : [worker, object]);
@@ -57,9 +65,13 @@ export function dropCommand(app, list, name) {
 
 /** Renames a worker. Its stored data stays with it, and whatever pointed at it still does. */
 export function renameWorker(app, from, to) {
-  const keys = Object.keys(app.workers[from].objects ?? {}).map((c) => [c, storageKey(app, from, c)]);
+  const keys = Object.keys(app.workers[from].objects ?? {}).map((c) => [c, storageKey(app, from, c)]), was = new Set(Object.values(app.workers[from].objects ?? {}).map((o) => o.renamedTo));
   if (!renameKey(app.workers, from, to)) return false;
-  for (const [c, key] of keys) app.workers[to].objects[c].storageKey = key;
+  // One that was renamed or moved here has its data by what's said of the class that it was.
+  for (const [name, w] of Object.entries(app.workers)) {
+    for (const [c, o] of Object.entries(w.objects ?? {})) if (o.transferredTo === from) { o.transferredTo = to; o.storageKey ??= `${name}.${c}`; was.add(c); }
+  }
+  for (const [c, key] of keys) if (!was.has(c)) app.workers[to].objects[c].storageKey = key;
   if (app.entry === from) app.entry = to;
   for (const { b } of bindings(app)) {
     if (b.worker === from) b.worker = to;
@@ -71,11 +83,19 @@ export function renameWorker(app, from, to) {
   return true;
 }
 
-export function renameObject(app, worker, from, to) {
-  const key = storageKey(app, worker, from);
+/** Renames a class. With `keeps`, it has data already, and app.json says for good where that went, as on Cloudflare. */
+export function renameObject(app, worker, from, to, keeps) {
+  const own = app.workers[worker].objects, before = own[to];
+  // Back to a name that it had.
+  if (before?.state === "renamed" && before.renamedTo === from) delete own[to];
   const users = bindings(app).filter(({ worker: w, b }) => b.object && target(w, b.object).join(".") === `${worker}.${from}`);
-  if (!renameKey(app.workers[worker].objects, from, to)) return false;
-  app.workers[worker].objects[to].storageKey = key;
+  if (!renameKey(own, from, to)) {
+    if (before && !own[to]) own[to] = before;
+    return false;
+  }
+  for (const o of Object.values(own)) if (o.renamedTo === from) o.renamedTo = to;
+  for (const w of Object.values(app.workers)) if (w !== app.workers[worker] && w.objects?.[from]?.transferredTo === worker) keeps = true;
+  if (keeps && !own[to].storageKey) own[from] = { state: "renamed", renamedTo: to };
   for (const { worker: w, b } of users) b.object = w === worker ? to : `${worker}.${to}`;
   return true;
 }

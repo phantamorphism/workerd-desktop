@@ -127,6 +127,36 @@ try {
   check("it starts again once that's done", r?.said === 8 && jobs[0].runs[0].status === "complete", JSON.stringify(jobs));
   was = r.pid;
 
+  console.log("# Another name for a class");
+  const before = (await get()).n;
+  /** The app with its class Count under these names, and what became of the others. */
+  const classes = (live, former = {}) => {
+    const a = json({}, { COUNT: { object: live[0] }, ...(live[1] && { MORE: { object: live[1] } }) });
+    a.workers.web.objects = { ...Object.fromEntries(live.map((name) => [name, {}])), ...former };
+    save("src/web.ts", web(8).replace("class Count", `class ${live[0]}`).replace("export default {", `${live[1] ? `export class ${live[1]} extends ${live[0]} {}` : ""}\nexport default {`).replace("return Response.json({ said", `${live[1] ? `if (path === "/more") return Response.json(await env.MORE.get(env.MORE.idFromName("a")).add());` : ""}\n  return Response.json({ said`));
+    save("app.json", a);
+  };
+  was = await pid();
+  classes(["Tally"], { Count: { state: "renamed", renamedTo: "Tally" } });
+  r = await again(was);
+  check("a save that renames a class keeps its data", r?.n === before + 1, JSON.stringify([before, r]));
+  was = r.pid;
+  classes(["Tally", "Extra"], { Count: { state: "renamed", renamedTo: "Tally" } });
+  r = await again(was);
+  check("the other class has its own", (await get("/more")) === 1);
+  was = r.pid;
+  classes(["Tally"], { Count: { state: "renamed", renamedTo: "Tally" }, Extra: { state: "renamed", renamedTo: "Tally" } });
+  s = await stays("build");
+  check("two that both have data stop nothing", /doesn't fit what App stored/.test(s?.text) && (await pid()) === was && (await get("/more")) === 2, s?.text);
+  classes(["Tally", "Extra"], { Count: { state: "renamed", renamedTo: "Tally" } });
+  check("and it's as it was once that's taken back", (await stays()) === true && (await pid()) === was && (await get("/more")) === 3);
+  r = await get();
+  save("src/web.ts", web(8));
+  save("app.json", json());
+  const back = await again(was);
+  check("its first name has the data again with the code from before", back?.n === r.n + 1, JSON.stringify([r, back]));
+  was = back.pid;
+
   console.log("# When it doesn't");
   await c.ask("reload_on_save", { id, on: false });
   save("src/web.ts", web(9));
