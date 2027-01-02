@@ -57,7 +57,7 @@ try {
   check("a new pass is shown once, with a link", /^cell_[0-9a-f]{64}$/.test(pass) && link === `https://${HOST}/.cell/#${pass}`);
   await p.picture("internet-pass");
   await p.click("Done");
-  check("and then no more", await p.sees("Never used") && !(await p.run(() => document.documentElement.outerHTML)).includes(pass));
+  check("and then no more", await p.sees("Never used") && await p.until("gone", async () => !(await p.run(() => document.documentElement.outerHTML)).includes(pass)));
   check("it works", (await call(pass)) === 200);
   await p.tab("workers"); await p.tab("internet");
   check("and Cell shows that it was used", await p.sees("Last used"));
