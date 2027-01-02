@@ -468,6 +468,19 @@
           ]
         },
         {
+          "description": "An account that someone linked with Cell, `github` or `cloudflare`, once they let this app use it. The worker gets\nsomething that stands in for the key, and Cell puts the key in its place on the way to that service.",
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "connection"
+          ]
+        },
+        {
           "description": "What another app offers to every app: its id and the offer's name, like `dev.example.news/content`.",
           "type": "object",
           "properties": {

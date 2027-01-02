@@ -100,6 +100,9 @@ pub fn write(dir: &Path, out: &Path, esbuild: &Path) -> Result<Package, String> 
     if let Some((id, what)) = app.asks().first() {
         return Err(format!("{} asks {id} for {what}, and a published app runs without other apps", app.name));
     }
+    if let Some(to) = app.connections().first() {
+        return Err(format!("{} uses someone's account at {}, and a published app has no Cell beside it that could link one", app.name, crate::connections::service(to).expect("checked").name));
+    }
     if !app.kinds.is_empty() {
         return Err(format!("{} is an extension of Cell, so it can't run on its own", app.name));
     }

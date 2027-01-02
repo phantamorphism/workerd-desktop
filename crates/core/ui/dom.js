@@ -22,6 +22,8 @@ export const button = (label, onclick, { class: more, ...props } = {}) => h("but
 /** A button with only a drawing on it. Its name shows when the mouse rests there. In the desktop window
  * the system shows it, since a running app lies over everything that the page can draw. */
 export const glyph = (drawing, label, onclick, { class: more, ...props } = {}) => button(icon(drawing), onclick, { class: named("ui-plain ui-only", more), "aria-label": label, [desktop ? "title" : "data-ui-tip"]: label, ...props });
+/** A button that leads to a page of another site, in someone's own browser. */
+export const away = (label, url, { class: more, ...props } = {}) => h("a", { class: named("ui-button", more), href: url, target: "_blank", rel: "noopener noreferrer", onclick: (e) => { if (desktop) { e.preventDefault(); invoke("visit", { url }); } }, ...props }, label, icon("out"));
 export const field = (label, control, hint) => h("ui-field", {}, h("label", {}, label), control, hint && h("small", {}, hint));
 export const check = (key, label, checked, set, { hint, ...props } = {}) => h("label", { class: "ui-check" }, h("input", { type: "checkbox", "data-key": key, checked, onchange: (e) => set(e.target.checked), ...props }), h("span", {}, label, hint && h("small", {}, hint)));
 /** One of a few, all in sight. `all` is pairs of a value and its name. */

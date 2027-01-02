@@ -321,7 +321,16 @@ deleted is shown with its size and stays until a yes; two classes that both have
 built or fails on its first page leaves everything as it was; and the same `app.json` passes Wrangler's dry run. Nothing of it was
 deployed to a real Cloudflare account.
 
-## 34. Notifications, file dialogs, menus and the tray
+## 34. Connections
+
+Someone links their account at GitHub or Cloudflare once, and lets the apps that ask use it.
+
+**Works when** an app that wasn't allowed, or never asked, gets nothing that opens the account; one that was allowed never
+has the key in the worker, in the log or at another site; a yes and a no count at once; every app that asks for an account shows
+beside it; another account needs each yes again; and unlinking leaves no key behind. Tested on Linux, with servers that stand
+in for both services. Signing in on GitHub's own page is ready, and waits for an OAuth app of Cell's there.
+
+## 35. Notifications, file dialogs, menus and the tray
 
 An app tells someone something, asks for a file, and has menus and an icon of its own. One `pressed()` hears what someone
 presses in any of them.

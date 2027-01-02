@@ -1,6 +1,7 @@
 // The marketplace: every source and what it has, or one app with all that it says about itself.
 import * as art from "./art.js";
 import { $, ask, bar, button, check, code, crumb, dialog, empty, facts, folderForm, h, icon, invoke, large, oneOf, problem, title } from "./dom.js";
+import { nameOf as service } from "./connections.js";
 import * as folders from "./folders.js";
 import * as git from "./git.js";
 
@@ -89,6 +90,7 @@ export function reach(x, app, choice = false) {
     x.dialogs && ["Files", "Only those that you pick when it asks. It doesn't learn where they are"],
     x.asks.length > 0 && ["Asks", asked(x)],
     x.addresses.length > 0 && ["Reaches", list(x.addresses.map((a) => `${a}, ${placeOf(a)}`))],
+    x.connects.length > 0 && ["Your account", `It asks to use yours at ${and(x.connects.map(service))}, to act there as you. It can't until you let it, and its code never sees the key`],
     x.loads && ["Loads code", "It can run code that isn't in its repository, such as a plugin that it gets later. You aren't asked each time. That code can reach no more than the app can."],
     x.frames.length > 0 && ["Shows", `Pages of ${list(x.frames)}, in frames in its windows`],
     x.open && ["Open to", "Anything on this computer can call it"],
