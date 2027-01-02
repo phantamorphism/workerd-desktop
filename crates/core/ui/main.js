@@ -111,7 +111,7 @@ async function refreshTab() {
   if (!setup || !doc?.app || doc.broken) return;
   try {
     if (tab === "secrets") doc.secrets = await invoke("secrets", { id: current, names: cfg.secrets(doc.app).map((s) => s.name) });
-    if (tab === "workers") doc.schedules = await invoke("schedules", { id: current });
+    if (tab === "workers") [doc.schedules, doc.storage] = await Promise.all([invoke("schedules", { id: current }), invoke("storage", { id: current })]);
     if (tab === "services") doc.jobs = await invoke("jobs", { id: current });
     if (tab === "queues") doc.queues = await invoke("queues", { id: current });
     if (tab === "folders") doc.folders = await invoke("folders", { id: current });
@@ -256,6 +256,8 @@ function pick(key, value, options, set, props = {}) {
   el.value = value ?? "";
   return el;
 }
+/** Whether a class has anything that a new name would leave behind. */
+const hasData = (id, worker, name) => open.get(id).storage.some((s) => s.worker === worker && s.name === name && s.count > 0);
 const removeButton = (what, change) => glyph("trash", `Remove ${what}`, () => edit(change));
 const head = (cls, ...names) => h("div", { class: `row ${cls} head` }, names.map((n) => h("span", {}, n)));
 
@@ -302,7 +304,7 @@ function sharedName(key, { from, name }, change, props) {
 
 function bindingRow(app, worker, name, b) {
   const kind = fromAdded(b)?.from ?? Object.keys(b)[0], at = `${worker}/b/${name}`;
-  const objects = Object.entries(app.workers).flatMap(([w, x]) => Object.keys(x.objects ?? {}).map((c) => (w === worker ? c : `${w}.${c}`)));
+  const objects = Object.entries(app.workers).flatMap(([w, x]) => cfg.classes(x).map(([c]) => (w === worker ? c : `${w}.${c}`)));
   const set = (a, v) => { a.workers[worker].bindings[name] = { [kind]: v }; };
   const props = { "aria-label": `Target of ${name}` };
   const keyed = Object.entries(app.services ?? {}).filter(([, s]) => [...s.command ?? [], ...Object.values(s.env ?? {})].some((part) => part.includes("{key}"))).map(([n]) => n);
@@ -405,11 +407,11 @@ function workerSection(app, name, w) {
     ],
     button("Add schedule", () => edit((a) => { const l = (at(a).schedules ??= []); l.push({ cron: ["0 * * * *", "0 6 * * *", "*/15 * * * *"].find((c) => !l.some((s) => s.cron === c)) ?? "" }); }), { class: "add", "aria-label": `Add schedule to ${name}` }),
     h("h4", {}, "Durable Object classes"),
-    Object.keys(w.objects ?? {}).length > 0 && h("div", { class: "rows" },
-      head("object", "Class it exports", "Stored under", "", ""),
-      Object.entries(w.objects).map(([c, o]) => h("div", { class: "row object" },
-        input(`${name}/o/${c}`, c, (a, v, el) => { if (!cfg.renameObject(a, name, c, v)) el.value = c; }, { mono: true, "aria-label": `Class ${c}` }),
-        code(o.storageKey ?? `${name}.${c}`),
+    cfg.classes(w).length > 0 && h("div", { class: "rows" },
+      head("object", "Class it exports", "Was called", "", ""),
+      cfg.classes(w).map(([c, o]) => h("div", { class: "row object" },
+        input(`${name}/o/${c}`, c, (a, v, el) => { if (!cfg.renameObject(a, name, c, v, hasData(app.id, name, c))) el.value = c; }, { mono: true, "aria-label": `Class ${c}` }),
+        h("span", {}, cfg.former(app, name, c).flatMap((one, i) => [i > 0 && ", ", code(one)])),
         o.container ? button("Its container", () => settle("containers"), { class: "ui-plain", "aria-label": `The container of ${c}` }) : button("Add container", async () => { await edit((a) => { at(a).objects[c].container = containers.first(); }); await settle("containers"); }, { class: "ui-plain", "aria-label": `Add a container to ${c}` }),
         removeButton(`class ${c}`, (a) => { delete at(a).objects[c]; })))),
     button("Add class", () => edit((a) => { const o = (at(a).objects ??= {}); o[cfg.free(o, "NewClass")] = {}; }), { class: "add", "aria-label": `Add class to ${name}` }));
@@ -638,19 +640,30 @@ const views = {
   internet: () => [drawInternet()],
 
   storage: (_, id) => {
-    const list = open.get(id).storage, shares = apps.find((a) => a.id === id).shares;
+    const all = open.get(id).storage, old = all.filter((s) => s.kind === "object" && s.now !== "used"), list = all.filter((s) => !old.includes(s)), shares = apps.find((a) => a.id === id).shares;
     const kept = shares.map((s) => h("p", {}, code(s.name), ` is shared, and ${newKinds().find((k) => k.from === s.from)?.by.name ?? s.from} keeps it.`));
-    if (!list.length && shares.length) return kept;
-    return list.length ? [
-      h("table", { class: "ui-table" }, h("tr", {}, h("th", {}, "Name"), h("th", { class: "ui-number" }, "Holds"), h("th", { class: "ui-number" }, "Size"), h("th", { class: "path" }, "Folder")),
+    if (!all.length && shares.length) return kept;
+    return all.length ? [
+      list.length > 0 && h("table", { class: "ui-table" }, h("tr", {}, h("th", {}, "Name"), h("th", { class: "ui-number" }, "Holds"), h("th", { class: "ui-number" }, "Size"), h("th", { class: "path" }, "Folder")),
         list.map((s) => h("tr", {}, h("td", {}, code(s.name), h("small", {}, { object: `Class in ${s.worker}`, file: "Bucket", run: "Job", server: "Service", list: "What they hold" }[s.kind])), h("td", { class: "ui-number" }, s.kind === "server" ? "" : many(s.count, s.kind)), h("td", { class: "ui-number" }, bytes(s.bytes)), h("td", { class: "path" }, code(s.folder.split(/(?<=\/)/).flatMap((part) => [part, h("wbr")])))))),
-      h("p", { class: "hint" }, [list.some((s) => s.worker) && "Each Durable Object is one SQLite file.", list.some((s) => s.kind === "file") && "In a bucket's folder, files have codes for names. The app knows them by their own.", "Removing an app from Cell leaves all of it here."].filter(Boolean).join(" ")),
+      list.length > 0 && h("p", { class: "hint" }, [list.some((s) => s.worker) && "Each Durable Object is one SQLite file.", list.some((s) => s.kind === "file") && "In a bucket's folder, files have codes for names. The app knows them by their own.", "Removing an app from Cell leaves all of it here."].filter(Boolean).join(" ")),
+      old.length > 0 && h("section", { id: "old-classes" }, h("h3", {}, "From classes that it had"), old.map((s) => h("div", { class: "row old" },
+        h("div", {}, code(s.name), h("p", { class: "hint" }, `${many(s.count, "object")}, ${bytes(s.bytes)}. `, { left: "No class in app.json has this name. If it has another one now, say so there, and the data goes along.", deleted: "app.json says that this class is deleted. It's here until you delete it.", clashes: "app.json gives this and another class's data to one class. Delete one of the two, and the app can start." }[s.now])),
+        button("Delete", () => deleteClass(id, s), { "data-key": `old/${s.name}`, "aria-label": `Delete what ${s.name} stored` })))),
       kept,
     ] : [h("p", {}, "This app stores nothing: it has no Durable Object classes, buckets, queues or jobs.")];
   },
 
   backups: (app) => [backups.draw(app, aboutBackups())],
 };
+
+function deleteClass(id, s) {
+  const name = apps.find((a) => a.id === id).name;
+  ask({
+    title: `Delete what ${s.name} stored?`, say: `${many(s.count, "object")}, ${bytes(s.bytes)}. ${name} can't get it back, unless there's a backup.`, yes: "Delete", danger: true,
+    run: () => invoke("delete_class", { id, name: s.name }), then: async () => { await refreshTab(); render(); },
+  });
+}
 
 const many = (n, what) => `${n}\u00a0${what}${n === 1 ? "" : "s"}`;
 const logLine = (l) => h("div", { class: l.source === "host" ? "host" : "" }, h("b", {}, l.source), h("span", {}, l.text));

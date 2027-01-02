@@ -12,7 +12,7 @@ use std::time::Duration;
 use cell_backup::Why;
 use cell_host::config::FILE;
 use cell_host::programs::Step;
-use cell_host::{App, Place, Status, StopsFor, Tools, secrets};
+use cell_host::{App, Now, Place, Status, StopsFor, Tools, secrets};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -56,6 +56,8 @@ struct Stored {
     count: usize,
     bytes: u64,
     folder: PathBuf,
+    /// For a class: whether the app has it, or what became of it.
+    now: Option<Now>,
 }
 
 #[derive(Deserialize)]
@@ -194,6 +196,8 @@ impl Core {
             "logs" => with!(args, |id: String| say(self.host().logs(&id))),
             "memory" => say(self.host().memory()),
             "storage" => with!(args, |id: String| say(self.stored(&id)?)),
+            // For good, so whoever calls this has asked. By the worker and the class, as `storage` has what's left of old ones.
+            "delete_class" => with!(args, |id: String, name: String| say(self.host().delete_class(&App::load(&self.registry.find(&id)?.dir)?, &name)?)),
             "schedules" => with!(args, |id: String| {
                 let dir = registry.find(&id)?.dir;
                 let host = self.host();
@@ -362,37 +366,29 @@ impl Core {
         let app = App::load(&self.registry.find(id)?.dir)?;
         let state = self.host().state_dir(id);
         let mut all = Vec::new();
-        for (worker, w) in &app.workers {
-            for class in w.objects.keys() {
-                let folder = state.join("objects").join(app.storage_key(worker, class));
-                let (mut count, mut bytes) = (0, 0);
-                for file in fs::read_dir(&folder).into_iter().flatten().flatten() {
-                    let name = file.file_name().to_string_lossy().into_owned();
-                    bytes += file.metadata().map_or(0, |m| m.len());
-                    // What loaded code keeps in an object is in files beside it, with a number: `<object>.1.sqlite`.
-                    count += usize::from(name.strip_suffix(".sqlite").is_some_and(|object| object != "metadata" && !object.contains('.')));
-                }
-                all.push(Stored { name: class.clone(), kind: "object", worker: Some(worker.clone()), count, bytes, folder });
-            }
+        for c in self.host().classes(&app)?.into_iter().filter(|c| c.now == Now::Used || c.objects > 0) {
+            let worker = c.name.split_once('.').map(|(worker, _)| worker.to_owned()).filter(|_| c.now == Now::Used);
+            all.push(Stored { name: if worker.is_some() { c.name.split_once('.').expect("it has one").1.to_owned() } else { c.name }, kind: "object", worker, count: c.objects, bytes: c.bytes, folder: c.folder, now: Some(c.now) });
         }
+        all.sort_by_key(|s| s.worker.is_none());
         for bucket in app.buckets() {
             // workerd keeps one small file about each object, and what's in it apart.
             let folder = state.join("buckets").join(bucket);
             let count = fs::read_dir(folder.join("objects")).into_iter().flatten().count();
-            all.push(Stored { name: bucket.to_owned(), kind: "file", worker: None, count, bytes: settings::size(&folder.join("blobs")), folder });
+            all.push(Stored { name: bucket.to_owned(), kind: "file", worker: None, count, bytes: settings::size(&folder.join("blobs")), folder, now: None });
         }
         if app.has_queues() {
             let folder = state.join("queues");
-            all.push(Stored { name: "Queues and topics".into(), kind: "list", worker: None, count: app.queues.len() + app.topics.len(), bytes: settings::size(&folder), folder });
+            all.push(Stored { name: "Queues and topics".into(), kind: "list", worker: None, count: app.queues.len() + app.topics.len(), bytes: settings::size(&folder), folder, now: None });
         }
         for (name, _) in app.services.iter().filter(|(_, s)| s.is_server()) {
             let folder = state.join("services").join(name);
-            all.push(Stored { name: name.clone(), kind: "server", worker: None, count: 0, bytes: settings::size(&folder), folder });
+            all.push(Stored { name: name.clone(), kind: "server", worker: None, count: 0, bytes: settings::size(&folder), folder, now: None });
         }
         for job in app.jobs.keys() {
             let folder = state.join("jobs").join(job);
             let count = fs::read_dir(&folder).into_iter().flatten().count();
-            all.push(Stored { name: job.clone(), kind: "run", worker: None, count, bytes: settings::size(&folder), folder });
+            all.push(Stored { name: job.clone(), kind: "run", worker: None, count, bytes: settings::size(&folder), folder, now: None });
         }
         Ok(all)
     }

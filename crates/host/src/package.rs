@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -13,6 +14,31 @@ use crate::build;
 
 /// The folder in a published app that holds its workers and config.
 pub(crate) const BUILD: &str = "build";
+
+/// The config of a published app. It was made with the app, so where a class has data that had another name here before, this
+/// makes one with that key, beside links to the rest.
+pub(crate) fn config(made: &Path, out: &Path, moved: &BTreeMap<String, String>) -> Result<PathBuf, String> {
+    let plain = made.join(build::CONFIG);
+    if moved.is_empty() {
+        return Ok(plain);
+    }
+    let at = |path: &Path| { let path = path.display().to_string(); move |e: std::io::Error| format!("{path}: {e}") };
+    let _ = fs::remove_dir_all(out);
+    fs::create_dir_all(out).map_err(at(out))?;
+    for file in fs::read_dir(made).map_err(at(made))?.flatten().filter(|f| f.file_name() != build::CONFIG) {
+        symlink(file.path(), out.join(file.file_name())).map_err(at(out))?;
+    }
+    let text = fs::read_to_string(&plain).map_err(at(&plain))?;
+    let mut parts = text.split(build::KEY);
+    let mut new = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (key, rest) = part.split_once('"').unwrap_or((part, ""));
+        new += &format!("{}{}\"{rest}", build::KEY, moved.get(key).map_or(key, String::as_str));
+    }
+    let file = out.join(build::CONFIG);
+    fs::write(&file, new).map_err(at(&file))?;
+    Ok(file)
+}
 
 #[derive(Debug, Serialize)]
 pub struct Package {

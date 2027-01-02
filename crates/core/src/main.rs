@@ -16,6 +16,7 @@
 //!   cell-core backup [app] [--to <folder>|<bucket>|off] [--endpoint <address>] [--region <name>] [--every <hours>] [--days <number>]
 //!   cell-core copies <app>            the copies of an app's data
 //!   cell-core restore <app> <copy>    puts its data back to how it was then
+//!   cell-core data <app> [class --delete] [--yes]   what an app stores, or deletes what one of its classes does
 //!   cell-core tunnel [tailscale | cloudflare <tunnel>]   what brings calls from the internet
 //!   cell-core share [app [port or name]]                 puts an app on the internet, or says which ones are
 //!   cell-core unshare <app>
@@ -303,6 +304,7 @@ fn update(named: Option<&str>, yes: bool, hurry: bool) -> Answer<()> {
         to: String,
         grown: Vec<String>,
         lost: Vec<String>,
+        deletes: Vec<String>,
         changed: Vec<String>,
     }
     let (core, job) = with_job()?;
@@ -330,6 +332,7 @@ fn update(named: Option<&str>, yes: bool, hurry: bool) -> Answer<()> {
             println!("{} {}, from {}{}", app.name, change.to, change.from, if app.large { ". It may need attention: its maker calls it a large step" } else { "" });
             say_all("New in what it does and can reach:", &change.grown);
             say_all("Kept by the old version, and not used by this one. It stays on the disk:", &change.lost);
+            say_all("Deleted for good, once the new version has started:", &change.deletes);
             say_all("You changed these here, and the new version's take their place:", &change.changed);
             if !agrees("Update it?", yes).inspect_err(|_| drop(core.ask::<Value>("git_drop", json!({ "job": job }))))? {
                 return core.ask::<Value>("git_drop", json!({ "job": job })).map(drop);
@@ -718,6 +721,38 @@ fn copies(app: &str) -> Answer<()> {
     Ok(())
 }
 
+/// What an app stores, or one of its classes to delete.
+fn data(app: &str, class: Option<&str>, yes: bool) -> Answer<()> {
+    let core = core()?;
+    let (id, name) = find(&core, app)?;
+    let all: Vec<Value> = core.ask("storage", json!({ "id": id }))?;
+    let called = |s: &Value| {
+        let name = s["name"].as_str().unwrap_or_default();
+        s["worker"].as_str().map_or(name.to_owned(), |worker| format!("{worker}.{name}"))
+    };
+    let Some(class) = class else {
+        println!("{name} stores {}", if all.is_empty() { "nothing." } else { "this:" });
+        for s in &all {
+            let now = match s["now"].as_str() {
+                Some("left") => ", of a class that app.json doesn't name",
+                Some("deleted") => ", of a class that app.json says is deleted",
+                Some("clashes") => ", and another class has data too that should be the same. Delete one of the two",
+                _ => "",
+            };
+            let holds = if s["kind"] == "server" { String::new() } else { format!("{}, ", many(s["count"].as_u64().unwrap_or(0) as usize, s["kind"].as_str().unwrap_or_default())) };
+            println!("  {}  {holds}{}{now}", plain(&called(s)), size(&s["bytes"]));
+        }
+        return Ok(());
+    };
+    let one = all.iter().find(|s| s["kind"] == "object" && called(s) == class).ok_or_else(|| format!("{name} has no data of a class {class}. `cell data {id}` lists what there is"))?;
+    if !agrees(&format!("Delete what {class} of {name} stores, for good? That's {}, {}.", many(one["count"].as_u64().unwrap_or(0) as usize, "object"), size(&one["bytes"])), yes)? {
+        return Ok(());
+    }
+    core.ask::<Value>("delete_class", json!({ "id": id, "name": class }))?;
+    println!("What {class} of {name} stored is deleted.");
+    Ok(())
+}
+
 fn restore(app: &str, check: &str, now: bool) -> Answer<()> {
     let core = core()?;
     let (id, name) = find(&core, app)?;
@@ -752,7 +787,7 @@ fn main() -> ExitCode {
     let mut args: Vec<_> = args.collect();
     let now = ["stop", "restart", "update", "restore"].iter().any(|c| command == *c) && args.iter().position(|a| a == "--now").map(|i| args.remove(i)).is_some();
     let mut words: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    let asks = ["install", "update", "get", "start", "open", "serve", "run"].iter().any(|c| command == *c);
+    let asks = ["install", "update", "get", "start", "open", "serve", "run", "data"].iter().any(|c| command == *c);
     let scripts = command == "get" && words.iter().position(|w| w == "--scripts").map(|i| words.remove(i)).is_some();
     let yes = asks && words.iter().position(|w| w == "--yes").map(|i| words.remove(i)).is_some();
     let git = ["install", "update", "get"].iter().any(|c| command == *c);
@@ -804,9 +839,17 @@ fn main() -> ExitCode {
         ("connect" | "disconnect", _) => Err("Give a service, such as github. A token isn't part of the command: it's asked for, or read from stdin.".into()),
         ("check", []) => data_folder().and_then(|data| cell_core::check(&data)),
         ("backup", _) => backup(&words),
+        ("data", _) => {
+            let delete = words.iter().position(|w| w == "--delete").map(|i| words.remove(i)).is_some();
+            match &words[..] {
+                [app] if !delete => data(app, None, yes),
+                [app, class] if delete => data(app, Some(class), yes),
+                _ => Err("Give an app, to see what it stores, or an app and a class with --delete".into()),
+            }
+        }
         ("copies", [_]) => copies(&words[0]),
         ("restore", [_, _]) => restore(&words[0], &words[1], now),
-        _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, install <address>, update [app], get <app or folder>, secret <app> [name], restart <app>, status, stop, check, backup, copies <app>, or restore <app> <copy>".into()),
+        _ => Err("usage: cell-core serve|start|open [app folder], run <app folder>, install <address>, update [app], get <app or folder>, secret <app> [name], restart <app>, status, stop, check, backup, copies <app>, restore <app> <copy>, or data <app> [class --delete]".into()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

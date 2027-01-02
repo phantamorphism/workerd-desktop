@@ -311,7 +311,17 @@ An app's page asks for the microphone as in any browser, and Cell asks whoever s
 frame; the answer is kept and can be changed beside what else the app reaches, which ends what was listening; the camera stays shut;
 and in a browser it's off until someone allows it there. Tested on Linux, in Chrome and, with make-believe devices, on a Mac.
 
-## 33. Connections
+## 33. New versions that change their classes
+
+An app says what became of a Durable Object class that it renamed, moved to another worker or dropped, in Cloudflare's words.
+
+**Works when** objects keep their data and their ids through a rename and a move, in Cell, in a published app and for someone who
+skips a version; going back to an older version, and a backup from before or after, have the data under the right name; what's
+deleted is shown with its size and stays until a yes; two classes that both have data are never mixed; a version that can't be
+built or fails on its first page leaves everything as it was; and the same `app.json` passes Wrangler's dry run. Nothing of it was
+deployed to a real Cloudflare account.
+
+## 34. Connections
 
 Someone links their account at GitHub or Cloudflare once, and lets the apps that ask use it.
 
@@ -330,7 +340,7 @@ in for both services. Signing in on GitHub's own page is ready, and waits for an
 - A `.wasm` file in a worker, and npm packages that come with one
 - Window events to workers, menus, tray, file dialogs and notifications
 - A published app that asks for its secrets, and says so when it's already open
-- Updates, storage migrations, signing and notarizing
+- Updates for published apps, signing and notarizing
 - A hardened sandbox for apps you don't trust
 - Windows, the operating system
 

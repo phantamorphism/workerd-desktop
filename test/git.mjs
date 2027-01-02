@@ -214,7 +214,7 @@ try {
   writeFileSync(join(e.dir, "app.json"), JSON.stringify(app(id, { name: "Mine" })));
   change = await lookUpdate(id);
   check("more reach is named", change.grown.length === 3 && /local network/.test(change.grown[0]) && /KEY/.test(change.grown[2]), JSON.stringify(change.grown));
-  check("so is what the old one kept under another name", change.lost.join() === "web.Notes", change.lost);
+  check("so is what the old one kept under another name", /^web\.Notes \(1 object, .*\)$/.test(change.lost.join()), change.lost);
   check("and what someone changed here", change.changed.join() === "app.json");
   r = await api("git_update", { job: change.job, id, agreed: false });
   check("without a yes, nothing changes", /has to agree first/.test(r.error) && (await asks(id)).version === "1.3.0" && clones(id).length === 1, r.error);

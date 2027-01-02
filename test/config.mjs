@@ -30,12 +30,27 @@ const app = () => ({
 }
 {
   const a = app();
-  assert.ok(cfg.renameObject(a, "web", "Notes", "Book"));
-  assert.deepEqual(a.workers.web.objects, { Book: { storageKey: "web.Notes" } });
+  assert.ok(cfg.renameObject(a, "web", "Notes", "Book", true));
+  assert.deepEqual(a.workers.web.objects, { Book: {}, Notes: { state: "renamed", renamedTo: "Book" } });
+  assert.deepEqual([cfg.classes(a.workers.web).map(([c]) => c), cfg.former(a, "web", "Book")], [["Book"], ["Notes"]]);
   assert.deepEqual([a.workers.web.bindings.N, a.workers.api.bindings.N], [{ object: "Book" }, { object: "web.Book" }]);
   assert.ok(cfg.renameService(a, "v", "vault"));
   assert.deepEqual(a.workers.web.bindings.S, { service: "vault" });
   assert.deepEqual(cfg.secrets(a), [{ name: "K", by: ["web", "api"] }]);
+}
+// What a class was called before is followed through every later change.
+{
+  const a = app(), objects = () => a.workers.web.objects;
+  assert.ok(cfg.renameObject(a, "web", "Notes", "Draft") && !objects().Notes);
+  assert.ok(cfg.renameObject(a, "web", "Draft", "Book", true) && cfg.renameObject(a, "web", "Book", "Page", true));
+  assert.deepEqual(objects(), { Page: {}, Book: { state: "renamed", renamedTo: "Page" }, Draft: { state: "renamed", renamedTo: "Page" } });
+  assert.ok(cfg.renameObject(a, "web", "Page", "Draft", true));
+  assert.deepEqual(objects(), { Draft: {}, Page: { state: "renamed", renamedTo: "Draft" }, Book: { state: "renamed", renamedTo: "Draft" } });
+  objects().Other = {};
+  assert.ok(!cfg.renameObject(a, "web", "Draft", "Other", true) && objects().Draft && !objects().Draft.state);
+  // A worker's own new name says it with the key, for the classes that nothing else is said of.
+  assert.ok(cfg.renameWorker(a, "web", "site"));
+  assert.deepEqual(a.workers.site.objects, { Draft: {}, Page: { state: "renamed", renamedTo: "Draft", storageKey: "web.Page" }, Book: { state: "renamed", renamedTo: "Draft", storageKey: "web.Book" }, Other: { storageKey: "web.Other" } });
 }
 {
   const a = { ...app(), accepts: ["command", "page"], offers: { all: "web", own: "api" }, extends: { app: "x", adds: [{ to: "p", worker: "web" }, { to: "p", worker: "api" }] } };

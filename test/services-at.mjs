@@ -62,6 +62,7 @@ export async function services(folder) {
       r.writeHead(+(head.Status ?? "200").split(" ")[0], head);
       r.end(all.subarray(end + 4));
     });
+    p.stdin.on("error", () => {}); // Git may be done before it has read everything.
     p.stdin.end(body);
   }
   return it;

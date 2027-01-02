@@ -911,8 +911,26 @@
             }
           ]
         },
+        "renamedTo": {
+          "description": "With `renamed`: the class of this worker that has its data now.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "What became of a class that the worker doesn't have any more, in Cloudflare's words.",
+          "$ref": "#/$defs/State"
+        },
         "storageKey": {
-          "description": "What the stored data is filed under. Set it before renaming a worker or a class, to the old\n`<worker>.<Class>`, or the renamed class starts empty.",
+          "description": "What the stored data is filed under. That's for a worker that got another name: set it to the old\n`<worker>.<Class>`, or the class starts empty. For a class with another name there's `state`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transferredTo": {
+          "description": "With `transferred`: the worker of this app that has the class and its data now.",
           "type": [
             "string",
             "null"
@@ -1262,6 +1280,30 @@
         }
       ]
     },
+    "State": {
+      "oneOf": [
+        {
+          "description": "The worker has it. That's so when nothing is said.",
+          "type": "string",
+          "const": "created"
+        },
+        {
+          "description": "It's called `renamedTo` now.",
+          "type": "string",
+          "const": "renamed"
+        },
+        {
+          "description": "The worker `transferredTo` has it now, by the same name.",
+          "type": "string",
+          "const": "transferred"
+        },
+        {
+          "description": "It's gone, and what it stored isn't needed any more. Cell asks before it deletes that, and Cloudflare doesn't.",
+          "type": "string",
+          "const": "deleted"
+        }
+      ]
+    },
     "System": {
       "description": "A system, on any chip or on one. Cell doesn't run on Windows yet.",
       "type": "string",
@@ -1444,7 +1486,7 @@
           "default": "public"
         },
         "objects": {
-          "description": "Durable Object classes that this worker exports. Each has its own SQLite storage.",
+          "description": "Durable Object classes that this worker exports. Each has its own SQLite storage. One that had another name, moved to\nanother worker or is gone keeps an entry that says so with `state`, so that its data isn't left behind.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Object"
